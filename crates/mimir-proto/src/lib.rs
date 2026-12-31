@@ -212,6 +212,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::ShellPlace { pane }
             | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
@@ -308,6 +309,7 @@ impl Request {
             | Request::MakeHardwareSshKey { .. }
             | Request::DeleteSshKey { .. }
             | Request::FromIsolatedPane { .. }
+            | Request::PaneOfProcess { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -2245,6 +2247,16 @@ pub enum Request {
     /// process of the pane is a shell and nothing it started holds the
     /// terminal. Asked of the pane's host; a host that cannot tell says no.
     ShellWaits { pane: PaneId },
+    /// Asks where the shell of the pane stands, and the home of its user:
+    /// as the system of the pane's host says it of the first process of the
+    /// pane, never as a program in the pane says it. For the judge of
+    /// commands (`docs/SPEC.md`, "Automodus eines Panes"); no tool of the
+    /// control interface leads here.
+    ShellPlace { pane: PaneId },
+    /// Which pane of this machine the process with this number runs in: the
+    /// one it descends from. Mimir's own question about a client it let in,
+    /// and nobody's from outside. Answer: `Response::PaneOfProcess`.
+    PaneOfProcess { pid: u32 },
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
@@ -3045,6 +3057,18 @@ pub enum Response {
     ShellWaits {
         waits: Option<bool>,
     },
+    /// The answer to `Request::ShellPlace`: the directory the shell stands
+    /// in, and the home of its user, a second time where it leads to another
+    /// path. Nothing, and none, where the host does not say it.
+    ShellPlace {
+        directory: Option<String>,
+        homes: Vec<String>,
+    },
+    /// The answer to `Request::PaneOfProcess`: nothing where the process
+    /// runs in no pane, or where that cannot be told.
+    PaneOfProcess {
+        pane: Option<PaneId>,
+    },
     /// The panes in which an agent Mimir knows runs, in the order of their
     /// numbers. A pane without one is not in the list.
     Agents {
@@ -3460,6 +3484,11 @@ pub enum Event {
         /// Whether the session was there already, with its program, when
         /// the pane entered it. A session that was just made is not.
         resumed: bool,
+    },
+    /// What a pane that was just opened really runs in, once the core knows it:
+    /// the window marks a pane in a box. Only from a core that makes boxes.
+    PaneRuns {
+        runs: PaneRunsIn,
     },
     /// A pane on a host did not get its connection: why, in Mimir's own
     /// words. Said once, right before `PaneExited`, and only when the

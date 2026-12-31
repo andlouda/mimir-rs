@@ -30,12 +30,15 @@ use serde_json::Value;
 use crate::session_list::{put_aside, TakeOver};
 use crate::startup::Settings;
 use crate::theme::TextSize;
+use crate::window_bar::WindowBar;
 
 /// The kind of the entries of the settings.
 pub const KIND: &str = SETTING_KIND;
 /// The settings there are, by the keys they had in `settings.json`.
-pub const KEYS: [&str; 4] = [RENDERING, PERSISTENCE, TEXT_SIZE, PANE_RUNTIME];
+pub const KEYS: [&str; 5] = [RENDERING, PERSISTENCE, TEXT_SIZE, PANE_RUNTIME, WINDOW_BAR];
 const PANE_RUNTIME: &str = "pane_runtime";
+/// Who draws the bar of the window (`crate::window_bar::WindowBar`).
+const WINDOW_BAR: &str = "window_bar";
 const RENDERING: &str = "rendering";
 const PERSISTENCE: &str = "persistence";
 const TEXT_SIZE: &str = "text_size";
@@ -111,6 +114,7 @@ impl SettingsEntries {
                     RENDERING => settings.rendering = read.rendering,
                     PERSISTENCE => settings.persistence = read.persistence,
                     PANE_RUNTIME => settings.pane_runtime = read.pane_runtime,
+                    WINDOW_BAR => settings.window_bar = read.window_bar,
                     _ => settings.text_size = read.text_size,
                 },
                 Err(error) => {
@@ -156,6 +160,11 @@ impl SettingsEntries {
     /// Keeps the text size the user chose.
     pub fn save_text_size(&self, size: TextSize) -> Result<(), StoreError> {
         self.set(TEXT_SIZE, Value::from(u32::from(size)))
+    }
+
+    /// Keeps who the user wants to draw the bar of the window.
+    pub fn save_window_bar(&self, choice: WindowBar) -> Result<(), StoreError> {
+        self.set(WINDOW_BAR, Value::from(choice.word()))
     }
 
     /// Writes an entry with `null` for every setting that has none, so that

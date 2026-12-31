@@ -210,11 +210,22 @@ pub const PANE_OPENED: [&str; 2] = ["pane_opened_box", "pane_opened_plain"];
 /// of approvals switched on or off in the pane; `allowed_by` says which. And
 /// the two the core writes for every pane it opens: whether its program runs
 /// in a box ([`PANE_OPENED`]).
-pub const PANE_ACTIONS: [&str; 14] = [
+pub const PANE_ACTIONS: [&str; 20] = [
     PANE_OPENED[0],
     PANE_OPENED[1],
     "simple_commands_on",
     "simple_commands_off",
+    // Auto mode of a pane (`crate::access::Gate::set_auto_mode`): on, off,
+    // and taken over from the pane it was opened beside, which
+    // `allowed_by` names (`from_pane:<n>`).
+    "auto_mode_on",
+    "auto_mode_off",
+    "auto_mode_inherited",
+    // The user's answer to a question about a command in such a pane whose
+    // call did not wait for it (`crate::access::QUESTION_ALLOWED`);
+    // `allowed_by` says how it came.
+    "auto_question_allowed",
+    "auto_question_refused",
     "pane_level_read",
     "pane_level_navigate",
     "pane_level_write",
@@ -226,6 +237,7 @@ pub const PANE_ACTIONS: [&str; 14] = [
     // says how the yes came, one of [`YES_WAYS`].
     "isolation_lifted",
     "simple_commands_confirmed",
+    "auto_mode_confirmed",
     "pane_level_confirmed",
     "pane_set_confirmed",
 ];
@@ -898,7 +910,8 @@ pub struct CheckRecord {
     pub checked: &'static str,
     /// `deny`, `ask` or `none`.
     pub verdict: &'static str,
-    /// One of `crate::guard::RULES`, or `none`.
+    /// One of `crate::guard::RULES`, or `none`; `pane_auto` for no decision
+    /// where auto mode of the pane left the question out.
     pub rule: &'static str,
 }
 
@@ -906,7 +919,9 @@ pub struct CheckRecord {
 fn check_words_fit(checked: &str, verdict: &str, rule: &str) -> bool {
     (crate::guard::TOOLS.contains(&checked) || checked == "unknown")
         && matches!(verdict, "deny" | "ask" | "none")
-        && (crate::guard::RULES.contains(&rule) || rule == "none")
+        && (crate::guard::RULES.contains(&rule)
+            || rule == "none"
+            || (verdict == "none" && rule == crate::guard::Verdict::AUTO.rule))
 }
 
 impl AuditLog {
@@ -2260,12 +2275,19 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// of approvals with its rule (`set:<id>:<rule>`; `set:<id>` where the user
 /// switched or changed it, `crate::sets`), a bar list the user changed
 /// (`bar:<id>`, `crate::bar_sets`), a client the user made or changed
-/// (`client:<id>`, `crate::client_keys`), or the id of a rule.
+/// (`client:<id>`, `crate::client_keys`), the word for a pane in auto mode,
+/// that for a yes to this very call from before it was made
+/// (`crate::access::ANSWERED_BEFORE`), the pane that was taken over from (`from_pane:<n>`) and why it ended
+/// (`crate::access::AUTO_ENDS`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
-    ) || YES_WAYS.contains(&by)
+    ) || by == crate::access::PANE_AUTO
+        || by == crate::access::ANSWERED_BEFORE
+        || crate::access::AUTO_ENDS.contains(&by)
+        || YES_WAYS.contains(&by)
+        || crate::access::names_from_pane(by)
         || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
         || crate::bar_sets::read_named(by).is_some()

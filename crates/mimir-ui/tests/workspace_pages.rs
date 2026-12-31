@@ -403,7 +403,7 @@ fn the_edge_of_the_sidebar_follows_a_pointer_that_reports_faster_than_the_window
     setup.drag_through_within_a_frame(&[far(window * 0.3), far(px(40.)), far(px(3.))]);
     assert_eq!(
         sidebar_width(&mut setup),
-        px(mimir_ui::theme::SIDEBAR_MIN_WIDTH)
+        px(mimir_ui::sidebar::least_width())
     );
     setup.release(far(px(3.)));
 }
@@ -418,7 +418,7 @@ fn the_sidebar_keeps_a_least_width_and_leaves_the_panes_half_the_window(cx: &mut
     setup.drag_to(point(px(3.), edge.y));
     assert_eq!(
         sidebar_width(&mut setup),
-        px(mimir_ui::theme::SIDEBAR_MIN_WIDTH)
+        px(mimir_ui::sidebar::least_width())
     );
 
     setup.drag_to(point(window - px(5.), edge.y));
@@ -693,8 +693,8 @@ fn every_shortcut_the_settings_list_is_bound_to_its_keys(cx: &mut TestAppContext
                         let mut keys = String::new();
                         for (held, name) in [
                             (modifiers.control, "ctrl-"),
-                            (modifiers.alt, "alt-"),
                             (modifiers.shift, "shift-"),
+                            (modifiers.alt, "alt-"),
                         ] {
                             if held {
                                 keys.push_str(name);
@@ -4193,12 +4193,21 @@ fn server_and_isolated_stand_whole_in_the_sidebar_at_its_least_width_at_every_te
             );
         }
     }
-    // Without such a mark the sidebar goes down to its least width of
-    // before, at the default text size.
-    assert_eq!(
-        mimir_ui::sidebar::least_width_of(&[]),
-        mimir_ui::theme::SIDEBAR_MIN_WIDTH
-    );
+    // The least width hangs on no pane: with nothing in the list it is the
+    // same, at the largest text.
+    let least = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).least_width()
+        })
+    };
+    let with_marks = least(&mut setup);
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+    sidebar.update(setup.cx, |sidebar, cx| {
+        sidebar.set_overview(mimir_ui::sidebar::Overview::default(), cx)
+    });
+    assert_eq!(least(&mut setup), with_marks);
 }
 
 #[gpui::test]

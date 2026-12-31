@@ -61,7 +61,7 @@ impl Connection for Fake {
         self.heard.borrow_mut().push(message.clone());
         match message {
             ClientMessage::Hello { .. } => Ok(self.hello.clone()),
-            ClientMessage::Call { id, tool } => {
+            ClientMessage::Call { id, tool } | ClientMessage::CallWithNotice { id, tool } => {
                 let mut answer = self.answer.borrow_mut();
                 (*answer)(*id, tool)
             }
@@ -85,7 +85,9 @@ impl Run {
         self.heard
             .iter()
             .filter_map(|message| match message {
-                ClientMessage::Call { tool, .. } => Some(tool.clone()),
+                ClientMessage::Call { tool, .. } | ClientMessage::CallWithNotice { tool, .. } => {
+                    Some(tool.clone())
+                }
                 ClientMessage::Hello { .. } => None,
             })
             .collect()
@@ -275,6 +277,8 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             id,
             panes: panes(),
             isolated: 2,
+            auto_mode: Vec::new(),
+            boxed: Vec::new(),
         },
         Tool::ReadPane { pane, .. } => ServerMessage::Content {
             id,
@@ -285,7 +289,12 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             blanked: 0,
         },
         Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
-            ServerMessage::Opened { id, pane: 9 }
+            ServerMessage::Opened {
+                id,
+                pane: 9,
+                auto_mode: false,
+                boxed: false,
+            }
         }
         Tool::ListHostSessions { .. } => ServerMessage::HostSessions {
             id,
@@ -337,6 +346,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                     pane: 1,
                     highest: None,
                     simple_commands_unasked: true,
+                    auto_mode: false,
                     permissions: 2,
                     approval_sets: vec!["MR review".to_owned()],
                 },
@@ -344,6 +354,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                     pane: 2,
                     highest: Some(Level::Write),
                     simple_commands_unasked: false,
+                    auto_mode: false,
                     permissions: 0,
                     approval_sets: Vec::new(),
                 },
@@ -400,6 +411,7 @@ fn access(id: u64) -> ServerMessage {
         tools,
         // Pane 1 lets simple commands run unasked, as `panes` says.
         simple_commands_unasked: vec![1],
+        auto_mode: Vec::new(),
     }
 }
 
@@ -998,6 +1010,11 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".into(),
                 name: Some("resumed".into()),
             },
+        ),
+        (
+            "end_auto_mode",
+            json!({"pane": 3}),
+            Tool::EndAutoMode { pane: 3 },
         ),
     ]
 }
@@ -2720,6 +2737,12 @@ fn every_refusal_is_a_result_that_says_why() {
             ("send_enter", json!({"pane": 3})),
             "The user did not confirm this action in Mimir's window",
         ),
+        // Not a no: asked, and to be called again.
+        (
+            RefusalCode::Asked,
+            ("run_command", json!({"pane": 3, "command": "sudo ls"})),
+            "Nothing ran yet.",
+        ),
         (
             RefusalCode::Invalid,
             focus.clone(),
@@ -2980,7 +3003,12 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     marker: None,
                     blanked: 0,
                 },
-                3 => ServerMessage::Opened { id, pane: 3 },
+                3 => ServerMessage::Opened {
+                    id,
+                    pane: 3,
+                    auto_mode: false,
+                    boxed: false,
+                },
                 _ => ServerMessage::Content {
                     id,
                     pane: 1,
@@ -3861,6 +3889,8 @@ fn every_answer_is_one_line_whatever_a_pane_shows() {
                     simple_commands_unasked: false,
                 }],
                 isolated: 0,
+                auto_mode: Vec::new(),
+                boxed: Vec::new(),
             }),
         },
     );
@@ -4209,7 +4239,12 @@ fn the_whole_way_from_a_client_to_a_socket_and_back() {
         listener,
         vec![
             line_of(&greeting),
-            line_of(&ServerMessage::Opened { id: 1, pane: 5 }),
+            line_of(&ServerMessage::Opened {
+                id: 1,
+                pane: 5,
+                auto_mode: false,
+                boxed: false,
+            }),
         ],
     );
     let mut output = Vec::new();
@@ -4325,7 +4360,9 @@ fn a_call_cancelled_while_it_waits_for_the_user_ends_its_connection() {
     let tools: Vec<Tool> = heard
         .into_iter()
         .filter_map(|message| match message {
-            ClientMessage::Call { tool, .. } => Some(tool),
+            ClientMessage::Call { tool, .. } | ClientMessage::CallWithNotice { tool, .. } => {
+                Some(tool)
+            }
             ClientMessage::Hello { .. } => None,
         })
         .collect();
@@ -4483,6 +4520,8 @@ fn an_answer_that_is_not_who_waits_does_not_pass_for_one() {
                 id,
                 panes: panes(),
                 isolated: 0,
+                auto_mode: Vec::new(),
+                boxed: Vec::new(),
             })
         },
     );
@@ -5297,5 +5336,48 @@ fn no_answer_of_the_two_tools_is_handed_on_whatever_mimir_says() {
             text.contains(&format!("Mimir says: {HELD_BACK}")),
             "{name}: {text}"
         );
+    }
+}
+
+/// Field test of 30 December 2026: a pane a client opened ran in a box, and
+/// nothing said so. Fails if the answer to `open_pane` or `list_panes` does not
+/// name it, or if a pane without a box is said to have one.
+#[test]
+fn a_pane_in_a_box_is_said_to_be_in_one_with_what_is_different() {
+    for (tool, arguments) in [("open_pane", json!({})), ("list_panes", json!({}))] {
+        for in_a_box in [true, false] {
+            let served = run_with(
+                input(&[tool_call(1, tool, arguments.clone())]),
+                welcome,
+                move |id, tool| {
+                    Ok(match tool {
+                        Tool::OpenPane { .. } => ServerMessage::Opened {
+                            id,
+                            pane: 9,
+                            auto_mode: false,
+                            boxed: in_a_box,
+                        },
+                        _ => ServerMessage::Panes {
+                            id,
+                            panes: panes(),
+                            isolated: 0,
+                            auto_mode: Vec::new(),
+                            boxed: in_a_box.then_some(3).into_iter().collect(),
+                        },
+                    })
+                },
+            );
+            let result = result_of(served.only());
+            let told = &result["structuredContent"];
+            assert_eq!(told.get("boxed").is_some(), in_a_box, "{tool}: {told}");
+            let note = told.get("boxed_note").and_then(Value::as_str);
+            assert_eq!(note.is_some(), in_a_box, "{tool}: {told}");
+            if let Some(note) = note {
+                for word in ["sudo", "docker", "localhost", "Settings"] {
+                    assert!(note.contains(word), "{word}");
+                }
+                assert!(text_of(result).contains("sudo"));
+            }
+        }
     }
 }

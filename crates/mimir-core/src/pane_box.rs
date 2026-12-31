@@ -71,6 +71,26 @@ pub enum Ended {
     Usage,
 }
 
+/// Whether this process is about to be a box whose word will count for nobody
+/// (`docs/SPEC.md`, "Wer verbunden hat"): Mimir knows the first process of a
+/// pane, and the one that process started, and this is neither. `mimir mcp`
+/// and the hooks are then turned away in it, and the pane says so before its
+/// program starts.
+///
+/// The first process of a pane leads the session of its terminal: Mimir and
+/// tmux both start it so.
+pub fn is_unknown_to_mimir() -> bool {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_none_or(|word| word != WORD) {
+        return false;
+    }
+    if !matches!(read(arguments.collect()), Some(Asked::Run { .. })) {
+        return false;
+    }
+    let first = rustix::process::getsid(None).ok();
+    first != Some(rustix::process::getpid()) && first != rustix::process::getppid()
+}
+
 /// Runs this process as a box if its first argument says so. For the first
 /// lines of `main`, before there is a second thread and before
 /// [`crate::harden::harden`].
@@ -93,7 +113,7 @@ pub fn run_if_asked() -> Option<Ended> {
         Some(Asked::First { directory, program }) => {
             ended(mimir_box::first_inside(directory, &program))
         }
-        Some(Asked::End) => Ended::Code(0),
+        Some(Asked::End) => ended(mimir_box::end_inside()),
         None => Ended::Usage,
     })
 }
@@ -571,14 +591,27 @@ fn which_file(path: &Path) -> Option<(u64, u64)> {
 ///
 /// tmux compares, and not Mimir: a command may hold line breaks, and one line
 /// of the answer would then not be one pane (finding B4). tmux puts a path
-/// with signs of a shell in quotes; such a program is not recognised, and the
-/// pane then counts as one without a box.
-pub(crate) const ASKED_OF_TMUX: &str = "#{m/r:^[^ ]*/mimir box ,#{pane_start_command}}";
+/// with a blank or signs of a shell in double quotes: both ways to write it
+/// count.
+pub(crate) const ASKED_OF_TMUX: &str =
+    r##"#{m/r:^([^ "]*/mimir|"[^"]*/mimir") box ,#{pane_start_command}}"##;
 
 /// Reads the answer: whether every pane of the session is in a box. One that
 /// somebody split off by hand is not.
 pub(crate) fn all_in_boxes(answer: &str) -> bool {
     !answer.is_empty() && answer.lines().all(|line| line == "1")
+}
+
+/// The first processes of the panes that are in a box, from an answer with
+/// one line for each pane: what tmux says to [`ASKED_OF_TMUX`], a blank, and
+/// the number of its first process. A line that does not read is no such
+/// pane.
+pub(crate) fn boxed_among(answer: &str) -> Vec<u32> {
+    answer
+        .lines()
+        .filter_map(|line| line.strip_prefix("1 ")?.parse().ok())
+        .filter(|process| *process != 0)
+        .collect()
 }
 
 #[cfg(test)]

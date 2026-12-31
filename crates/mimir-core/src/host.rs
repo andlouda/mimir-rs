@@ -38,7 +38,7 @@ use tokio::time::timeout;
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
 use crate::pane_box::inside::program_of_pane;
-use crate::pane_box::{all_in_boxes, Boxes, ASKED_OF_TMUX};
+use crate::pane_box::{all_in_boxes, boxed_among, Boxes, ASKED_OF_TMUX};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
@@ -423,6 +423,13 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Ok(Some(PaneRuntime::Plain)) })
     }
 
+    /// The first processes of all panes in sessions of Mimir's own server
+    /// here that were started in a box, by the word of that server: also of
+    /// sessions an earlier run made. None where nothing is kept in boxes.
+    fn boxed_processes(&self) -> Answer<'_, Result<Vec<u32>, HostError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// The names of the sessions on the host, sorted; none where sessions
     /// cannot be kept.
     fn sessions(&self) -> Answer<'_, Vec<String>>;
@@ -495,6 +502,14 @@ pub trait Host: Send + Sync + 'static {
     /// the host does not tell.
     fn working_directory(&self, _process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("say where a process works")) })
+    }
+
+    /// The home of the user the panes of this host run as, and what it
+    /// resolves to where that is another path: absolute paths. Empty where
+    /// the host does not tell; then nobody may take a directory for one that
+    /// is no home.
+    fn login_homes(&self) -> Answer<'_, Result<Vec<String>, HostError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Whether `path` is a directory on the host that a program could start
@@ -1206,6 +1221,21 @@ impl Host for LocalHost {
         })
     }
 
+    fn boxed_processes(&self) -> Answer<'_, Result<Vec<u32>, HostError>> {
+        Box::pin(async move {
+            let asked = format!("{ASKED_OF_TMUX} #{{pane_pid}}");
+            let mut tmux = self.tmux(&["list-panes", "-a", "-F", &asked]);
+            match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
+                Ok(Ok(output)) if output.status.success() => {
+                    Ok(boxed_among(&String::from_utf8_lossy(&output.stdout)))
+                }
+                // No server, no tmux: no pane.
+                Ok(_) => Ok(Vec::new()),
+                Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
+            }
+        })
+    }
+
     fn sessions(&self) -> Answer<'_, Vec<String>> {
         Box::pin(async move {
             let mut tmux = self.tmux(&["list-sessions", "-F", "#{session_name}"]);
@@ -1334,6 +1364,22 @@ impl Host for LocalHost {
             Ok(link
                 .ok()
                 .and_then(|directory| directory_text(directory.as_os_str().as_bytes())))
+        })
+    }
+
+    /// The home this program was told, which its shells get too.
+    fn login_homes(&self) -> Answer<'_, Result<Vec<String>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Ok(Vec::new());
+            };
+            let resolved = tokio::fs::canonicalize(&home).await.ok();
+            Ok(homes_of(
+                [Some(home), resolved]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|home| directory_text(home.as_os_str().as_bytes())),
+            ))
         })
     }
 
@@ -1742,6 +1788,17 @@ pub(crate) fn directory_text(told: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(told).ok()?;
     let fits = text.starts_with('/') && text.len() <= MAX_DIRECTORY_BYTES;
     (fits && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+/// The homes of a user, each once, without the root: that is nobody's.
+pub(crate) fn homes_of(told: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut homes: Vec<String> = Vec::new();
+    for home in told {
+        if home.len() > 1 && !homes.contains(&home) {
+            homes.push(home);
+        }
+    }
+    homes
 }
 
 /// The most bytes of what a host tells about a shell and its children.

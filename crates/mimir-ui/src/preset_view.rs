@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::ai_page::{as_asked, level_name};
 use crate::hooks_page::HooksSetup;
 use crate::page_layout;
+use crate::page_parts::Status;
 
 mod applying;
 
@@ -315,6 +316,30 @@ pub struct Holding {
     pub now: String,
     /// What the chosen preset says instead, where it says something else.
     pub preset: Option<String>,
+    /// How the line stands, for its mark ([`status_of`]); `None` where it
+    /// has no one state, as the line of the four levels.
+    pub status: Option<Status>,
+}
+
+/// The mark of a line of what holds, from what the core says holds for the
+/// thing the line is named after. On, off and missing are read off that
+/// word. To be looked at is the developer mode while it is on: with it whole
+/// kinds of actions can be allowed with one switch each instead of command
+/// by command, and the window says at its top all the time that it is on
+/// (the text `ai.developer_what`). Nothing else is judged here. What cannot
+/// be told right now is missing, never guessed.
+pub fn status_of(item: Item, now: Says) -> Option<Status> {
+    match (item, now) {
+        (Item::Developer, Says::On) => Some(Status::Risky),
+        (_, Says::On | Says::Counts | Says::RecordOn) => Some(Status::On),
+        (_, Says::AsksAtDangers | Says::OnlyBars | Says::AsksButEntryOnlyBars) => Some(Status::On),
+        (_, Says::Locks(_) | Says::LocksWithin(_)) => Some(Status::On),
+        (_, Says::Record(RecordLevel::Off)) => Some(Status::Off),
+        (_, Says::Record(_)) => Some(Status::On),
+        (_, Says::Off | Says::Held) => Some(Status::Off),
+        (_, Says::NotSetUp | Says::NoVault | Says::NotKnown) => Some(Status::Missing),
+        (_, Says::Untouched) => None,
+    }
 }
 
 /// What holds on this machine in six lines, each with what the chosen preset
@@ -348,6 +373,8 @@ pub fn holding(state: &PresetsState) -> Vec<Holding> {
             name,
             now: said(|row| row.now, &shown),
             preset: (!differing.is_empty()).then(|| said(|row| row.wanted, &differing)),
+            // The line is named after its first thing, and stands as it does.
+            status: row(items[0]).and_then(|row| status_of(row.item, row.now)),
         }
     };
 
@@ -363,6 +390,8 @@ pub fn holding(state: &PresetsState) -> Vec<Holding> {
             .then(|| state.chosen.as_ref().and_then(|id| state.preset(id)))
             .flatten()
             .map(|preset| levels_text(preset.levels)),
+        // Four switches in one line: no one state.
+        status: None,
     };
     // The switches of a mode that is off say nothing.
     let switches = [Item::DeveloperSsh, Item::DeveloperEndsAtStart];

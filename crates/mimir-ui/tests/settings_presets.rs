@@ -686,3 +686,86 @@ fn what_came_of_it_can_be_closed_and_is_listed(cx: &mut TestAppContext) {
     assert!(painted(cx, "settings-preset-said-0").is_none());
     assert!(painted(cx, "settings-closed-0").is_some());
 }
+
+// The states of the section (docs/UI-SEITEN.md, "Die Teile einer Seite").
+
+/// The mark of a line of "what holds now" is read off what the core says;
+/// only the developer mode that is on is to be looked at, and what cannot
+/// be told is missing. Fails if "off" or "not set up" is shown as on, or if
+/// a line the preset leaves alone gets a mark.
+#[test]
+fn a_line_of_what_holds_is_marked_by_what_the_core_says() {
+    use mimir_core::presets::plan::{Item, Says};
+    use mimir_ui::page_parts::Status;
+
+    for (item, says, status) in [
+        (Item::Developer, Says::On, Some(Status::Risky)),
+        (Item::Developer, Says::Off, Some(Status::Off)),
+        (Item::Standing, Says::Counts, Some(Status::On)),
+        (Item::Standing, Says::Held, Some(Status::Off)),
+        (Item::Hook, Says::AsksAtDangers, Some(Status::On)),
+        (Item::Hook, Says::NotSetUp, Some(Status::Missing)),
+        (Item::Hook, Says::NotKnown, Some(Status::Missing)),
+        (
+            Item::Record,
+            Says::Record(RecordLevel::Off),
+            Some(Status::Off),
+        ),
+        (
+            Item::Record,
+            Says::Record(RecordLevel::Actions),
+            Some(Status::On),
+        ),
+        (Item::VaultLock, Says::NoVault, Some(Status::Missing)),
+        (Item::VaultLock, Says::Untouched, None),
+    ] {
+        let found = preset_view::status_of(item, says);
+        assert_eq!(found, status, "{item:?} {says:?}");
+    }
+}
+
+/// What holds as "Production" says it: no line differs, the developer mode
+/// is off. The lines say so with their marks, and none is to be looked at.
+/// Fails if a line loses its state on the way to the page, or if the four
+/// levels, which have no one state, get one.
+#[test]
+fn the_lines_of_what_holds_carry_their_states() {
+    use mimir_ui::page_parts::Status;
+
+    let lines = preset_view::holding(&state(is(BuiltIn::Production), production()));
+    let states: Vec<Option<Status>> = lines.iter().map(|line| line.status).collect();
+    assert_eq!(states.len(), 6);
+    assert_eq!(states[0], None, "the levels: {lines:?}");
+    assert!(states[1..].iter().all(Option::is_some), "{lines:?}");
+    assert!(!states.contains(&Some(Status::Risky)), "{lines:?}");
+}
+
+/// The section says in the list of the sections how it stands, and a value
+/// still starts where its name does, behind the mark of its state. Fails if
+/// the list of the sections has no mark for the section, or if a mark
+/// pushes its value away from under the name.
+#[gpui::test]
+fn the_section_and_its_lines_show_their_marks(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    tell(&page, cx, state(is(BuiltIn::Production), production()));
+    // The preset is the first section of the page.
+    let mark = painted(cx, "settings-sections-0-mark").expect("the mark of the section");
+    let name = painted(cx, "settings-sections-0").expect("its name in the list");
+    assert!(mark.left() >= name.left() && mark.right() <= name.right());
+    assert!(painted(cx, "settings-sections-legend").is_some());
+
+    cx.simulate_resize(size(px(MEDIUM_FROM - 100.), px(TALL)));
+    cx.run_until_parked();
+    // No list here: the bar names the section, with its mark, and says on
+    // a line of its own what the marks mean.
+    assert!(painted(cx, "settings-section-bar-mark").is_some());
+    let bar = painted(cx, "settings-section-bar").expect("the bar");
+    let legend = painted(cx, "settings-section-bar-legend").expect("its legend");
+    assert!(legend.top() >= bar.top() && legend.bottom() <= bar.bottom() + px(0.5));
+    let name = painted(cx, "settings-preset-name").expect("a name");
+    for line in 0..6 {
+        let value = painted(cx, &format!("settings-preset-now-{line}")).expect("a value");
+        let apart = (value.left() - name.left()).abs();
+        assert!(apart < px(1.), "line {line}: {name:?}, {value:?}");
+    }
+}

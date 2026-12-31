@@ -247,6 +247,7 @@ pub fn calls_of(name: &str, names: &Names) -> Vec<Tool> {
             side: PaneSide::Left,
         }],
         "list_pane_rights" => vec![Tool::ListPaneRights {}],
+        "end_auto_mode" => vec![Tool::EndAutoMode { pane }],
         "list_agent_sessions" => vec![Tool::ListAgentSessions { profile: profile() }],
         "resume_agent_session" => vec![Tool::ResumeAgentSession {
             profile: profile(),

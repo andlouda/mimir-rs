@@ -10,7 +10,12 @@
 # Environment:  MODES ("none tmux"), LOADS ("0 4": busy loops beside the
 #               program), SAMPLES (60), LIMIT_MS (none: only measure),
 #               DISPLAY_SERVER ("x11" or "wayland": a private labwc whose
-#               pixels are read through wlr-screencopy)
+#               pixels are read through wlr-screencopy), WINDOW_BAR
+#               ("mimir", "system" or "auto": the setting of that name; none:
+#               as it comes), TITLE_HEIGHT (0; under labwc: it draws the bar of
+#               the window, this many pixels high above what Mimir draws),
+#               FILLS (none; "1920x1080": under labwc a screen of this size,
+#               which the window fills: painting costs by the area)
 set -u
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
@@ -21,6 +26,11 @@ LOADS="${LOADS:-0 4}"
 SAMPLES="${SAMPLES:-60}"
 WINDOW_X=0
 WINDOW_Y=0
+TITLE_HEIGHT="${TITLE_HEIGHT:-0}"
+DECORATION=no
+[ "$TITLE_HEIGHT" = 0 ] || DECORATION=yes
+FILL=""
+[ -z "${FILLS:-}" ] || FILL='<action name="Maximize" />'
 FAILS=0
 
 [ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
@@ -37,13 +47,17 @@ if [ "$SERVER" = wayland ]; then
 <?xml version="1.0"?>
 <labwc_config>
   <windowRules>
-    <windowRule identifier="*" serverDecoration="no">
+    <windowRule identifier="*" serverDecoration="$DECORATION">
       <action name="MoveTo" x="$WINDOW_X" y="$WINDOW_Y" />
+      $FILL
     </windowRule>
   </windowRules>
 </labwc_config>
 XML
   start_wayland || exit 1
+  if [ -n "${FILLS:-}" ]; then
+    run wlr-randr --output HEADLESS-1 --custom-mode "$FILLS" || { echo "no screen of $FILLS" >&2; exit 1; }
+  fi
   WHERE=(--wayland)
 else
   mkdir -p "$W/fb"
@@ -63,7 +77,7 @@ measure() { # <none|tmux> <busy loops>
   # and moves the grid, so the cells watched would be the wrong ones.
   rm -rf "$W/home/.local" "$W/home/.cache" "$W/home/.config/mimir-rs"
   mkdir -p "$W/home/.config/mimir-rs"
-  printf '{"persistence": "%s"}\n' "$mode" >"$W/home/.config/mimir-rs/settings.json"
+  printf '{"persistence": "%s"%s}\n' "$mode" "${WINDOW_BAR:+, \"window_bar\": \"$WINDOW_BAR\"}" >"$W/home/.config/mimir-rs/settings.json"
   spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$socket" \
     --test-position "$WINDOW_X,$WINDOW_Y"
   wait_file "$socket" || { echo "LATENCY $mode: the program did not start, see $W/mimir.log"; FAILS=$((FAILS + 1)); return; }
@@ -75,8 +89,8 @@ measure() { # <none|tmux> <busy loops>
   done
   [ -n "${LIMIT_MS:-}" ] && limit=(--limit-ms "$LIMIT_MS")
   run timeout 600 "$PY" -I "$REPO/e2e/latency.py" --socket "$socket" \
-    "${WHERE[@]}" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" \
-    --samples "$SAMPLES" --label "$SERVER, $mode, $load busy loops" --pid "$APP" "${limit[@]}" |
+    "${WHERE[@]}" --window-x "$WINDOW_X" --window-y "$((WINDOW_Y + TITLE_HEIGHT))" \
+    --samples "$SAMPLES" --label "$SERVER, $mode, $load busy loops${WINDOW_BAR:+, bar: $WINDOW_BAR}${FILLS:+, fills $FILLS}" --pid "$APP" "${limit[@]}" |
     tee -a "$W/results.txt"
   [ "${PIPESTATUS[0]}" = 0 ] || FAILS=$((FAILS + 1))
   for pid in "${burners[@]}"; do kill "$pid" 2>/dev/null; done

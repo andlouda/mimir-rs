@@ -548,6 +548,12 @@ enum Envelope {
         mark: PaneMark,
         reply: oneshot::Sender<hooks::Candidates>,
     },
+    /// Whoever takes a connection asks whether this process is the first one
+    /// of a pane with a box ([`boxed_panes`]).
+    IsBox {
+        process: u32,
+        reply: oneshot::Sender<bool>,
+    },
     /// A line of a hook was proven to come from this pane and is in the
     /// audit log: the core takes what it says.
     HookEvent {
@@ -2292,6 +2298,7 @@ async fn serve(
             Some(Envelope::HookCandidates { mark, reply }) => {
                 let _ = reply.send(state.hook_candidates(&mark));
             }
+            Some(Envelope::IsBox { process, reply }) => state.tell_whether_box(process, reply),
             Some(Envelope::HookEvent {
                 pane,
                 mark,
@@ -4346,6 +4353,22 @@ impl State {
                     };
                     let _ = reply.send(response);
                 });
+                return;
+            }
+            Request::ShellPlace { pane } => {
+                self.shell_place(pane, reply);
+                return;
+            }
+            Request::PaneOfProcess { pid } => {
+                // As the question about isolated panes: Mimir's alone.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "in which pane a process runs is asked by Mimir alone",
+                    ));
+                    return;
+                }
+                self.pane_of_process(pid, reply);
                 return;
             }
             Request::TmuxOffer { pane } => {
@@ -9523,6 +9546,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod agent_state;
+mod boxed_panes;
 mod by_key;
 mod closed;
 mod entered;
@@ -9530,6 +9554,7 @@ mod pane_root;
 mod past_sessions;
 mod peer_inside;
 mod runtimes;
+mod shell_place;
 mod start;
 mod typed_into;
 

@@ -49,6 +49,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::ShellPlace { pane }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
@@ -73,7 +74,9 @@ impl Request {
             // Which panes ran isolated is the window's to know as well.
             // And what panes run in from now on is the user's to say, in the
             // window: a pane without a box reaches every other.
+            // In which pane a process runs is Mimir's own question too.
             Request::FromIsolatedPane { .. }
+            | Request::PaneOfProcess { .. }
             | Request::IsolatedPaneRecords {}
             | Request::OpenPaneIn { .. }
             | Request::SetPaneRuntime { .. } => Reach::WindowOnly,

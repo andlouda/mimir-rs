@@ -598,6 +598,12 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::AlternateScreen { answer, .. } => {
                     let _ = answer.send(None);
                 }
+                Ask::OpenIn { reply, .. } => {
+                    let _ = reply.send(Err(mimir_core::access::Refusal {
+                        code: mimir_proto::control::RefusalCode::Busy,
+                        message: "not here".to_owned(),
+                    }));
+                }
                 Ask::WriteAsPaste { reply, .. } => {
                     let _ = reply.send(Err(mimir_core::access::Refusal {
                         code: mimir_proto::control::RefusalCode::Busy,

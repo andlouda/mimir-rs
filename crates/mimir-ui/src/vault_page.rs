@@ -5773,8 +5773,13 @@ impl VaultPage {
             t!("vault.memory_title")
         };
         let title = title.into_owned();
-        self.layout.section(title.clone(), blocks.len());
-        let title = page::section(title);
+        // The section is there only while the memory is not protected or
+        // the start shut the vault: it is to be looked at, and its head and
+        // the bar of the sections say so (`crate::page_parts`).
+        let stands = crate::page_parts::head_standing(crate::page_parts::Status::Risky);
+        self.layout
+            .section_marked(title.clone(), blocks.len(), Some(stands.0));
+        let title = crate::page_parts::section_head(title, Some(stands));
         let head = block()
             .debug_selector(|| "vault-memory".into())
             .mt(m(PAD))
@@ -5968,8 +5973,12 @@ impl VaultPage {
             return;
         }
         let title = t!("vault.health_title").into_owned();
-        self.layout.section(title.clone(), blocks.len());
-        let title = page::section(title);
+        // The section is there only where something was found: it is to be
+        // looked at, and its head and the bar of the sections say so.
+        let stands = crate::page_parts::head_standing(crate::page_parts::Status::Risky);
+        self.layout
+            .section_marked(title.clone(), blocks.len(), Some(stands.0));
+        let title = crate::page_parts::section_head(title, Some(stands));
         let head = block()
             .debug_selector(|| "vault-health".into())
             .child(title);
@@ -7250,7 +7259,8 @@ pub fn way_row_width(locale: &str) -> f32 {
 /// the content is taller than the window. The main part scrolls to such
 /// parts.
 fn block() -> Div {
-    div().flex_none().w_full().px(m(PAD))
+    // Two paddings from the edge, as the text of every other page stands.
+    div().flex_none().w_full().px(m(2. * PAD))
 }
 
 /// Why this run cannot talk to hardware keys, in a sentence: this build is
@@ -7577,11 +7587,7 @@ fn column_heads() -> Div {
             .debug_selector(move || selector.into())
             .child(page::column_head(name))
     };
-    block()
-        .debug_selector(|| "vault-columns".into())
-        .mt(m(PAD_SMALL))
-        .flex()
-        .gap_x(m(PAD))
+    let names = names_line()
         .child(head(
             "vault-head-profile",
             PROFILE_COLUMN,
@@ -7591,7 +7597,18 @@ fn column_heads() -> Div {
             "vault-head-secret",
             SECRET_COLUMN,
             t!("vault.column_secret").into_owned(),
-        ))
+        ));
+    block()
+        .debug_selector(|| "vault-columns".into())
+        .mt(m(PAD_SMALL))
+        .child(names)
+}
+
+/// The line of the names of a table's columns, on a hairline as on every
+/// page ([`crate::page_parts::ledger`]): what follows are its rows. The
+/// line is as wide as the text of the page, inside the room at its edges.
+fn names_line() -> Div {
+    crate::page_parts::ledger(div()).flex().gap_x(m(PAD))
 }
 
 /// The same above the list of SSH keys: it is the name of that group as
@@ -7602,11 +7619,7 @@ fn key_heads() -> Div {
             .debug_selector(move || selector.into())
             .child(page::column_head(name))
     };
-    block()
-        .debug_selector(|| "vault-keys-columns".into())
-        .mt(m(PAD))
-        .flex()
-        .gap_x(m(PAD))
+    let names = names_line()
         .child(head(
             "vault-head-key",
             PROFILE_COLUMN,
@@ -7616,7 +7629,11 @@ fn key_heads() -> Div {
             "vault-head-key-kind",
             KEY_KIND_COLUMN,
             t!("vault.column_kind").into_owned(),
-        ))
+        ));
+    block()
+        .debug_selector(|| "vault-keys-columns".into())
+        .mt(m(PAD))
+        .child(names)
 }
 
 /// The same above the list of ways.
@@ -7626,11 +7643,7 @@ fn way_heads() -> Div {
             .debug_selector(move || selector.into())
             .child(page::column_head(name))
     };
-    block()
-        .debug_selector(|| "vault-ways-columns".into())
-        .mt(m(PAD_SMALL))
-        .flex()
-        .gap_x(m(PAD))
+    let names = names_line()
         .child(head(
             "vault-head-kind",
             WAY_COLUMN,
@@ -7640,7 +7653,11 @@ fn way_heads() -> Div {
             "vault-head-name",
             WAY_NAME_COLUMN,
             t!("vault.column_name").into_owned(),
-        ))
+        ));
+    block()
+        .debug_selector(|| "vault-ways-columns".into())
+        .mt(m(PAD_SMALL))
+        .child(names)
 }
 
 impl Focusable for VaultPage {

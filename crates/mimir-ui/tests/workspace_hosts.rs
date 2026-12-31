@@ -3105,6 +3105,21 @@ fn the_header_shows_the_load_of_the_host_quietly_and_warns_above_the_threshold(
 fn a_host_that_is_given_the_users_ssh_agent_says_so_in_its_pane_and_on_the_page(
     cx: &mut TestAppContext,
 ) {
+    the_forwarded_agent_is_said_until_it_was_read(cx, |setup| press(setup, "agent-forward-read"));
+}
+
+/// The same without a pointer: the key that closes a message reads it.
+#[gpui::test]
+fn the_line_about_a_forwarded_agent_is_read_with_the_key_as_well(cx: &mut TestAppContext) {
+    the_forwarded_agent_is_said_until_it_was_read(cx, |setup| {
+        setup.cx.simulate_keystrokes("ctrl-shift-j");
+    });
+}
+
+fn the_forwarded_agent_is_said_until_it_was_read(
+    cx: &mut TestAppContext,
+    read: impl FnOnce(&mut Setup),
+) {
     let mut setup = open_two(cx);
     *setup.core.host_hooks.borrow_mut() = vec![HostHooks {
         forwards_agent: true,
@@ -3123,7 +3138,18 @@ fn a_host_that_is_given_the_users_ssh_agent_says_so_in_its_pane_and_on_the_page(
         .read_with(setup.cx, |workspace, _| workspace.host_hooks_views());
     assert!(views.iter().any(|view| view.hooks.forwards_agent));
 
-    press(&mut setup, "agent-forward-read");
+    // Whatever the window says first is closed before it.
+    for _ in 0..5 {
+        if setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.said())
+            .is_empty()
+        {
+            break;
+        }
+        setup.cx.simulate_keystrokes("ctrl-shift-j");
+    }
+    read(&mut setup);
     assert!(!painted(&mut setup, "agent-forward-3"));
     a_round(&mut setup);
     assert!(!painted(&mut setup, "agent-forward-3"));

@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
@@ -33,12 +34,16 @@ pub const PANES: [u64; 3] = [1, 2, 3];
 
 /// The tools the gate answers itself: the window is never asked to carry
 /// them out (`Executor::carry_out`).
-pub const ANSWERED_BY_THE_GATE: [&str; 4] = [
+pub const ANSWERED_BY_THE_GATE: [&str; 5] = [
     "list_panes",
     "wait_for",
     "current_access",
     "list_pane_rights",
+    "end_auto_mode",
 ];
+
+/// The home of the user the panes run as.
+pub const HOME: &str = "/home/dev";
 
 /// The tools the gate holds back: every call is refused before anybody is
 /// asked (`docs/SPEC.md`, "Werkzeuge für frühere Sitzungen").
@@ -54,10 +59,57 @@ pub struct YesWindow {
     pub carried: Mutex<Vec<Tool>>,
     /// The tool of every question it was asked.
     pub asked: Mutex<Vec<Tool>>,
+    /// Where the shell of every pane stands; the home of its user is
+    /// [`HOME`]. `None`: nobody can say.
+    pub stands: Mutex<Option<String>>,
+    /// The line at the cursor of every pane, instead of `make test`.
+    pub line: Mutex<Option<String>>,
+    /// The pane every process runs in, if any.
+    pub runs_in: Mutex<Option<u64>>,
+    /// What happens while a call is on its way: called once, when the gate
+    /// has asked for the panes so many times more. It asks at first and
+    /// once more right before the call is carried out.
+    pub meanwhile: Mutex<Option<(usize, Happens)>>,
+    /// Its user says no to every question.
+    pub says_no: AtomicBool,
+    /// Its user says nothing at all, and lets every question stand.
+    pub says_nothing: AtomicBool,
+    /// How many questions stand before the user right now.
+    pub standing: Arc<AtomicUsize>,
+    /// Where the last pane was opened in, where the gate said it.
+    pub opened_in: Mutex<Option<String>>,
+}
+
+/// A question that stands: gone from the window when it is dropped.
+struct StandsThere(Arc<AtomicUsize>);
+
+impl Drop for StandsThere {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+type Happens = Box<dyn FnOnce() + Send>;
+
+impl YesWindow {
+    fn panes_are_asked_for(&self) {
+        let mut meanwhile = self.meanwhile.lock().unwrap();
+        let happens = match meanwhile.take() {
+            Some((0, happens)) => happens,
+            Some((more, happens)) => {
+                *meanwhile = Some((more - 1, happens));
+                return;
+            }
+            None => return,
+        };
+        drop(meanwhile);
+        happens();
+    }
 }
 
 impl Executor for YesWindow {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        self.panes_are_asked_for();
         let panes: Vec<PaneInfo> = PANES
             .iter()
             .map(|pane| PaneInfo {
@@ -124,7 +176,26 @@ impl Executor for YesWindow {
 
     fn confirm_offer(&self, question: Confirmation, _offer: Offer) -> Reply<'_, Verdict> {
         self.asked.lock().unwrap().push(question.tool);
-        Box::pin(async { Verdict::Once })
+        let said = if self.says_no.load(Ordering::SeqCst) {
+            Verdict::Refuse
+        } else {
+            Verdict::Once
+        };
+        let says_nothing = self.says_nothing.load(Ordering::SeqCst);
+        self.standing.fetch_add(1, Ordering::SeqCst);
+        let stands = StandsThere(Arc::clone(&self.standing));
+        Box::pin(async move {
+            let _stands = stands;
+            if says_nothing {
+                std::future::pending::<()>().await;
+            }
+            said
+        })
+    }
+
+    fn open_in(&self, tool: Tool, directory: String) -> Reply<'_, Result<Carried, Refusal>> {
+        *self.opened_in.lock().unwrap() = Some(directory);
+        self.carry_out(tool)
     }
 
     fn remotes(&self, panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
@@ -144,8 +215,19 @@ impl Executor for YesWindow {
         Box::pin(async { Some(true) })
     }
 
+    fn shell_place(&self, _pane: u64) -> Reply<'_, Option<(String, Vec<String>)>> {
+        let stands = self.stands.lock().unwrap().clone();
+        Box::pin(async move { stands.map(|stands| (stands, vec![HOME.to_owned()])) })
+    }
+
+    fn pane_of_process(&self, _number: u32) -> Reply<'_, Option<u64>> {
+        let runs_in = *self.runs_in.lock().unwrap();
+        Box::pin(async move { runs_in })
+    }
+
     fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {
-        Box::pin(async { Some("make test".to_owned()) })
+        let line = self.line.lock().unwrap().clone();
+        Box::pin(async move { Some(line.unwrap_or_else(|| "make test".to_owned())) })
     }
 
     fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
@@ -175,6 +257,8 @@ impl AuditSink for Entries {
 /// The gate of a sweep and what stands behind it.
 pub struct Swept {
     pub gate: Arc<Gate>,
+    /// What the clock of the gate says, in milliseconds.
+    pub now: Arc<AtomicU64>,
     pub window: Arc<YesWindow>,
     pub log: Arc<Entries>,
     pub store: Arc<Store>,
@@ -193,7 +277,11 @@ pub fn swept() -> Swept {
     let place = MemorySeals::open();
     let seals = Seals::new(place.clone());
     let store = Arc::new(Store::open(directory.path()).expect("a store"));
-    let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let gate = Gate::with_clock(window.clone(), log.clone(), move || {
+        clock.load(Ordering::SeqCst)
+    });
     gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
@@ -205,8 +293,11 @@ pub fn swept() -> Swept {
     });
     gate.use_seals(seals.clone());
     gate.use_store(store.clone(), directory.path().to_owned());
+    let gate = Arc::new(gate);
+    gate.answers_at_once();
     Swept {
-        gate: Arc::new(gate),
+        gate,
+        now,
         window,
         log,
         store,
@@ -237,6 +328,15 @@ impl Swept {
     /// Calls a tool as a client does.
     pub async fn call(&self, tool: Tool) -> ServerMessage {
         self.gate.call(&Self::client(), 1, tool).await
+    }
+
+    /// The same over a connection: what the gate keeps of who opened a pane
+    /// it keeps only of a client on one.
+    pub async fn call_on(&self, connection: u64, tool: Tool) -> ServerMessage {
+        self.gate.let_in_unticketed(connection);
+        self.gate
+            .call_from(connection, &Self::client(), 1, tool)
+            .await
     }
 
     /// Calls a tool and proves that nothing stopped the call: the window
@@ -336,6 +436,10 @@ impl Swept {
         said.insert(
             "the panes with simple commands unasked",
             format!("{:?}", gate.simple_commands_panes()),
+        );
+        said.insert(
+            "the panes in auto mode",
+            format!("{:?}", gate.auto_switched()),
         );
         said.insert(
             "the permissions for panes",

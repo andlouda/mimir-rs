@@ -272,6 +272,7 @@ fn refusal_words(refusal: RefusalCode) -> &'static str {
         RefusalCode::RateLimited => "refused: too many calls of this kind",
         RefusalCode::Locked => "refused: the vault is locked",
         RefusalCode::Key => "refused: no valid key",
+        RefusalCode::Asked => "did not run: you are being asked",
     }
 }
 
@@ -395,6 +396,8 @@ fn each_level_names_the_tools_it_covers() {
             "resize_split",
             "set_width",
             "move_pane",
+            // The no to auto mode of a pane (30 December 2026).
+            "end_auto_mode",
             "detach_pane",
             "open_reference",
             "open_link",
@@ -543,6 +546,7 @@ fn every_refusal_has_its_words_and_an_unknown_code_is_shown_as_itself() {
         RefusalCode::RateLimited,
         RefusalCode::Locked,
         RefusalCode::Key,
+        RefusalCode::Asked,
     ];
     let mut said = BTreeSet::new();
     for refusal in refusals {
@@ -829,6 +833,14 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         own_patterns: Vec::new(),
         patterns_place: None,
         simple_commands_unasked: Default::default(),
+        // Pane numbers, a switch and how auto mode ended in a pane: no
+        // command that ran there and no entry of the log.
+        auto_mode: Default::default(),
+        auto_rests: false,
+        auto_ended: Default::default(),
+        auto_inherit: Vec::new(),
+        auto_offer: Vec::new(),
+        auto_barred: Vec::new(),
         developer_withheld: false,
         seals: None,
         // Levels that wait, and the one word why: no entry of the log.
@@ -848,6 +860,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         limits_lost: false,
         limits_not_kept: false,
         withheld_panes: Default::default(),
+        isolated_elsewhere: Default::default(),
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),
         released_sessions: Default::default(),
@@ -2915,6 +2928,7 @@ fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
     let words: Vec<String> = [
         PaneReach::Reached,
         PaneReach::Isolated,
+        PaneReach::IsolatedElsewhere,
         PaneReach::Withheld,
         PaneReach::Server,
     ]

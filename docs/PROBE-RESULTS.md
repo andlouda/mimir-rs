@@ -998,3 +998,24 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 - **Befehl:** der Text aus `crates/mimir-core/src/ssh.rs` mit `sh -c … mimir .mimir-rs hook-a.sock` in leeren Scratch-Homes, je einmal unter dash, bash 5.2, `bash --posix` und busybox sh; sieben Fälle.
 - **Beobachtung:** in allen vieren gleich: neu, schon da und toter Socket -> 0, Verzeichnis leer; Verzeichnis ist ein Link -> 46; Link oder Datei an der Stelle des Sockets -> 51, beides bleibt stehen; Home für andere schreibbar -> 50.
 - **Entscheidung:** nichts zu ändern.
+
+## Probe 8, zweiter Nachtrag: Tippen mit Mimirs eigener Fensterleiste
+
+**Datum:** 31. Dezember 2026
+
+**Frage:** Hält die Eingabe ihr Ziel (in Ruhe 90 % unter 33 ms, unter voller Last unter 50 ms), wenn Mimir unter Wayland mit Software-Rendering die Leiste des Fensters selbst zeichnet und dafür den Grund des ganzen Fensters malt?
+
+**Befehl:** `MIMIR=<Release-Build mit Testmodus> DISPLAY_SERVER=wayland WINDOW_BAR=mimir|system [TITLE_HEIGHT=27] [FILLS=1920x1080] MODES=tmux LOADS="0 4" SAMPLES=60 e2e/latency.sh`, labwc mit pixman; Deckung mit einer Kopie von `target/m1/opaque-check.sh`.
+
+**Beobachtung** (90 % der Tasten unter; Rechenzeit je Taste in Ruhe):
+
+| Fenster | Leiste | in Ruhe | vier Schleifen daneben | Rechenzeit |
+| --- | --- | --- | --- | --- |
+| 1000 x 650 | des Systems | 17 ms | 33 ms | 13 ms |
+| 1000 x 650 | Mimirs | 18 ms | 38 ms | 29 ms |
+| 1920 x 1080, füllt den Schirm | des Systems | 18 ms | 38 ms | 21 ms |
+| 1920 x 1080, füllt den Schirm | Mimirs | **41 ms** | **73 ms** | 69 ms |
+
+Ein Blick auf die Pixel dauert rund 16 ms; feiner ist die Messung nicht. Ohne tmux sind die Werte im kleinen Fenster dieselben. Mit Mimirs Leiste ist der Grund deckend: Ein rotes Fenster dahinter scheint nicht durch.
+
+**Entscheidung:** Die Vorgabe bleibt `window_bar: "auto"`: unter Wayland mit Software-Rendering, also auf dem Pi, zeichnet das System die Leiste, und die Tabs stehen darunter. Im kleinen Fenster hielte Mimirs Leiste das Ziel, bei Full HD verfehlt sie es deutlich. Wer sie will, wählt sie in den Einstellungen, "Fensterleiste"; die Wahl gilt sofort. **Weiter:** nur die Fläche neu malen, die sich geändert hat, oder ein GPUI, das ein Fenster mit eigener Leiste deckend lässt.

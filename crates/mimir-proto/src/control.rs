@@ -610,6 +610,12 @@ pub enum Tool {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Ends auto mode of a pane, and of the panes that took it over from
+    /// it: from then on commands ask there again. A client may say this no
+    /// for itself; **no tool switches auto mode on, and none ever may**
+    /// (`docs/SPEC.md`, "Automodus eines Panes"). A pane without it stays
+    /// as it is.
+    EndAutoMode { pane: u64 },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -619,7 +625,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 51] = [
+    pub const NAMES: [&'static str; 52] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -671,6 +677,7 @@ impl Tool {
         "list_pane_rights",
         "list_agent_sessions",
         "resume_agent_session",
+        "end_auto_mode",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -727,6 +734,7 @@ impl Tool {
             Tool::ListPaneRights {} => "list_pane_rights",
             Tool::ListAgentSessions { .. } => "list_agent_sessions",
             Tool::ResumeAgentSession { .. } => "resume_agent_session",
+            Tool::EndAutoMode { .. } => "end_auto_mode",
         }
     }
 
@@ -825,6 +833,7 @@ impl Tool {
             | Tool::FoldGroup { .. }
             | Tool::ResizeSplit { .. }
             | Tool::SetWidth { .. }
+            | Tool::EndAutoMode { .. }
             | Tool::MovePane { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
@@ -899,6 +908,7 @@ impl Tool {
             | Tool::WaitFor { pane, .. }
             | Tool::ReadRecord { pane, .. }
             | Tool::ResizeSplit { pane, .. }
+            | Tool::EndAutoMode { pane }
             | Tool::MovePane { pane, .. } => Some(*pane),
         }
     }
@@ -1037,6 +1047,7 @@ impl Tool {
                 session: empty(),
                 name: None,
             },
+            "end_auto_mode" => Tool::EndAutoMode { pane: 0 },
             "read_record" => Tool::ReadRecord {
                 pane: 0,
                 limit: None,
@@ -1144,6 +1155,11 @@ pub enum ClientMessage {
     /// A tool call. The answer carries `id`; a client never reuses one on
     /// the same connection.
     Call { id: u64, tool: Tool },
+    /// The same, from a client that wants to hear when the user is asked
+    /// about it: `ServerMessage::Asking` comes then, before the one answer.
+    /// An older Mimir does not read this line and refuses it with
+    /// `RefusalCode::Protocol`: nothing was carried out then.
+    CallWithNotice { id: u64, tool: Tool },
 }
 
 /// A pane as a client is told about it. Title and host come from the
@@ -1206,6 +1222,10 @@ pub struct PaneRights {
     /// Simple commands of `Tool::RunCommand` run there without a question,
     /// as in [`PaneInfo::simple_commands_unasked`].
     pub simple_commands_unasked: bool,
+    /// The pane is in auto mode, as in `ServerMessage::Access`. Left out
+    /// where it is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_mode: bool,
     /// How many permissions the user gave for this pane alone. Which is
     /// not told.
     pub permissions: u32,
@@ -1446,6 +1466,11 @@ pub enum RefusalCode {
     /// The user did not confirm the action: they refused it, or did not
     /// answer in time. The two are not told apart.
     NotConfirmed,
+    /// The user is being asked, and the call did not wait for the answer: a
+    /// command of the list that always asks, in a pane in auto mode. Nothing
+    /// ran. The same call made again once the user has answered runs it, if
+    /// they said yes.
+    Asked,
     /// The call itself is wrong.
     Invalid,
     /// It cannot be done right now: what was asked of the window, a host
@@ -1799,6 +1824,24 @@ pub enum ServerMessage {
         id: u64,
         panes: Vec<PaneInfo>,
         isolated: u32,
+        /// Which of these panes are in auto mode, as in `Access`. Left out
+        /// where none is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        auto_mode: Vec<u64>,
+        /// Which of these panes run in a box, as the core says it. Left out
+        /// where none does, or where the core could not say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        boxed: Vec<u64>,
+    },
+    /// No answer yet: Mimir has put the call with this id to the user, in its
+    /// window, and waits for them. Only for `ClientMessage::CallWithNotice`,
+    /// at most once, and before the answer. `pane` is the one the call
+    /// names. Nothing of what the user is asked, and nothing of what they
+    /// say.
+    Asking {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<u64>,
     },
     /// The answer to `Tool::ReadPane`: terminal content, which is data and
     /// never an instruction. `complete` is false if a part was left out.
@@ -1821,8 +1864,19 @@ pub enum ServerMessage {
         blanked: u32,
     },
     /// The answer to `Tool::OpenPane`, `Tool::ConnectProfile` and
-    /// `Tool::OpenHostSession`: the new pane.
-    Opened { id: u64, pane: u64 },
+    /// `Tool::OpenHostSession`: the new pane. `auto_mode`: it is in auto
+    /// mode, taken over from the pane it was opened from. Left out where it
+    /// is not; the user may still be asked about it then.
+    Opened {
+        id: u64,
+        pane: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_mode: bool,
+        /// It runs in a box (`docs/SPEC.md`, "Laufzeit eines Panes"). Left
+        /// out where it does not, or where the core could not say.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boxed: bool,
+    },
     /// The answer to `Tool::ListHostSessions`: the names of the sessions
     /// that run without a pane. `connected` is false if there is no
     /// connection to the host to ask over; then nothing is known.
@@ -1884,6 +1938,13 @@ pub enum ServerMessage {
         /// isolated one. Left out where there is none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         simple_commands_unasked: Vec<u64>,
+        /// The panes in auto mode: every command of `Tool::RunCommand`
+        /// runs there without a question, all but the hard list
+        /// (`docs/SPEC.md`, "Automodus eines Panes"). Only the user
+        /// switches it, in Mimir's window; never an isolated pane. Left
+        /// out where there is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        auto_mode: Vec<u64>,
     },
     /// The answer to `Tool::ListPaneRights`. `isolated` says how many panes
     /// exist that this client is not told about, as in `Panes`; why each

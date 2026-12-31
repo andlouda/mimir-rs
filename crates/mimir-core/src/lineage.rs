@@ -185,6 +185,10 @@ pub(crate) const DELETED: &str = " (deleted)";
 /// its start: read when the connection is taken, before the number can be
 /// another's. `None` where the system names none; that proves nothing. Whose
 /// process it is (`uid`) is the caller's to ask.
+///
+/// The word of the system and nothing else: for a program in the box of a
+/// pane that is the outer process of the box. Whoever serves such programs
+/// asks [`crate::arrived`].
 pub(crate) fn of_peer(peer: &tokio::net::unix::UCred) -> Option<ProcessId> {
     let number = u32::try_from(peer.pid()?).ok()?;
     if number == 0 {

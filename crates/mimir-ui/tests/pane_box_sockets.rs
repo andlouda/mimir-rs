@@ -239,17 +239,40 @@ async fn a_socket_in_a_renamed_directory_is_not_reached() {
     assert!(!reaches(&place, "e/s").await);
 }
 
-/// The gap `docs/SPEC.md` and the page Settings name: a directory that was
-/// moved further away than the search goes. Not a wish: if this fails the box
-/// holds more than is said, and the sentences are to be changed with it.
+/// What the search for sockets does not find: a directory that was moved
+/// further away than it goes. The name is there in the box, and the guard
+/// holds it (finding L11: this test only looked whether it is there). Fails if
+/// the search finds it, then the sentences of `docs/SPEC.md` are to be
+/// changed; or if a program gets through to it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_socket_that_was_moved_far_away_is_the_gap_that_is_named() {
-    let Some((place, home, _listener)) = with_a_socket("d/s".as_ref()) else {
+async fn a_socket_that_was_moved_far_away_is_seen_and_not_reached() {
+    let Some((place, home, listener)) = with_a_socket("d/s".as_ref()) else {
         return;
     };
     std::fs::create_dir_all(home.join("f/a/r")).expect("made");
     std::fs::rename(home.join("d"), home.join("f/a/r/d")).expect("moved");
     assert!(reaches(&place, "f/a/r/d/s").await);
+    if !std::path::Path::new("/usr/bin/python3").exists() {
+        mimir_testkit::skip("no python3 to connect with");
+        return;
+    }
+    let code = r#"
+import os, socket
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(os.environ["HOME"] + "/f/a/r/d/s"); print("reached")
+except OSError as e:
+    print(e.errno)
+"#;
+    std::fs::write(home.join("try.py"), code).expect("written");
+    let (said, _) = place.says("python3 -I \"$HOME/try.py\"").await;
+    assert_eq!(said, "13\n");
+    listener.set_nonblocking(true).expect("set");
+    if let Ok((mut touched, _)) = listener.accept() {
+        let mut byte = [0_u8; 1];
+        let read = std::io::Read::read(&mut touched, &mut byte);
+        assert!(matches!(read, Ok(0) | Err(_)), "a byte arrived");
+    }
 }
 
 /// Findings M4 and L4. Fails if a socket whose name is no text, or has a line

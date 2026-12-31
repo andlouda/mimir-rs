@@ -30,8 +30,8 @@
 //! every limit, stands here whole: nothing of it is behind "More".
 
 use gpui::{
-    div, prelude::*, rgb, AnyElement, Context, Div, EventEmitter, MouseButton, Rems, Stateful,
-    Window,
+    div, prelude::*, rgb, AnyElement, Context, Div, EventEmitter, FontWeight, MouseButton,
+    Stateful, Window,
 };
 use mimir_core::access::{OwnStanding, PresetShown};
 use mimir_core::presets::{Preset, PresetId, MAX_OWN};
@@ -46,13 +46,16 @@ use crate::ai_page::{as_asked, AiState};
 use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LINE_GAP, PARAGRAPH_GAP, READING_WIDTH};
+use crate::page_parts::{self, Status};
 use crate::preset_view::{self, Holding, PresetsState};
-use crate::theme::{m, INDENT, PAD, PAD_SMALL, SURFACE_RAISED, TEXT, TEXT_MUTED};
+use crate::theme::{m, INDENT, PAD_SMALL, SURFACE_RAISED, TEXT, TEXT_MUTED};
 
 /// How wide the fields for the name and the note are.
 const FIELD_WIDTH: f32 = 420.;
-/// The room for the sign before the name of a line of what holds.
-const SIGN_WIDTH: f32 = 17.;
+/// The room for the sign before the name of a line of what holds: as wide
+/// as the cell of a mark, so that a value under its name starts where the
+/// name does, behind its mark.
+const SIGN_WIDTH: f32 = page_parts::MARK_WIDTH;
 
 /// What the user asks about presets. The owner of the gate carries it out and
 /// says what came of it ([`SettingsPage::say_of_presets`]).
@@ -258,6 +261,25 @@ impl SettingsPage {
         }
     }
 
+    /// How the section stands, for its head and for the list of the
+    /// sections: whether a preset is chosen, and to be looked at where what
+    /// holds differs from the chosen one. Nothing until the owner said what
+    /// holds.
+    pub(super) fn preset_stands(&self) -> Option<(Status, String)> {
+        let state = &self.presets.as_ref()?.state;
+        // Which preset is chosen, or that none is, says the line right
+        // under the head: the head carries the mark and does not say it a
+        // second time. That something differs is the one thing it adds.
+        if state.chosen.is_none() {
+            return Some((Status::Off, String::new()));
+        }
+        let mut holding = preset_view::holding(state).into_iter();
+        if holding.any(|line| line.preset.is_some()) {
+            return Some((Status::Risky, t!("preset.differs").into_owned()));
+        }
+        Some((Status::On, String::new()))
+    }
+
     /// The section, or nothing until the owner said what holds.
     pub(super) fn preset_rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let Some(shown) = &self.presets else {
@@ -265,7 +287,7 @@ impl SettingsPage {
         };
         let state = &shown.state;
         let mut rows = vec![
-            page::section(t!("preset.title").into_owned()).mt(m(PAD)),
+            page_parts::section_head(t!("preset.title").into_owned(), self.preset_stands()),
             div()
                 .debug_selector(|| "settings-preset-chosen".into())
                 .py(m(PAD_SMALL))
@@ -296,18 +318,15 @@ impl SettingsPage {
         } else {
             t!("preset.access_off")
         };
-        // Under its name a value starts where the name does, not at the sign.
-        let beside = self.layout.step(window).cells_beside();
-        let inset = m(if beside { 0. } else { SIGN_WIDTH });
+        // Under its name a value starts where the name does, not at the
+        // sign: the mark of its state stands under the sign.
+        let access = div().text_color(rgb(TEXT)).child(access.into_owned());
         rows.push(entry_row(
             named("", t!("preset.item_access").into_owned()),
-            div()
-                .pl(inset)
-                .text_color(rgb(TEXT))
-                .child(access.into_owned()),
+            page_parts::marked(Some(Status::of(shown.enabled)), access),
         ));
         for (index, holding) in preset_view::holding(state).into_iter().enumerate() {
-            rows.push(holding_row(index, holding, inset));
+            rows.push(holding_row(index, holding));
         }
         rows.push(
             prose(
@@ -548,23 +567,28 @@ fn actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
         .children(buttons)
 }
 
-/// One line of what holds. What differs from the preset has a sign before
-/// its name and what the preset says under it.
-fn holding_row(index: usize, holding: Holding, inset: Rems) -> Div {
+/// One line of what holds, on its hairline. What differs from the preset has
+/// a sign before its name and what the preset says under it. Where the line
+/// has a state, its mark stands before the value, and what is to be looked
+/// at is set in bold; a line without one keeps the room of the mark, so
+/// that every value starts at one edge.
+fn holding_row(index: usize, holding: Holding) -> Div {
     let sign = if holding.preset.is_some() {
         "\u{2260}"
     } else {
         ""
     };
     let name = named(sign, holding.name);
-    let value = div()
-        .pl(inset)
+    let status = holding.status;
+    let stands_out = status.is_some_and(Status::stands_out);
+    let lines = div()
         .flex()
         .flex_col()
         .child(
             div()
                 .debug_selector(move || format!("settings-preset-now-{index}"))
                 .text_color(rgb(TEXT))
+                .when(stands_out, |now| now.font_weight(FontWeight::BOLD))
                 .child(holding.now),
         )
         .children(holding.preset.map(|wanted| {
@@ -573,7 +597,11 @@ fn holding_row(index: usize, holding: Holding, inset: Rems) -> Div {
                 .text_color(rgb(TEXT_MUTED))
                 .child(t!("preset.preset_says", wanted = wanted).into_owned())
         }));
-    page_layout::entry(page::cell(FIRST_COLUMN).child(name), value)
+    let row = page_layout::entry(
+        page::cell(FIRST_COLUMN).child(name),
+        page_parts::marked(status, lines),
+    );
+    page_parts::ledger(row)
         .debug_selector(move || format!("settings-preset-holds-{index}"))
         .gap_x(m(COLUMN_GAP))
         .py(m(LINE_GAP))
@@ -594,12 +622,9 @@ fn named(sign: &'static str, name: String) -> Div {
         )
 }
 
-/// The name of a part of the section.
+/// The name of a part of the section, on its hairline.
 fn head(name: String) -> Div {
-    div()
-        .pt(m(2. * PAD))
-        .pb(m(PAD_SMALL))
-        .child(page::column_head(name))
+    page_parts::group(name).mb(m(PAD_SMALL))
 }
 
 fn prose(text: String) -> Div {

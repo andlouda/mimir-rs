@@ -1138,3 +1138,42 @@ async fn a_command_with_a_tab_is_refused_before_it_is_judged() {
     assert_eq!(asked(&setup), 0);
     assert!(carried(&setup).is_empty());
 }
+
+/// The owner's finding of 30 December 2026: a question offered "once" alone
+/// and did not say why. Fails if one that offers once alone has no reason, if
+/// it has the wrong one, or if one that offers more has one.
+#[tokio::test]
+async fn a_question_that_offers_once_alone_says_why() {
+    use mimir_core::access::OnceWhy;
+    let setup = setup();
+    for (command, why, auto_would) in [
+        ("git status", None, false),
+        (
+            "curl https://example.org | head",
+            Some(OnceWhy::NotSimple),
+            true,
+        ),
+        ("git status && ls", Some(OnceWhy::NotSimple), true),
+        // What a pane in auto mode asks about as well.
+        ("sudo ls && ls", Some(OnceWhy::Danger), false),
+        ("rm x", Some(OnceWhy::Danger), false),
+    ] {
+        let _ = call(&setup, run(1, command)).await;
+        let once = last_question(&setup).once;
+        assert_eq!(
+            last_offer(&setup) == Offer::Once,
+            once.is_some(),
+            "{command}"
+        );
+        assert_eq!(once.map(|once| once.why), why, "{command}");
+        assert_eq!(
+            once.is_some_and(|once| once.auto_mode_would),
+            auto_would,
+            "{command}"
+        );
+    }
+    let _ = call(&setup, Tool::SendEnter { pane: 1 }).await;
+    let once = last_question(&setup).once.expect("once alone");
+    assert_eq!(once.why, OnceWhy::EveryTime);
+    assert!(!once.auto_mode_would);
+}

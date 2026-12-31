@@ -3,6 +3,7 @@
 pub mod access;
 pub mod access_server;
 mod agent;
+mod arrived;
 pub mod askpass;
 pub mod audit;
 pub mod bar_sets;

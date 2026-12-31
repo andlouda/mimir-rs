@@ -12,8 +12,8 @@ use gpui::{prelude::*, Div};
 use rust_i18n::t;
 
 use super::value_row;
-use crate::page;
 use crate::theme::TEXT;
+use crate::{page, page_parts};
 
 /// The limits in the order of the page: the key of the name, the key of
 /// the sentence, and the name of the row for tests.
@@ -46,12 +46,10 @@ pub(super) fn rows() -> Vec<Div> {
     let mut rows = vec![
         page::section(t!("settings.limits").into_owned())
             .debug_selector(|| "settings-limits".into()),
-        value_row(
-            String::new(),
-            t!("settings.limits_intro").into_owned(),
-            TEXT,
-        )
-        .debug_selector(|| "settings-limits-intro".into()),
+        // The sentence the rest hangs on stands under the head, at the
+        // edge of the page and as bright as text that is read.
+        page_parts::lead(t!("settings.limits_intro").into_owned())
+            .debug_selector(|| "settings-limits-intro".into()),
     ];
     for (name, value, selector) in LIMITS {
         rows.push(

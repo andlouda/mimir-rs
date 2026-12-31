@@ -936,7 +936,7 @@ async fn find(
 /// The first process of a pane: the program the core started, or what the
 /// host says runs in the session of the pane. `None` if the host knows no
 /// such session.
-async fn first_of(host: &dyn Host, root: Root) -> Result<Option<u32>, HostError> {
+pub(crate) async fn first_of(host: &dyn Host, root: Root) -> Result<Option<u32>, HostError> {
     match root {
         Root::Process(process) => Ok(Some(process)),
         Root::Session(session) => host.first_process(&session).await,

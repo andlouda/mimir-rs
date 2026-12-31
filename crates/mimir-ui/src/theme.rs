@@ -125,6 +125,11 @@ pub const SURFACE_RAISED: u32 = 0x1f2630;
 /// Hairlines: dividers between panes, between sidebar, panes and panel,
 /// the border of a menu.
 pub const LINE: u32 = 0x2b3340;
+/// The rule that opens a section of a page: as bright as faint text and no
+/// hue of its own, so that a page shows where its sections begin before a
+/// word of it is read (`crate::page_parts`). Every other line of a page is
+/// a hairline in [`LINE`].
+pub const HEAD_RULE: u32 = TEXT_FAINT;
 
 /// Text that is read: the title of the active pane, entries, answers.
 pub const TEXT: u32 = 0xd0d4dc;
@@ -193,8 +198,9 @@ pub const INDENT: f32 = 17.;
 /// The sidebar at first: 22 cells of the terminal's type. Its edge can be
 /// dragged.
 pub const SIDEBAR_WIDTH: f32 = 186.;
-/// The least the sidebar can be dragged to: room for a mark and a few
-/// characters.
+/// The least the sidebar is ever restored to: room for a mark and a few
+/// characters. How far its edge can be dragged also counts the widest mark
+/// that never gives way (`sidebar::least_width`).
 pub const SIDEBAR_MIN_WIDTH: f32 = 96.;
 /// The only rounding there is, for lamps, buttons and menus. Surfaces are
 /// square.

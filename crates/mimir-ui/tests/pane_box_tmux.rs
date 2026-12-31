@@ -153,6 +153,18 @@ async fn what_a_session_runs_in_is_known_from_the_server_that_keeps_it() {
     place.written("fake").await;
     assert_eq!(said("lines").await.unwrap(), Some(PaneRuntime::Box));
     assert_eq!(said("fake").await.unwrap(), Some(PaneRuntime::Plain));
+    // Whose word counts for whom it connected (`mimir_core::arrived`): the
+    // first processes of these two, and of no other. Fails if a pane without
+    // a box is among them, or one from an earlier run is not.
+    let mut boxed = Vec::new();
+    for session in ["boxed", "lines"] {
+        let first = host.first_process(session).await.expect("an answer");
+        boxed.push(first.expect("a process"));
+    }
+    let mut known = host.boxed_processes().await.expect("an answer");
+    boxed.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(known, boxed);
 }
 
 /// Finding A8, where it was open: tmux ends a session with a hang-up and

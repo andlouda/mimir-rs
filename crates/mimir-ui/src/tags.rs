@@ -78,7 +78,7 @@ impl Tag {
 /// short the name is cut before it, so that a pane for maintenance is
 /// always known as one.
 pub fn server_tag() -> Tag {
-    Tag::quiet(t!("tag.server").into_owned())
+    steadfast("tag.server", TagLook::Quiet)
 }
 
 /// The tag of a profile in the list of the page SSH that has no kind yet
@@ -99,7 +99,7 @@ pub fn is_server(tag: &Tag) -> bool {
 /// before it, so that isolation is seen at every width. On a pane of a
 /// server it stands right after "Server".
 pub fn isolated_tag() -> Tag {
-    Tag::quiet(t!("tag.isolated").into_owned())
+    steadfast("tag.isolated", TagLook::Quiet)
 }
 
 /// The tag of an isolated pane in a header too narrow for its word
@@ -107,7 +107,7 @@ pub fn isolated_tag() -> Tag {
 /// sign alone, in the same hairline, with the word on hover
 /// ([`hover_words`]). It never gives way either.
 pub fn isolated_sign_tag() -> Tag {
-    Tag::quiet(t!("tag.isolated_sign").into_owned())
+    steadfast("tag.isolated_sign", TagLook::Quiet)
 }
 
 /// Whether a tag is the one of an isolated pane, as a word
@@ -116,12 +116,33 @@ pub fn is_isolated(tag: &Tag) -> bool {
     *tag == isolated_tag() || *tag == isolated_sign_tag()
 }
 
+/// The tag of a pane whose session the user isolated in another window
+/// (`docs/SPEC.md`, "Dieselbe Sitzung in zwei Fenstern"): no AI client
+/// reaches it here either. In the look of "isolated", in words of its own, for
+/// this window has nothing to switch off. It never gives way.
+pub fn isolated_elsewhere_tag() -> Tag {
+    steadfast("tag.isolated_elsewhere", TagLook::Quiet)
+}
+
+/// Whether a tag says that the user isolated the pane, in this window
+/// ([`is_isolated`]) or in another one ([`isolated_elsewhere_tag`]): what a
+/// place with room for one sign alone goes by.
+pub fn says_isolated(tag: &Tag) -> bool {
+    is_isolated(tag) || *tag == isolated_elsewhere_tag()
+}
+
 /// The words a tag says on hover: what "isolated" means and what it does not,
 /// for the word and for its sign, beginning with the word, and until when a pane
 /// is withheld; `None` for a tag that says all in its own words.
 pub fn hover_words(tag: &Tag) -> Option<String> {
     if is_isolated(tag) {
         return Some(t!("tag.isolated_about").into_owned());
+    }
+    if *tag == isolated_elsewhere_tag() {
+        return Some(t!("tag.isolated_elsewhere_about").into_owned());
+    }
+    if *tag == box_tag() {
+        return Some(t!("tag.box_about").into_owned());
     }
     is_withheld(tag).then(|| t!("tag.withheld_about").into_owned())
 }
@@ -132,13 +153,10 @@ pub fn hover_words(tag: &Tag) -> Option<String> {
 /// no seal that can be checked now. It is no isolation the user chose, so
 /// it looks different from "isolated": a dashed hairline ([`TagLook::Withheld`])
 /// and words of its own. Like "isolated" it never gives way, so its words are
-/// short: the sidebar keeps the whole room for them at every text size. The
+/// short: the sidebar shows them whole at every width and text size. The
 /// rest is said on hover ([`hover_words`]).
 pub fn withheld_tag() -> Tag {
-    Tag {
-        text: t!("tag.withheld").into_owned(),
-        look: TagLook::Withheld,
-    }
+    steadfast("tag.withheld", TagLook::Withheld)
 }
 
 /// Whether a tag is the one of a pane a seal keeps back ([`withheld_tag`]).
@@ -151,7 +169,84 @@ pub fn is_withheld(tag: &Tag) -> bool {
 /// that run unasked has a look of its own ([`TagLook::Unasked`]) and never
 /// gives way either.
 pub fn is_steadfast(tag: &Tag) -> bool {
-    is_server(tag) || is_isolated(tag) || is_withheld(tag)
+    is_server(tag) || is_isolated(tag) || *tag == isolated_elsewhere_tag() || is_withheld(tag)
+}
+
+/// The mark of a pane whose simple AI commands run unasked
+/// (`docs/SPEC.md`, "Einfache Befehle ohne Frage, je Pane").
+pub fn unasked_tag() -> Tag {
+    steadfast("tag.simple_unasked", TagLook::Unasked)
+}
+
+/// The mark of a pane in auto mode, or of one whose auto mode rests
+/// (`docs/SPEC.md`, "Automodus eines Panes").
+pub fn auto_mode_tag(rests: bool) -> Tag {
+    let key = if rests {
+        "tag.auto_mode_rests"
+    } else {
+        "tag.auto_mode"
+    };
+    steadfast(key, TagLook::Unasked)
+}
+
+/// The tag of a pane that runs in a box (`docs/SPEC.md`, "Laufzeit eines
+/// Panes"): what works elsewhere and not here is on purpose, and the hover
+/// says what. Quiet, and it gives way like the tags of the agent.
+pub fn box_tag() -> Tag {
+    Tag::quiet(t!("tag.box").into_owned())
+}
+
+/// Whether a tag keeps its place at every width: a steadfast one
+/// ([`is_steadfast`]) or the mark of what an AI may do unasked.
+pub fn never_gives_way(tag: &Tag) -> bool {
+    tag.look == TagLook::Unasked || is_steadfast(tag)
+}
+
+/// The words of every tag that never gives way ([`never_gives_way`]), by
+/// their keys.
+const NEVER_GIVE_WAY: [&str; 8] = [
+    "tag.server",
+    "tag.isolated",
+    "tag.isolated_sign",
+    "tag.isolated_elsewhere",
+    "tag.withheld",
+    "tag.simple_unasked",
+    "tag.auto_mode",
+    "tag.auto_mode_rests",
+];
+
+/// A tag that never gives way. All of them are made here, so that none is
+/// missing where the sidebar asks how wide the widest is.
+fn steadfast(key: &'static str, look: TagLook) -> Tag {
+    debug_assert!(NEVER_GIVE_WAY.contains(&key), "{key}");
+    Tag {
+        text: t!(key).into_owned(),
+        look,
+    }
+}
+
+/// Those of them that are rare and long. They do not say how narrow the sidebar
+/// can be made: with them its edge would stop a few pixels under the width it
+/// has at first. In a narrower one they break within themselves and stay whole
+/// (`crate::sidebar`).
+const RARE_AND_LONG: [&str; 2] = ["tag.isolated_elsewhere", "tag.auto_mode_rests"];
+
+/// How wide the widest single tag that never gives way is, at the default
+/// text size and in any language of the interface, but for those that are rare
+/// and long ([`RARE_AND_LONG`]): a number that hangs on no pane and stays when
+/// the language changes.
+pub fn widest_never_giving_way() -> f32 {
+    let mut widest = 0_f32;
+    for locale in ["de", "en"] {
+        for key in NEVER_GIVE_WAY {
+            if RARE_AND_LONG.contains(&key) {
+                continue;
+            }
+            let tag = Tag::quiet(t!(key, locale = locale).into_owned());
+            widest = widest.max(tag_width(&tag));
+        }
+    }
+    widest
 }
 
 /// The tag of a pane with a highest level of its own that is lower than what
@@ -412,12 +507,21 @@ pub fn chip_with_hover(tag: &Tag, selector: String) -> AnyElement {
     match hover_words(tag) {
         Some(words) => chip(tag, selector.clone())
             .id(selector)
-            .tooltip(move |_, cx| {
-                let words = words.clone();
-                cx.new(|_| HoverWords { words }).into()
-            })
+            .tooltip(hover(vec![words]))
             .into_any_element(),
         None => chip(tag, selector).into_any_element(),
+    }
+}
+
+/// What builds the words something says on hover, a line each, in the look
+/// of the words of a tag: for `tooltip` of an element with an id. The strip
+/// at the top of the window says what a tab and a control of the window
+/// are with it (`crate::workspace`), so that every hover in the chrome
+/// looks the same.
+pub fn hover(lines: Vec<String>) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    move |_, cx| {
+        let lines = lines.clone();
+        cx.new(|_| HoverWords { lines }).into()
     }
 }
 
@@ -427,7 +531,7 @@ const HOVER_WIDTH: f32 = 320.;
 /// The words of a tag on hover: small, in a hairline on the raised
 /// surface, like the tag they explain.
 struct HoverWords {
-    words: String,
+    lines: Vec<String>,
 }
 
 impl Render for HoverWords {
@@ -444,7 +548,7 @@ impl Render for HoverWords {
             // A width of its own: a tooltip is given the least room its
             // words fit in, and these are a sentence.
             .w(m(HOVER_WIDTH))
-            .child(self.words.clone())
+            .children(self.lines.iter().cloned().map(|line| div().child(line)))
     }
 }
 

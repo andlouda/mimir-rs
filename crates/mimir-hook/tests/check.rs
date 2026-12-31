@@ -304,6 +304,32 @@ fn a_socket_in_mimirs_place_lifts_nothing_the_program_decides_itself() {
     }
 }
 
+/// Auto mode of a pane lifts nothing of this program's own verdict (the
+/// owner's answer of 30 December 2026; `docs/SPEC.md`, "Automodus eines
+/// Panes", "Hooks"): the word `auto` is no more than `none`. The way that is
+/// switched off is in `tests/auto_mode.rs`. The production change this fails
+/// for: the switch going on without the owner, or the word lifting anything
+/// while it is off.
+#[test]
+fn auto_mode_of_the_pane_lifts_no_question() {
+    for (command, wanted) in [
+        ("rm -rf build", "ask"),
+        ("ssh build@host uptime", "ask"),
+        ("rm -rf /", "ask"),
+        ("cat ~/.ssh/id_ed25519", "deny"),
+    ] {
+        for answer in ["auto\n", "none\n"] {
+            let (_place, socket) = private_place();
+            answer_once(&socket, move |_, mut stream| {
+                let _ = stream.write_all(answer.as_bytes());
+            });
+            let input = event("Bash", &json!({ "command": command }));
+            let (output, _) = check(Some(&socket), &input);
+            assert_eq!(told(&output).unwrap().0, wanted, "{command}, {answer:?}");
+        }
+    }
+}
+
 /// Padding beyond what fits into a line to Mimir, and a Mimir that never
 /// answers, make no question of a denial (as finding P6 for the scripts).
 #[test]

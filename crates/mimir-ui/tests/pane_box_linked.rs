@@ -1,36 +1,66 @@
-//! A socket with a second name nobody finds makes no box (`docs/SPEC.md`,
-//! "Wer lauscht"). Alone in this file: the system lists the socket for the
-//! whole machine, so while it is there no other test gets a box either, and
-//! `cargo` runs one file after the other.
+//! A socket with a second name nobody finds (`docs/SPEC.md`, "Wer lauscht").
+//! It made no box until 30 December 2026, and so any program could lay one
+//! link and keep every pane from opening. Now the box is made, and the guard
+//! holds the name: it judges by the socket.
 
-use mimir_proto::Exit;
+use mimir_testkit::skip;
 
 #[path = "support/pane_box.rs"]
 mod support;
 
 use support::{reaches, with_a_socket};
 
-/// Finding H1: a second hard link in another directory. Fails if a box is
-/// made that covers only the first, or if the refusal does not say which
-/// socket it is: take `every_name_is_known` out of `listeners.rs`.
+/// Finding H1 of the review of `w-box3`: a second hard link in another
+/// directory. Fails if it keeps a box from being made, if the name the system
+/// lists is not covered, or if a program gets through by the other one: let
+/// `Files::judge` say `through` without asking who listens.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_socket_with_a_second_name_elsewhere_makes_no_box_and_is_named() {
-    let Some((place, home, _listener)) = with_a_socket("d/s".as_ref()) else {
+async fn a_socket_with_a_second_name_elsewhere_is_not_reached_and_stops_nothing() {
+    let Some((place, home, listener)) = with_a_socket("d/s".as_ref()) else {
         return;
     };
     std::fs::create_dir(home.join("o")).expect("made");
     std::fs::hard_link(home.join("d/s"), home.join("o/s")).expect("linked");
-    let boxes = place.boxes();
-    let why = boxes.can().expect_err("no box");
-    assert!(!why.is_machines(), "no pane opens without a box for it");
-    let said = boxes.said().expect("what the box said");
-    let socket = std::fs::canonicalize(home.join("d")).expect("a directory");
-    assert_eq!(said, format!("linked 0 {}", socket.join("s").display()));
-    // And a box that is started all the same runs nothing.
-    let (said, exit) = place.says("echo ran").await;
-    assert_eq!(exit, Exit::Code(125));
-    assert!(!said.lines().any(|line| line == "ran"), "{said}");
-    // Without the second name there is one again.
-    std::fs::remove_file(home.join("o/s")).expect("removed");
-    assert!(!reaches(&place, "d/s").await);
+    assert_eq!(place.boxes().can(), Ok(()));
+    assert!(!reaches(&place, "d/s").await, "the listed name is covered");
+    if !std::path::Path::new("/usr/bin/python3").exists() {
+        skip("no python3 to connect with");
+        return;
+    }
+    let code = r#"
+import os, socket
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(os.path.join(os.environ["HOME"], "o/s")); print("reached")
+except OSError as e:
+    print(e.errno)
+"#;
+    std::fs::write(home.join("try.py"), code).expect("written");
+    let (said, _) = place.says("python3 -I \"$HOME/try.py\"").await;
+    assert_eq!(said, "13\n");
+    // Whoever listens saw one connection that said nothing, at most.
+    listener.set_nonblocking(true).expect("set");
+    while let Ok((mut taken, _)) = listener.accept() {
+        let mut byte = [0_u8; 1];
+        let read = std::io::Read::read(&mut taken, &mut byte);
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    }
+}
+
+/// The same class. Fails if a directory the user has closed, with a socket in
+/// it, keeps a box from being made: two commands of any program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_behind_a_closed_directory_stops_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((place, home, _listener)) = with_a_socket("d/s".as_ref()) else {
+        return;
+    };
+    let mode = |mode: u32| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(home.join("d"), mode).expect("set");
+    };
+    mode(0o000);
+    let can = place.boxes().can();
+    mode(0o700);
+    assert_eq!(can, Ok(()));
 }

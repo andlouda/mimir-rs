@@ -279,6 +279,10 @@ impl Workspace {
             self.close_restarted(pane, cx);
         } else if self.shows_unreached(pane, cx) {
             self.close_unreached(pane, cx);
+        } else if self.logged_in_words(pane).is_some() {
+            self.close_logged_in(pane, cx);
+        } else if self.agent_forward_shown(pane) {
+            self.close_agent_forward(pane, cx);
         }
     }
 

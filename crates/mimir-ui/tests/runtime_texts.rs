@@ -194,24 +194,32 @@ fn the_texts_stay_corrected() {
         for word in ["ssh", "~/.bashrc", "Docker", "sudo"] {
             assert!(not_held.contains(word), "{locale}, {word}");
         }
-        // What the search for sockets does not find (finding H1), as
-        // `docs/SPEC.md` lists it, and the snapshots that are there.
+        // What the guard at the point of reach does not hold, as
+        // `docs/SPEC.md` lists it, and the snapshots that are there. What the
+        // search for sockets does not find is held by the guard since, and
+        // is no gap any more.
         let gaps = match locale {
             "de" => [
-                "umbenannt",
-                "verschoben",
+                "anderen Rechnern",
                 "Container",
-                "relativen Namen",
+                "Nameserver",
                 "Schnappschüsse",
             ],
-            _ => [
-                "renamed",
-                "moved",
-                "container",
-                "relative name",
-                "snapshots",
-            ],
+            _ => ["other machines", "container", "name servers", "snapshots"],
         };
+        // Finding M3 of the review of `w-box6`: that a box can listen, and
+        // for whom that is a danger.
+        assert!(
+            differs.contains("Port") || differs.contains("port"),
+            "{locale}"
+        );
+        assert!(
+            not_held.contains("Port") || not_held.contains("port"),
+            "{locale}"
+        );
+        for word in ["localhost", "X11", "io_uring", "nogroup", "6.5"] {
+            assert!(differs.contains(word), "{locale}, {word}");
+        }
         for gap in gaps {
             assert!(not_held.contains(gap), "{locale}, {gap}");
         }
@@ -260,17 +268,8 @@ fn a_failure_nothing_else_explains_names_step_place_and_error() {
     );
     assert!(snapshot.contains("Btrfs"), "{snapshot}");
     assert!(!snapshot.contains("snapshot 0"), "{snapshot}");
-    // The search for sockets: a sentence of its own with the place, and none
-    // that sends the user to tidy up the list of the system.
-    let search = reason(why, Some("search 0 /home/u/a b"));
-    let linked = reason(why, Some("linked 0 /home/u/a b"));
-    for said in [&search, &linked] {
-        assert!(
-            said.contains("/home/u/a b") && !said.contains("0 /"),
-            "{said}"
-        );
-    }
-    assert_ne!(search, linked);
+    // The search for sockets fails only where the list of the system does not
+    // read: no sentence that sends the user to tidy it up.
     let unread = reason(why, Some("search 0 /proc/net/unix"));
     assert_eq!(
         unread.replace("search", "hide"),
@@ -304,12 +303,7 @@ fn the_sentence_in_the_pane_names_the_step_and_a_place_without_signs_that_steer(
             path: Some("/home/u/a\u{1b}[2J\nb".into()),
         })
     };
-    let steps = [
-        BoxStep::Hide,
-        BoxStep::Snapshot,
-        BoxStep::Search,
-        BoxStep::Linked,
-    ];
+    let steps = [BoxStep::Hide, BoxStep::Snapshot, BoxStep::Search];
     let mut all: Vec<String> = Vec::new();
     for step in steps {
         let said = said(step);
@@ -320,4 +314,68 @@ fn the_sentence_in_the_pane_names_the_step_and_a_place_without_signs_that_steer(
         assert!(!all.contains(&without_the_word), "{said}");
         all.push(without_the_word);
     }
+}
+
+/// The settings page gives each part of what holds whatever is set a name
+/// of its own (30 December 2026: the section was thirty lines of prose).
+/// The parts are the sentences of `always`, in its order, none more and
+/// none less. Fails if a sentence is said on the page and not in `always`,
+/// or the other way round.
+#[test]
+fn the_named_parts_are_what_always_says() {
+    use mimir_ui::runtime_view::always_in_parts;
+
+    for display in [false, true] {
+        let parts = always_in_parts(display);
+        let mut said = vec![parts.differs, parts.ends];
+        said.extend(parts.not_held);
+        assert_eq!(said, always(display), "display: {display}");
+    }
+    // Every part of the section has its name in both languages.
+    let names = [
+        "runtime.group_new",
+        "runtime.group_open",
+        "runtime.group_differs",
+        "runtime.group_ends",
+        "runtime.group_not_held",
+        "runtime.group_programs",
+    ];
+    for locale in ["en", "de"] {
+        let mut texts: Vec<String> = names
+            .into_iter()
+            .map(|name| mimir_ui::text(name, locale))
+            .collect();
+        for text in &texts {
+            assert!(!text.starts_with("runtime."), "{locale}: {text}");
+        }
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), names.len(), "{locale}: {texts:?}");
+    }
+}
+
+/// Finding L8. Fails if a box that ended because its guard did is said to
+/// have never been made, or without the reason: its program ran, and what it
+/// was doing is lost.
+#[test]
+fn a_box_that_ended_with_its_guard_says_so() {
+    use mimir_core::pane_box::{BoxStep, Refused};
+    use mimir_ui::box_words::sentence;
+    let said = |step: BoxStep| {
+        sentence(&Refused {
+            step,
+            error: std::io::Error::other("the guard broke off"),
+            path: None,
+        })
+    };
+    let (ended, not_made) = (said(BoxStep::Unguarded), said(BoxStep::Guard));
+    assert!(ended.contains("the guard broke off"), "{ended}");
+    assert!(not_made.contains(BoxStep::Guard.word()), "{not_made}");
+    let first_words = |said: &str| {
+        said.split_whitespace()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_ne!(first_words(&ended), first_words(&not_made));
 }

@@ -752,3 +752,30 @@ fn a_pane_of_a_server_says_server_first_in_its_state(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// Seen on 30 December 2026 at 640 pixels with the sidebar and the largest
+/// text: the page has 375 pixels there, and even the columns that stay do
+/// not fit. "Pane" and "State" lay over each other, and "Waits for" was cut
+/// at the edge. Fails if a column that stays keeps its width where there is
+/// no room for it, or if the label is squeezed to nothing.
+#[gpui::test]
+fn where_even_the_columns_that_stay_have_no_room_none_lies_over_another(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open_at(cx, OverviewView::Agents, 375., 20);
+    let head = bounds(cx, "overview-head").expect("the names of the columns");
+    let mut right_before = f32::from(head.left());
+    for tag in ["number", "label", "agent-state", "waits"] {
+        let name = format!("overview-head-{tag}");
+        let cell = bounds(cx, &name).unwrap_or_else(|| panic!("no {name}"));
+        let (left, right) = (f32::from(cell.left()), f32::from(cell.right()));
+        assert!(
+            left >= right_before - 0.5,
+            "{tag} lies over the column before: {cell:?}"
+        );
+        assert!(
+            right <= f32::from(head.right()) + 0.5,
+            "{tag} runs past the edge: {cell:?} in {head:?}"
+        );
+        assert!(right - left >= 1., "{tag} has no room at all: {cell:?}");
+        right_before = right;
+    }
+}

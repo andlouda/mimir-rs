@@ -74,8 +74,10 @@ mod access;
 mod agent;
 mod arrange;
 mod asking_bar;
+mod auto_mode;
 mod bars;
 mod branch;
+pub mod button_hint;
 mod client_forwards;
 mod client_key;
 mod closed;
@@ -106,10 +108,12 @@ mod shown;
 mod simple_commands;
 mod ssh_keys;
 mod standing;
+mod titlebar;
 mod tmux_offer;
 mod unreached;
 mod users_place;
 mod way_line;
+pub mod why_once;
 
 pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
@@ -118,6 +122,7 @@ pub use agent::{
 pub use access::{
     time_left_text, visible_text, Ask, ANSWER_REST, BLANK_RUN, QUESTION_LINES, QUESTION_SHARE,
 };
+pub(crate) use auto_mode::vault_lock_words;
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 pub use past_sessions::{Patience as ResumePatience, HELD_BACK};
@@ -163,6 +168,11 @@ actions!(
         /// Asks the core to let simple AI commands run unasked in the
         /// active pane, or to have them asked again.
         ToggleSimpleCommands,
+        /// Asks the core to put the active pane into auto mode (confirmed
+        /// in the bar that comes), or ends its auto mode at once.
+        ToggleAutoMode,
+        /// Ends auto mode of every pane at once.
+        EndAllAutoMode,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
         ShowRecord,
@@ -298,6 +308,12 @@ pub fn init(cx: &mut App) {
             ToggleSimpleCommands,
             Some(KEY_CONTEXT),
         ),
+        KeyBinding::new(terminal::AUTO_MODE_KEYS, ToggleAutoMode, Some(KEY_CONTEXT)),
+        KeyBinding::new(
+            terminal::AUTO_ALL_OFF_KEYS,
+            EndAllAutoMode,
+            Some(KEY_CONTEXT),
+        ),
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
@@ -337,6 +353,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-up", FocusUp, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-down", FocusDown, Some(KEY_CONTEXT)),
     ]);
+    // The two keys that walk the tabs of the agents (`titlebar`).
+    cx.bind_keys(crate::agent_tabs::keys(KEY_CONTEXT));
 }
 
 /// What a workspace starts with.
@@ -482,6 +500,23 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
+    /// The user wants a pane in auto mode (`on`, after the bar that asks),
+    /// or out of it. Only the gate decides, and says so in the next state
+    /// of AI access.
+    AutoMode {
+        pane: PaneId,
+        on: bool,
+        site: mimir_core::access::PaneSite,
+    },
+    /// The gate said that this pane, which an AI client opened, takes auto
+    /// mode over from the pane it was opened beside: now is the moment. The
+    /// gate decides again and logs it.
+    AutoInherit { pane: PaneId },
+    /// The window asks the user about auto mode of this pane, which an AI
+    /// client opened: the gate offers it no more.
+    AutoOfferSettled { pane: PaneId },
+    /// The user ends auto mode of every pane, at once.
+    AutoModeAllOff,
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
@@ -613,6 +648,10 @@ enum Drag {
         /// The widest the sidebar may get in this drag: half of what it
         /// and the panes had together.
         most: f32,
+        /// The width the user had chosen until then, if they had chosen one:
+        /// what giving up the drag goes back to. The width at first follows
+        /// the text size, and a number in its place would not.
+        chosen: Option<f32>,
     },
 }
 
@@ -901,6 +940,8 @@ pub struct Workspace {
     /// The core said that this machine makes no box in this run, for a reason
     /// of its own (`WhyNoBox::is_machines`).
     machine_has_no_box: bool,
+    /// The panes that run in a box, as the core said when it opened them.
+    boxed: HashSet<PaneId>,
     /// Where the text size that is shown is kept, for the settings page.
     text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
@@ -930,6 +971,9 @@ pub struct Workspace {
     /// The page "Sessions", and what is held for resuming an earlier
     /// session of Claude Code (`past_sessions`).
     past: past_sessions::Past,
+    /// The strip at the top of the window: the tabs of the agents, and the
+    /// bar of the window where Mimir draws it (`titlebar`).
+    strip: titlebar::Strip,
     changed_key_of: Option<PaneId>,
     /// How many times the vault was locked while this window ran. A read
     /// of something sealed with the vault that was asked for before a lock
@@ -977,6 +1021,15 @@ pub struct Workspace {
     /// What the user has just confirmed there, for the moment in which the
     /// window does it.
     lift_confirmed: Option<mimir_core::access::Widening>,
+    /// The panes an AI client opened about whose auto mode the window has
+    /// told the gate or asked the user: each once; see `auto_mode`.
+    auto_settled: std::collections::BTreeSet<u64>,
+    /// How the vault locks itself, as the core said it last: auto mode of
+    /// every pane ends with it; see `auto_mode`. `None` until it said so.
+    vault_auto_lock: Option<mimir_proto::VaultAutoLock>,
+    /// Where the pane a client is just having opened begins
+    /// ([`Ask::OpenIn`]).
+    wished_directory: Option<String>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1356,6 +1409,7 @@ impl Workspace {
             text_size_entries: None,
             wished_runtime: None,
             machine_has_no_box: false,
+            boxed: HashSet::new(),
             text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
@@ -1365,6 +1419,7 @@ impl Workspace {
             record: None,
             known_hosts: None,
             past: past_sessions::Past::default(),
+            strip: titlebar::Strip::default(),
             changed_key_of: None,
             vault_locks: 0,
             vault_clipboard: cx.new(|_| VaultClipboard::default()),
@@ -1381,6 +1436,9 @@ impl Workspace {
             preset_asked: None,
             lifts_asked: 0,
             lift_confirmed: None,
+            auto_settled: std::collections::BTreeSet::new(),
+            vault_auto_lock: None,
+            wished_directory: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -1827,7 +1885,9 @@ impl Workspace {
         }
         // The marks of the panes a seal keeps back follow at once: opening
         // the vault takes them away without a restart.
-        let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes;
+        // So do those of the panes isolated in another window.
+        let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes
+            || self.ai_state.isolated_elsewhere != state.isolated_elsewhere;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
         if before.levels_wait.is_some() && state.levels_wait.is_none() {
             self.take_back_void();
@@ -1845,6 +1905,10 @@ impl Workspace {
         // The marks of the panes whose simple AI commands run unasked, and
         // the words of their menus, follow what the gate says.
         if self.simple_commands_changed(&before, &state) {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+        if self.auto_mode_changed(&before, &state, cx) {
             self.update_sidebar(cx);
             cx.notify();
         }
@@ -3193,6 +3257,7 @@ impl Workspace {
                     self.not_kept.insert(pane);
                 }
             }
+            Event::PaneRuns { runs } => self.pane_runs_in(runs, cx),
             // Mimir's own words for a connection that was not made; the
             // end of the pane comes right after.
             Event::PaneUnreached { pane, failure } => {
@@ -3560,7 +3625,9 @@ impl Workspace {
         if let Some(name) = &name {
             self.opening.insert(name.clone());
         }
-        let request = self.request_for_pane(session, by_client);
+        // For this pane and no other; kept for the second try below.
+        let directory = self.wished_directory.take();
+        let request = self.request_for_pane(session, by_client, directory.clone());
         let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -3604,6 +3671,7 @@ impl Workspace {
                         this.persistence = Persistence::None;
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
+                        this.wished_directory = directory;
                         this.request_pane(placement, None, opened, window, cx);
                         cx.notify();
                     }
@@ -3611,6 +3679,7 @@ impl Workspace {
                     // run: it opens as every other pane does there.
                     Response::NoBox { why, .. } if by_client && why.is_machines() => {
                         this.machine_has_no_box = true;
+                        this.wished_directory = directory;
                         this.request_pane(placement, name, opened, window, cx);
                     }
                     // Never without one instead: that is the user's to ask
@@ -3965,6 +4034,7 @@ impl Workspace {
         }
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
+        self.boxed.remove(&id);
         self.wants_session.remove(&id);
         // A pane of a host that goes may leave its session behind, or have
         // taken it along: the host says which.
@@ -4107,6 +4177,9 @@ impl Workspace {
                         this.choose_pane_runtime(*runtime, window, cx)
                     }
                     SettingsPageEvent::PaneWithoutBoxRequested => this.open_without_box(window, cx),
+                    SettingsPageEvent::WindowBarChosen(choice) => {
+                        this.choose_window_bar(*choice, window, cx)
+                    }
                 },
             );
             // Ends with the page.
@@ -4121,6 +4194,8 @@ impl Workspace {
             // list of what it keeps.
             self.ask_keyring(window, cx);
             self.ask_runtimes(window, cx);
+            // Who draws the bar of the window, and why (`titlebar`).
+            self.tell_window_bar(window, cx);
             // What holds may have changed since the gate was last asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
         }
@@ -4174,9 +4249,11 @@ impl Workspace {
             let state = self.ai_state.clone();
             let rows = self.pane_rows();
             let now = self.ai_now;
+            let vault_locks = self.vault_auto_lock;
             let page = cx.new(|cx| {
                 let mut page = AiPage::new(state, cx);
                 page.set_panes(rows, cx);
+                page.set_vault_locks(vault_locks, cx);
                 if let Some(now) = now {
                     page.set_now(now, cx);
                 }
@@ -4702,6 +4779,7 @@ impl Workspace {
                     }
                     // The time without use was kept: the page marks it.
                     Response::VaultLocking { locking } => {
+                        this.vault_locks_by_itself(&locking, cx);
                         if let Some((page, _)) = &this.vault {
                             page.update(cx, |page, cx| page.set_locking(locking, cx));
                         }
@@ -4859,7 +4937,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let said = response.await;
             let _ = this.update(cx, |this, cx| {
-                if let (Some((page, _)), Response::VaultLocking { locking }) = (&this.vault, said) {
+                let Response::VaultLocking { locking } = said else {
+                    return;
+                };
+                this.vault_locks_by_itself(&locking, cx);
+                if let Some((page, _)) = &this.vault {
                     page.update(cx, |page, cx| page.set_locking(locking, cx));
                 }
             });
@@ -6304,7 +6386,7 @@ impl Workspace {
             // pane of a server and the tags of the agent with what the
             // checking hook decided ("Hooks prüfen (PreToolUse)").
             tags: self
-                .simple_commands_tag(pane)
+                .unasked_tag(pane)
                 .into_iter()
                 .chain(self.pane_tags(pane, None))
                 .collect(),
@@ -6316,12 +6398,16 @@ impl Workspace {
     /// "Server" first for a pane of a server, then "isolated" for an
     /// isolated pane (neither ever gives way), then the highest level of the
     /// pane where it is lower than the switches of the levels, then that sets
-    /// of approvals are on, then those of its agent with what the checking hook decided, tmux and the host
+    /// of approvals are on, then that it runs in a box, then those of its agent with what the checking hook decided, tmux and the host
     /// where one is given. The mark of simple commands that run unasked and the load
     /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
         let server = self.is_server_pane(pane).then(tags::server_tag);
-        let isolated = self.isolated.contains(&pane).then(tags::isolated_tag);
+        let isolated = self
+            .isolated
+            .contains(&pane)
+            .then(tags::isolated_tag)
+            .or_else(|| self.isolated_elsewhere_tag(pane));
         // Kept back by a seal until the vault is open: a mark of its own,
         // never the user's isolation.
         let withheld = self.is_withheld(pane).then(tags::withheld_tag);
@@ -6353,6 +6439,7 @@ impl Workspace {
             .chain(withheld)
             .chain(level)
             .chain(sets)
+            .chain(self.boxed.contains(&pane).then(tags::box_tag))
             .chain(tags::with_check_tag(
                 tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
                 self.host_hooks.pane_checks.get(&pane),
@@ -6522,6 +6609,9 @@ impl Workspace {
             profiles,
             folders,
         };
+        // The strip at the top of the window shows the same rows: a tab for
+        // each one with an agent (`titlebar`).
+        self.tell_tabs(&overview, cx);
         let active = self.active;
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_overview(overview, cx);
@@ -7193,6 +7283,8 @@ impl Workspace {
                 self.answer_way(pane, *connect, window, cx);
             }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
+            TerminalViewEvent::AutoModeRequested => self.toggle_auto_mode_of(pane, cx),
+            TerminalViewEvent::AutoAllOffRequested => self.auto_mode_all_off(cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
             // the agent panel shows it for the active pane.
@@ -7595,6 +7687,7 @@ impl Workspace {
             pressed: f32::from(position.x),
             start,
             most: shared / 2.,
+            chosen: self.sidebar.read(cx).chosen_width(),
         });
         cx.notify();
     }
@@ -7816,10 +7909,11 @@ impl Workspace {
         pane: PaneId,
         isolated: fn() -> tags::Tag,
     ) -> impl Iterator<Item = tags::Tag> {
-        self.simple_commands_tag(pane)
+        self.unasked_tag(pane)
             .into_iter()
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(isolated))
+            .chain(self.isolated_elsewhere_tag(pane))
             .chain(self.is_withheld(pane).then(tags::withheld_tag))
     }
 
@@ -7870,6 +7964,7 @@ impl Workspace {
                 pressed,
                 start,
                 most,
+                ..
             } => {
                 // The edge has moved as far as the pointer has since it
                 // took hold. Nothing here is read from the last frame.
@@ -7962,9 +8057,9 @@ impl Workspace {
             } => {
                 self.move_border(pane, edge, start);
             }
-            Drag::Sidebar { start, .. } => {
+            Drag::Sidebar { chosen, .. } => {
                 self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.set_width(start, cx));
+                    .update(cx, |sidebar, cx| sidebar.put_width_back(chosen, cx));
             }
             Drag::Pane { .. } => {}
         }
@@ -8084,7 +8179,9 @@ impl Workspace {
         });
         // The mark that the user lets simple AI commands run unasked here
         // stands first and never gives way: the name is cut before it.
-        let unasked = self.simple_commands_tag(id);
+        // Auto mode says more than the switch for simple commands: where
+        // both are on, its mark is the one that never gives way.
+        let unasked = self.unasked_tag(id);
         // The tags stand at the right end, before the buttons, and give way
         // first: whole or not at all, in the room the name leaves.
         let tags = self.header_tags(id);
@@ -8668,6 +8765,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_sessions))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::toggle_simple_commands))
+            .on_action(cx.listener(Self::toggle_auto_mode))
+            .on_action(cx.listener(Self::end_all_auto_mode))
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))
@@ -8685,7 +8784,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_right))
             .on_action(cx.listener(Self::focus_up))
             .on_action(cx.listener(Self::focus_down))
+            .on_action(cx.listener(Self::next_agent))
+            .on_action(cx.listener(Self::previous_agent))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
+            // Where the window would show what lies behind it, its whole
+            // ground is painted; and the strip of the agents stands first,
+            // in the place of the system's bar or under it (`titlebar`).
+            .when(self.paints_ground(window), |window_root| {
+                window_root.bg(rgb(theme::GROUND))
+            })
+            .children(self.window_strip(window, cx))
             .children(self.developer_mark().map(|mark| {
                 // While the developer mode is on, the top of the window says
                 // so, always in the same place.
@@ -8712,6 +8820,9 @@ impl Render for Workspace {
             .children(self.connection_test_bar(cx))
             // What the window says, below what it asks (`said`).
             .children(self.said_bars(cx))
+            // Last, over everything: the edges of a window whose bar Mimir
+            // draws (`titlebar`).
+            .children(self.window_edges(window, cx))
     }
 }
 
@@ -8879,7 +8990,7 @@ impl Element for Arranger {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
@@ -8910,6 +9021,15 @@ impl Element for Arranger {
                 agent_out: agent_out && active == Some(*pane),
             };
             paint_button(*button, *place, look, scale, window, cx);
+        }
+        // The button under the pointer says what it does, and for the pane
+        // with the keyboard the keys that do the same. Not while something
+        // is dragged: the pointer is on its way elsewhere then.
+        let mut buttons = prepaint.buttons.iter();
+        let pointed = buttons.find(|(pane, button, _)| hovered == Some((*pane, *button)));
+        if let Some((pane, button, place)) = pointed.filter(|_| drag_cursor.is_none()) {
+            let with_keys = active == Some(*pane);
+            button_hint::paint(*button, with_keys, *place, bounds, scale, window, cx);
         }
         if let Some(drop_zone) = drop_zone {
             window.paint_quad(fill(drop_zone, rgba(DROP_ZONE)));

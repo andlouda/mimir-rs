@@ -126,6 +126,7 @@ use crate::theme::{
     TEXT_SIZE, TEXT_SMALL,
 };
 
+mod auto;
 mod keys;
 mod limits;
 mod sets;
@@ -304,6 +305,9 @@ pub struct AiState {
     /// (`Gate::withheld_panes`): the window marks them as locked until the
     /// vault is open, apart from the panes the user isolated.
     pub withheld_panes: std::collections::BTreeSet<u64>,
+    /// The panes whose session the user isolated in another window
+    /// (`Gate::isolated_elsewhere`): no client reaches them here either.
+    pub isolated_elsewhere: std::collections::BTreeSet<u64>,
     /// The remembered sessions, by name, a seal keeps isolated while their
     /// entry is gone or says otherwise, or that nothing can be told of
     /// them yet (`Gate::isolated_by_seal`). The window isolates a pane that
@@ -322,6 +326,19 @@ pub struct AiState {
     /// question, as the gate says (`Gate::simple_commands_panes`). The
     /// window marks them; it does not decide it.
     pub simple_commands_unasked: std::collections::BTreeSet<u64>,
+    /// The panes in auto mode, as the gate says (`Gate::auto_switched`).
+    /// The window marks them; it does not decide it.
+    pub auto_mode: std::collections::BTreeSet<u64>,
+    /// The standing approvals rest, and auto mode with them: commands ask.
+    pub auto_rests: bool,
+    /// How auto mode ended last in a pane (`Gate::auto_ended`).
+    pub auto_ended: std::collections::BTreeMap<u64, mimir_core::access::AutoEnd>,
+    /// The panes an AI client opened that take auto mode over from the pane
+    /// they come from, those the user is asked about once, and those for
+    /// which a yes could come to nothing (`Gate::auto_births`).
+    pub auto_inherit: Vec<u64>,
+    pub auto_offer: Vec<u64>,
+    pub auto_barred: Vec<u64>,
     /// The settings presets and what holds on this machine, for the page
     /// "Settings". `None` until the owner said it.
     pub presets: Option<crate::preset_view::PresetsState>,
@@ -409,6 +426,9 @@ pub enum PaneReach {
     Reached,
     /// The user isolated the pane.
     Isolated,
+    /// The user isolated its session in another window
+    /// ([`AiState::isolated_elsewhere`]).
+    IsolatedElsewhere,
     /// A seal that is missing or cannot be checked keeps it back.
     Withheld,
     /// It is on the host of a server.
@@ -420,6 +440,7 @@ impl PaneRow {
     pub fn words(&self) -> String {
         match self.reach {
             PaneReach::Isolated => t!("ai.pane_isolated"),
+            PaneReach::IsolatedElsewhere => t!("ai.pane_isolated_elsewhere"),
             PaneReach::Withheld => t!("ai.pane_withheld"),
             PaneReach::Server => t!("ai.pane_server"),
             // Below level 4 no command runs there, whatever else is set.
@@ -594,6 +615,9 @@ pub enum AiPageEvent {
     /// The user wants simple commands to run unasked in this pane, or asked
     /// again: the window asks the gate, as from the menu of the pane.
     PaneSimpleToggled(u64),
+    /// The user ends auto mode of every pane: the window does what its key
+    /// for that does.
+    AutoModeAllOff,
     /// The user gives this pane this highest level; level 4 takes its own
     /// away. The gate decides and logs it.
     PaneLevelChosen(u64, Level),
@@ -800,6 +824,7 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         "barred" => t!("ai.refused_barred").into_owned(),
         "locked" => t!("ai.refused_locked").into_owned(),
         "key" => t!("ai.refused_key").into_owned(),
+        "asked" => t!("ai.refused_asked").into_owned(),
         other => {
             let code = as_data(other);
             t!("ai.refused_other", code = code).into_owned()
@@ -880,6 +905,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             beside: 1,
             side: mimir_proto::control::PaneSide::Right,
         },
+        // Asked again in a pane: a no is welcome from a client too.
+        Tool::EndAutoMode { pane: 0 },
         // A pane let go ends nothing: navigating, like minimising.
         Tool::DetachPane { pane: 0 },
         Tool::OpenReference {
@@ -1086,6 +1113,7 @@ fn tool_words(name: &str) -> String {
         "resize_split" => t!("ai.tool_resize_split").into_owned(),
         "set_width" => t!("ai.tool_set_width").into_owned(),
         "move_pane" => t!("ai.tool_move_pane").into_owned(),
+        "end_auto_mode" => t!("ai.tool_end_auto_mode").into_owned(),
         _ => String::new(),
     }
 }
@@ -1318,6 +1346,8 @@ enum Stop {
     Rule(usize),
     /// A switch or the action at this pane, by its number.
     Pane(u64, PaneControl),
+    /// The action that ends auto mode of every pane.
+    AutoAllOff,
     /// A switch of the developer mode.
     Developer(DeveloperSwitch),
     /// An action on the entry without its seal in this row: confirm it
@@ -1379,6 +1409,8 @@ enum Act {
     /// A switch or the action at this pane. By its number, which is given
     /// only once: a click from an old frame reaches no other pane.
     Pane(u64, PaneControl),
+    /// End auto mode of every pane.
+    AutoAllOff,
     ToggleDeveloper(DeveloperSwitch),
     /// Confirm (`true`) or take away the entry without its seal in this
     /// row.
@@ -1463,6 +1495,9 @@ pub struct AiPage {
     state: AiState,
     /// What the panes run in, as the core said it; `None` until then.
     runtimes: Option<crate::runtime_view::RuntimeState>,
+    /// How the vault locks itself, for what is said of auto mode; `None`
+    /// until the core said it.
+    vault_locks: Option<mimir_proto::VaultAutoLock>,
     /// Every open pane with what an AI may do in it now, as the window put
     /// it together.
     panes: Vec<PaneRow>,
@@ -1563,6 +1598,7 @@ impl AiPage {
             panes: Vec::new(),
             now: None,
             runtimes: None,
+            vault_locks: None,
             asked: None,
             shown_rules: Vec::new(),
             shown_seals: Vec::new(),
@@ -1890,6 +1926,8 @@ impl AiPage {
             // to say.
             Act::OpenLog => cx.emit(AiPageEvent::LogRequested),
             Act::OpenHooks => cx.emit(AiPageEvent::HooksRequested),
+            // A no is never held back, whatever the page knows.
+            Act::AutoAllOff => cx.emit(AiPageEvent::AutoModeAllOff),
             Act::OpenVault => cx.emit(AiPageEvent::VaultRequested),
             // Only while the vault is missing: the action is not shown
             // otherwise, and a click from an old frame changes nothing.
@@ -2077,6 +2115,7 @@ impl AiPage {
                     | Stop::Level(_)
                     | Stop::Rule(_)
                     | Stop::Pane(..)
+                    | Stop::AutoAllOff
                     | Stop::Developer(_)
                     | Stop::Seal(..)
                     | Stop::Limit(_)
@@ -2287,8 +2326,24 @@ impl AiPage {
 
     /// The name of a section, and its place in the list of the sections.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
-        self.layout.section(title.clone(), blocks.len());
-        self.push(blocks, block().child(page::section(title)));
+        self.section_marked(blocks, title, None);
+    }
+
+    /// The same for a section of which the page holds how it stands: its
+    /// mark is in the head and in the list of the sections
+    /// (`crate::page_parts`). The switch under the head says the same in
+    /// words; the mark adds to it and replaces nothing.
+    fn section_marked(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        title: String,
+        status: Option<crate::page_parts::Status>,
+    ) {
+        self.layout
+            .section_marked(title.clone(), blocks.len(), status);
+        let stands = status.map(|status| (status, String::new()));
+        let head = crate::page_parts::section_head(title, stands);
+        self.push(blocks, block().child(head));
     }
 
     /// What holds in a section right now, the first thing under its name.
@@ -2352,13 +2407,24 @@ impl AiPage {
                 .text_size(m(TEXT_SMALL))
                 .child(t!("ai.as_of", day = day, time = time).into_owned())
         });
+        // The first section is the access itself: on where a client can
+        // connect right now, off otherwise, as the switch under it shows.
+        let access = crate::page_parts::Status::of(self.admits());
+        let title = t!("ai.access").into_owned();
         self.layout
-            .section(t!("ai.access").into_owned(), blocks.len());
+            .section_marked(title.clone(), blocks.len(), Some(access));
+        // It has the head every section has, in the same block as the
+        // sentence, so that no block and no stop of Tab changes its place.
+        // The sentence under it stays the one loud thing on the page.
+        let stands = crate::page_parts::head_standing(access);
+        let head = crate::page_parts::section_head(title, Some(stands))
+            .mt(m(crate::page_parts::FIRST_SECTION_GAP))
+            .debug_selector(|| "ai-access-head".into());
         let summary = block()
-            .mt(m(PAD))
             .flex()
             .flex_col()
             .gap(m(PAD_SMALL))
+            .child(head)
             .child(sentence)
             .children(reason)
             .children(test)
@@ -2726,6 +2792,7 @@ impl AiPage {
                 .children(sets);
             self.push(blocks, listed);
         }
+        self.auto_blocks(blocks, window, cx);
     }
 
     /// The four levels a pane can have as its highest, the one it has with a
@@ -2843,7 +2910,15 @@ impl AiPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.section(blocks, t!("ai.developer_title").into_owned());
+        // To be looked at while it is on, as the switch under the head was
+        // left: with it whole kinds of actions pass with one switch each.
+        let stands = if self.state.developer.on {
+            crate::page_parts::Status::Risky
+        } else {
+            crate::page_parts::Status::Off
+        };
+        let title = t!("ai.developer_title").into_owned();
+        self.section_marked(blocks, title, Some(stands));
         self.push(
             blocks,
             block().child(prose(t!("ai.developer_what").into_owned())),

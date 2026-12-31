@@ -155,6 +155,7 @@ fn entries() -> Vec<AuditEntry> {
         RefusalCode::Barred,
         RefusalCode::Locked,
         RefusalCode::Key,
+        RefusalCode::Asked,
     ];
     for code in codes {
         match code {
@@ -169,7 +170,8 @@ fn entries() -> Vec<AuditEntry> {
             | RefusalCode::Protocol
             | RefusalCode::Barred
             | RefusalCode::Locked
-            | RefusalCode::Key => {}
+            | RefusalCode::Key
+            | RefusalCode::Asked => {}
         }
     }
     let outcomes = codes.map(AuditOutcome::Refused).into_iter().chain([

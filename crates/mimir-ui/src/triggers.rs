@@ -43,6 +43,7 @@ use crate::sidebar::{Choice, SidebarEvent};
 use crate::ssh_page::SshPageEvent;
 use crate::terminal::{CloseChoice, TerminalViewEvent};
 use crate::vault_page::VaultPageEvent;
+use crate::window_bar::{Control, Gesture};
 use crate::workspace::HeaderButton;
 
 /// One function the user can trigger.
@@ -123,6 +124,9 @@ pub enum Reason {
     NotUserTriggered,
     /// Resuming an earlier session of an agent.
     IsolatedSessions,
+    /// The window itself: moving, resizing, minimising, maximising and
+    /// closing it, and choosing who draws its bar.
+    WindowFrame,
 }
 
 const PARITY_DECISIONS: &str =
@@ -130,7 +134,7 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 20] = [
+    pub const ALL: [Reason; 21] = [
         Reason::Vault,
         Reason::SshKeys,
         Reason::Hooks,
@@ -151,6 +155,7 @@ impl Reason {
         Reason::RootOnHost,
         Reason::NotUserTriggered,
         Reason::IsolatedSessions,
+        Reason::WindowFrame,
     ];
 
     /// Why there is no tool.
@@ -259,6 +264,13 @@ impl Reason {
                  resumes one, on the page of sessions; the tools list_agent_sessions and \
                  resume_agent_session are there and refuse every call."
             }
+            Reason::WindowFrame => {
+                "Moving, resizing, minimising, maximising and closing the window and \
+                 choosing who draws its bar were the operating system's until Mimir drew \
+                 the bar itself, and never a function of Mimir. The window is where the \
+                 user sees and approves what a client does; a client that could hide or \
+                 close it would take that place away."
+            }
         }
     }
 
@@ -331,6 +343,11 @@ impl Reason {
                 "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Frühere Sitzungen) \
                  and \"Werkzeuge für frühere Sitzungen\"; docs/BLOCKED.md, \
                  \"w-resume-5, Pforte\""
+            }
+            Reason::WindowFrame => {
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Das Fenster selbst) and \
+                 \"Fensterleiste und Tabs der Agenten\"; docs/BLOCKED.md, \"Fensterleiste und \
+                 Tabs der Agenten\""
             }
         }
     }
@@ -406,6 +423,12 @@ const CLIENT_ONLY: &[ClientOnly] = &[
                  each pane, without which permissions were given, and which sets of approvals \
                  are on, without their rules; it switches nothing.",
     },
+    ClientOnly {
+        tool: "end_auto_mode",
+        reason: "Half of the user's switch for auto mode of a pane: a client may say the no, \
+                 never the yes. The user's own switch does both and is a right \
+                 (workspace::ToggleAutoMode), so it names no tool.",
+    },
 ];
 
 /// Namespaces of actions that GPUI registers by itself, with the reason
@@ -434,6 +457,7 @@ const AUDIT: Parity = Parity::Exception(Reason::AuditLog);
 const CLIPBOARD: Parity = Parity::Exception(Reason::Clipboard);
 const OWN_QUESTION: Parity = Parity::Exception(Reason::OwnQuestion);
 const NOT_USER: Parity = Parity::Exception(Reason::NotUserTriggered);
+const WINDOW: Parity = Parity::Exception(Reason::WindowFrame);
 
 const FOCUS: Parity = tools(&["focus_pane"]);
 const READ_BACK: Parity = tools(&["read_pane"]);
@@ -482,6 +506,18 @@ const ALL: &[Trigger] = &[
     shown(
         "workspace::ToggleSimpleCommands",
         &["keys.toggle_simple_commands"],
+        RIGHTS,
+    ),
+    // Auto mode of a pane: the owner's switch, never a client's
+    // (docs/SPEC.md, "Automodus eines Panes").
+    shown(
+        "workspace::ToggleAutoMode",
+        &["keys.toggle_auto_mode"],
+        RIGHTS,
+    ),
+    shown(
+        "workspace::EndAllAutoMode",
+        &["keys.end_all_auto_mode"],
         RIGHTS,
     ),
     shown(
@@ -591,6 +627,7 @@ const ALL: &[Trigger] = &[
     entry("terminal::SearchNewer", READ_BACK),
     entry("terminal::CopyLastOutput", CLIPBOARD),
     entry("terminal::CopyAsOneLine", CLIPBOARD),
+    shown("terminal::ShowMenu", &["keys.pane_menu"], HAND),
     entry("menu:terminal.copy-address", CLIPBOARD),
     entry("menu:terminal.copy", CLIPBOARD),
     entry("menu:terminal.copy-one-line", CLIPBOARD),
@@ -600,10 +637,33 @@ const ALL: &[Trigger] = &[
     entry("menu:terminal.rename-pane", tools(&["name_pane"])),
     entry("menu:terminal.detach-pane", tools(&["detach_pane"])),
     entry("menu:terminal.simple-commands", RIGHTS),
+    entry("menu:terminal.auto-mode", RIGHTS),
+    entry("menu:terminal.auto-all-off", RIGHTS),
     // "Record" in the menu of a pane: the page "Verlauf" of that pane, as
     // the action in the agent panel.
     entry("menu:terminal.record", READ_RECORD),
     entry("pointer:click-pane", FOCUS),
+    // The strip at the top of the window (`workspace/titlebar.rs`). A tab
+    // gives its pane the keyboard as its line in the sidebar does, and so
+    // do the two keys that walk the tabs.
+    shown("agent_tabs::NextAgent", &["keys.next_agent"], FOCUS),
+    shown("agent_tabs::PreviousAgent", &["keys.previous_agent"], FOCUS),
+    entry("click:agent-tab", FOCUS),
+    // The count of the tabs without a slot: the inbox where one of them
+    // waits, as the lamp of the sidebar; the overview otherwise.
+    entry("click:agent-tabs.more-waiting", tools(&["show_inbox"])),
+    entry("click:agent-tabs.more", OVERVIEWS),
+    // The window itself, where Mimir draws its bar: what the operating
+    // system's bar did.
+    entry("click:window.minimise", WINDOW),
+    entry("click:window.maximise", WINDOW),
+    entry("click:window.restore", WINDOW),
+    entry("click:window.leave-fullscreen", WINDOW),
+    entry("click:window.close", WINDOW),
+    entry("pointer:window.move", WINDOW),
+    entry("pointer:window.resize", WINDOW),
+    entry("pointer:window.menu", WINDOW),
+    entry("pointer:window.zoom", WINDOW),
     entry("pointer:terminal-select-and-middle-paste", CLIPBOARD),
     entry("pointer:terminal-wheel", READ_BACK),
     entry("pointer:terminal-mouse-reports", HAND),
@@ -643,6 +703,8 @@ const ALL: &[Trigger] = &[
     // Simple commands unasked in a pane: the owner's switch, never a
     // client's (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
     entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
+    entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
+    entry("event:TerminalViewEvent.AutoAllOffRequested", RIGHTS),
     entry(
         "event:TerminalViewEvent.RenameRequested",
         tools(&["name_pane"]),
@@ -908,6 +970,8 @@ const ALL: &[Trigger] = &[
     // the user's to say (docs/SPEC.md, "Laufzeit eines Panes").
     entry("event:SettingsPageEvent.PaneRuntimeChosen", RIGHTS),
     entry("event:SettingsPageEvent.PaneWithoutBoxRequested", RIGHTS),
+    // Who draws the bar of the window: a thing of the window itself.
+    entry("event:SettingsPageEvent.WindowBarChosen", WINDOW),
     // The button that shows the whole list of what Mimir is built from in
     // the place of the page's content, and closes it: it changes what the
     // page shows and nothing else. A client reads the same list with
@@ -1079,6 +1143,7 @@ const ALL: &[Trigger] = &[
         Parity::Exception(Reason::Isolation),
     ),
     entry("event:AiPageEvent.PaneSimpleToggled", RIGHTS),
+    entry("event:AiPageEvent.AutoModeAllOff", RIGHTS),
     entry("event:AiPageEvent.PanePermissionsTaken", RIGHTS),
     entry("event:AiPageEvent.PaneLevelChosen", RIGHTS),
     // Sets of approvals: making, changing and switching one gives a right,
@@ -1354,6 +1419,12 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::SimpleCommandsRequested => {
             on_list!("event:TerminalViewEvent.SimpleCommandsRequested")
         }
+        TerminalViewEvent::AutoModeRequested => {
+            on_list!("event:TerminalViewEvent.AutoModeRequested")
+        }
+        TerminalViewEvent::AutoAllOffRequested => {
+            on_list!("event:TerminalViewEvent.AutoAllOffRequested")
+        }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
         TerminalViewEvent::RecordRequested => on_list!("event:TerminalViewEvent.RecordRequested"),
@@ -1444,6 +1515,47 @@ pub fn settings_page_event(event: &SettingsPageEvent) -> &'static str {
         SettingsPageEvent::PaneWithoutBoxRequested => {
             on_list!("event:SettingsPageEvent.PaneWithoutBoxRequested")
         }
+        SettingsPageEvent::WindowBarChosen(_) => {
+            on_list!("event:SettingsPageEvent.WindowBarChosen")
+        }
+    }
+}
+
+/// The entry of a click on the tab of an agent in the strip at the top of
+/// the window.
+pub fn agent_tab() -> &'static str {
+    on_list!("click:agent-tab")
+}
+
+/// The entry of a click on the count of the tabs without a slot; `waits`:
+/// one of them waits for the user.
+pub fn agent_tabs_more(waits: bool) -> &'static str {
+    if waits {
+        on_list!("click:agent-tabs.more-waiting")
+    } else {
+        on_list!("click:agent-tabs.more")
+    }
+}
+
+/// The entry of a control of the window at the end of that strip.
+pub fn window_control(control: Control) -> &'static str {
+    match control {
+        Control::Minimise => on_list!("click:window.minimise"),
+        Control::Maximise => on_list!("click:window.maximise"),
+        Control::Restore => on_list!("click:window.restore"),
+        Control::LeaveFullscreen => on_list!("click:window.leave-fullscreen"),
+        Control::Close => on_list!("click:window.close"),
+    }
+}
+
+/// The entry of what the pointer does to the window on that strip and at
+/// the edges of the window.
+pub fn window_gesture(gesture: Gesture) -> &'static str {
+    match gesture {
+        Gesture::Move => on_list!("pointer:window.move"),
+        Gesture::Resize => on_list!("pointer:window.resize"),
+        Gesture::Menu => on_list!("pointer:window.menu"),
+        Gesture::Zoom => on_list!("pointer:window.zoom"),
     }
 }
 
@@ -1628,6 +1740,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
             on_list!("event:AiPageEvent.PaneIsolationToggled")
         }
         AiPageEvent::PaneSimpleToggled(_) => on_list!("event:AiPageEvent.PaneSimpleToggled"),
+        AiPageEvent::AutoModeAllOff => on_list!("event:AiPageEvent.AutoModeAllOff"),
         AiPageEvent::PaneLevelChosen(_, _) => on_list!("event:AiPageEvent.PaneLevelChosen"),
         AiPageEvent::PaneSetToggled { .. } => on_list!("event:AiPageEvent.PaneSetToggled"),
         AiPageEvent::SetAdded(_) => on_list!("event:AiPageEvent.SetAdded"),

@@ -12,6 +12,16 @@
 //!   sixth review). The socket is named by a variable, and an agent can
 //!   start another one with a variable of its choice, or without it: a
 //!   `none` from there lifts neither a denial nor a question.
+//! - **That holds in auto mode of a pane too** (the owner's answer of 30
+//!   December 2026: "Nein, Hook fragt weiter"; `docs/SPEC.md`, "Automodus
+//!   eines Panes", "Hooks"). What follows is written and tested and switched
+//!   off ([`call::HOOKS_FOLLOW_AUTO_MODE`]); the word `auto` is then no more
+//!   than `none`. Switched on, that word from the Mimir of the pane, if the
+//!   one that answers can be that ([`super::answerer`]), has this program
+//!   leave out its own question about `rm` or about another machine, and only
+//!   after it has found itself that nothing of the hard list is in the
+//!   command ([`call::auto_leaves_out`]): no other question, no denial and no
+//!   pattern of the user's own.
 //! - **Who is asked** (finding R20 of the seventh review, bounded by
 //!   finding J9 of the review of 24 December 2026 and finding K1 of the
 //!   review of the second pass). The socket the variable names is the
@@ -120,7 +130,7 @@ const HOME_PATIENCE: Duration = Duration::from_millis(300);
 /// The most bytes of an answer that are read.
 const MAX_ANSWER: u64 = 64;
 /// The socket in the runtime directory of each Mimir.
-const SOCKET: &str = "hook.sock";
+pub(super) const SOCKET: &str = "hook.sock";
 /// How many directories of Mimir's name are looked into at most. Where
 /// more lie in the place of the sockets than that, the call is asked
 /// about: what was not asked is never "nothing".
@@ -145,6 +155,8 @@ const CANNOT_TELL: [&str; 10] = [
 /// The verdict of this program itself, once it has one: it stands also if
 /// what comes after it takes too long or fails.
 static OWN: OnceLock<Verdict> = OnceLock::new();
+/// The pane is in auto mode, and [`OWN`] is a question that leaves out.
+static LEFT_OUT: OnceLock<()> = OnceLock::new();
 /// What one pass over the call found before the judge began: a denial for
 /// a name that is written out. It stands where the judge itself does not
 /// come to its end in time.
@@ -172,6 +184,9 @@ struct Seams {
     /// `--slow-home`: how many milliseconds the account database takes
     /// longer to say where the home is.
     slow_home: Option<Duration>,
+    /// `--auto-mode`: `follow`, whatever
+    /// [`call::HOOKS_FOLLOW_AUTO_MODE`] says, so that both ways are tested.
+    follows_auto: bool,
 }
 
 impl Seams {
@@ -185,6 +200,7 @@ impl Seams {
                 "--runtime" => seams.runtime = Some(PathBuf::from(value)),
                 "--fallback" => seams.fallback = Some(PathBuf::from(value)),
                 "--home" => seams.home = Some(value),
+                "--auto-mode" => seams.follows_auto = value == "follow",
                 "--slow-judge" => {
                     seams.slow_judge = value.parse().ok().map(Duration::from_millis);
                 }
@@ -244,7 +260,8 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     };
     // With its own verdict, and with what was heard before the deadline.
     let mut verdict = told;
-    if let Some(own) = OWN.get().or_else(|| FIRST.get()) {
+    let own = OWN.get().filter(|_| LEFT_OUT.get().is_none());
+    if let Some(own) = own.or_else(|| FIRST.get()) {
         verdict = own.or_stricter(verdict);
     }
     if let Some(so_far) = SO_FAR.lock().ok().and_then(|so_far| *so_far) {
@@ -362,6 +379,8 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
     let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
     let (places, unseen) = places(seams);
     let (others, not_asked) = other_sockets(named.as_deref(), &places);
+    let follows_auto = call::HOOKS_FOLLOW_AUTO_MODE || seams.follows_auto;
+    let known = (named.clone(), others.clone());
 
     let asked = Instant::now();
     // Nobody is waited for beyond the end of the run.
@@ -370,15 +389,26 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
     let until_other = (asked + OTHER_PATIENCE).min(end);
     let (said, answers) = mpsc::channel::<Answer>();
     let mut waiting = Waiting::default();
-    let mut strictest = own;
+    // Of what was heard; its own verdict comes to it at the end.
+    let mut strictest = Verdict::NONE;
+    // What another Mimir asks that auto mode of the pane may leave out: it
+    // judges by the same rules and does not know the pane.
+    let mut by_the_same_rule = Verdict::NONE;
 
     if let Some(named) = named {
         waiting.named = true;
         let said = said.clone();
         let asked = std::thread::Builder::new().spawn(move || {
-            // The socket of the pane must be there.
-            let verdict = with_mark.ask(reach(&named), until_named, || reach(&named));
-            let _ = said.send(Answer::Named(verdict));
+            // The socket of the pane must be there. Who listens is kept of
+            // the very connection the answer comes over.
+            let listener = std::cell::Cell::new(None);
+            let reached = || {
+                let stream = reach(&named)?;
+                listener.set(super::answerer::listener_of(&stream));
+                Some(stream)
+            };
+            let verdict = with_mark.ask(reached(), until_named, reached);
+            let _ = said.send(Answer::Named(verdict, listener.get()));
         });
         if asked.is_err() {
             take(&mut strictest, Verdict::ask("check_failed"));
@@ -422,13 +452,22 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
             break;
         };
         match answers.recv_timeout(next.saturating_duration_since(now)) {
-            Ok(Answer::Named(verdict)) => {
+            Ok(Answer::Named(verdict, listener)) => {
                 waiting.named = false;
+                if follows_auto
+                    && verdict == Verdict::AUTO
+                    && call::auto_leaves_out(&call, &[], &own)
+                    && super::answerer::is_of_the_pane(&known, listener, &places)
+                {
+                    let _ = LEFT_OUT.set(());
+                }
                 take(&mut strictest, verdict);
             }
             Ok(Answer::Other(verdict)) => {
                 waiting.others = waiting.others.saturating_sub(1);
-                if tells(&verdict) {
+                if follows_auto && call::auto_leaves_out(&call, &[], &verdict) {
+                    by_the_same_rule = verdict;
+                } else if tells(&verdict) {
                     take(&mut strictest, verdict);
                 }
             }
@@ -442,7 +481,10 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
             }
         }
     }
-    strictest
+    if LEFT_OUT.get().is_some() {
+        return strictest;
+    }
+    own.or_stricter(by_the_same_rule).or_stricter(strictest)
 }
 
 /// Whom the run still waits for.
@@ -474,8 +516,9 @@ impl Waiting {
 
 /// What one of those who were asked sends back.
 enum Answer {
-    /// The Mimir of the pane, or what its silence comes to.
-    Named(Verdict),
+    /// The Mimir of the pane, or what its silence comes to, and the process
+    /// that listens there, as the kernel says it.
+    Named(Verdict, Option<u32>),
     /// Another listener in the place of Mimir's sockets answered, or
     /// what its silence comes to.
     Other(Verdict),
@@ -673,7 +716,7 @@ fn reach(socket: &Path) -> Option<UnixStream> {
 /// every checked call of every agent would wait with it. Tried again for
 /// [`CONNECT_PATIENCE`], then nobody is there. The connection itself
 /// blocks again, with the deadlines [`verdict_from`] sets.
-fn reach_at_once(socket: &Path) -> Option<UnixStream> {
+pub(super) fn reach_at_once(socket: &Path) -> Option<UnixStream> {
     use rustix::net::{
         connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
     };

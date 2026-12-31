@@ -30,6 +30,7 @@ use mimir_ui::access::{ai_state, audit_state, key_directory, with_commands, Acce
 use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
+use mimir_ui::early_events::EarlyEvents;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::gate_changes::{
     change_bars, change_sets, lift, log_what_is_owed, say_what_came_to_nothing,
@@ -59,6 +60,7 @@ use mimir_ui::startup::{
 };
 use mimir_ui::terminal;
 use mimir_ui::theme::TextSize;
+use mimir_ui::window_bar::{close_ask, wanted, Framing, WindowBar, WindowSystem};
 use mimir_ui::workspace::Ask;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
 use rust_i18n::t;
@@ -106,6 +108,9 @@ fn main() -> ExitCode {
     // namespaces only while it has one thread, and one that is hardened
     // cannot set up the numbers of the user in the new one. It holds nothing
     // of Mimir's that would have to be hardened.
+    if mimir_core::pane_box::is_unknown_to_mimir() {
+        mimir_ui::box_words::say_that_nobody_is_heard();
+    }
     if let Some(ended) = mimir_core::pane_box::run_if_asked() {
         return ExitCode::from(mimir_ui::box_words::code(&ended));
     }
@@ -1007,6 +1012,7 @@ fn main() -> ExitCode {
         standing,
         vault_is_shut,
         text_size: settings.text_size,
+        window_bar: settings.window_bar,
         settings_refused,
         keep_at,
         kept_settings,
@@ -1043,6 +1049,11 @@ fn main() -> ExitCode {
     // The window is gone and its last picture is written: a Mimir started
     // now keeps the window, while the programs here are still ending.
     drop(only_run);
+    // Auto mode of the panes ends with the run, and the log says so.
+    if let Some(access) = &access_at_the_end {
+        let gate = Arc::clone(&access.gate);
+        gate_work_at_the_end.push(move || gate.end_auto_with_the_run());
+    }
     // What the user changed last about the access of clients is written.
     if let Some(access) = &access_at_the_end {
         gate_work_at_the_end.log_what_is_owed(&access.gate);
@@ -1129,6 +1140,8 @@ struct Start {
     settings_info: SettingsInfo,
     /// How large the text is, as the settings file says.
     text_size: TextSize,
+    /// Who draws the bar of the window, as the settings say.
+    window_bar: WindowBar,
     /// Whether the settings file was refused at the start. Then a text size
     /// the user chooses is not written into it.
     settings_refused: bool,
@@ -1307,6 +1320,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         software,
         settings_info,
         text_size,
+        window_bar,
         settings_refused,
         keep_at,
         kept_settings,
@@ -1385,6 +1399,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 title: Some(window_title(test_interface).into()),
                 ..Default::default()
             }),
+            // Whose the bar of the window is: Mimir's, with the tabs of the
+            // agents in it, where the setting and the window system allow
+            // (`mimir_ui::window_bar`). The window system may answer
+            // otherwise; the window reads what holds.
+            window_decorations: Some(wanted(
+                window_bar,
+                WindowSystem::named(cx.compositor_name()),
+                software,
+            )),
             ..Default::default()
         };
         (options, places)
@@ -1519,6 +1542,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // come back: the record of their agents is kept from clients from
     // then on, and everything before it ("Aufzeichnung der Agenten").
     let sealer = core.clone();
+    // The core may answer for the first panes before anybody listens to the
+    // workspace below: what it says until then is kept.
+    let early: Rc<RefCell<Option<EarlyEvents>>> = Rc::default();
+    let keeps_early = early.clone();
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
@@ -1532,6 +1559,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 }
                 workspace
             });
+            *keeps_early.borrow_mut() = Some(EarlyEvents::of(&workspace, cx));
             workspace.update(cx, |workspace, cx| {
                 // Notices on the desktop are for the user. A run that a
                 // test drives keeps the silent one: no test may put a
@@ -1541,6 +1569,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 }
                 workspace.set_link_opener(Rc::new(link_opener));
                 workspace.set_host(&host, cx);
+                // The strip of the agents at the top of the window, and
+                // who draws the bar of the window. The title the system's
+                // bar shows stands in the strip where that bar is gone and
+                // the title says more than the name of the program.
+                let says_more = instance::current().name().is_some() || test_interface;
+                let framing = Framing {
+                    title: says_more.then(|| window_title(test_interface)),
+                    choice: window_bar,
+                    system: WindowSystem::named(cx.compositor_name()),
+                    software,
+                };
+                workspace.frame_window(framing, window, cx);
                 // The text size applies before the first frame, and the
                 // settings page keeps a new choice where it came from: as
                 // an entry, or in the file of before while that could not
@@ -1589,14 +1629,22 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     .detach();
                 });
                 // Closed by the user, the window is gone before the program
-                // ends: this is the last moment to look at it.
-                let workspace = workspace.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = workspace.read_with(cx, |workspace, cx| {
+                // ends: this is the last moment to look at it. The control
+                // of Mimir's own bar asks the very same before it removes
+                // the window (`Workspace::close_window`), so that both
+                // ways out are one.
+                let weak = workspace.downgrade();
+                let asked = close_ask(move |window, cx| {
+                    let _ = weak.read_with(cx, |workspace, cx| {
                         keeping.borrow_mut().look(workspace, window, cx);
                     });
                     true
                 });
+                let for_the_strip = asked.clone();
+                workspace.update(cx, |workspace, _| {
+                    workspace.ask_before_the_window_closes(for_the_strip);
+                });
+                window.on_window_should_close(cx, move |window, cx| asked(window, cx));
             }
             // Each on its own, so that the user closes them one by one.
             if !notices.is_empty() {
@@ -1942,6 +1990,43 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
+                    // The same for auto mode of a pane.
+                    WorkspaceEvent::AutoMode { pane, on, site } => {
+                        if let Some(access) = &access {
+                            let change = UserChange::AutoMode {
+                                pane: pane.0,
+                                site: *site,
+                                on: *on,
+                            };
+                            gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
+                    // A pane an AI client opened beside one in auto mode:
+                    // the gate looks up itself whether it takes it over.
+                    WorkspaceEvent::AutoInherit { pane } => {
+                        if let Some(access) = &access {
+                            let gate = Arc::clone(&access.gate);
+                            let (pane, after) = (pane.0, shows_it());
+                            gate_work.push(move || {
+                                gate.inherit_auto_mode(pane);
+                                after();
+                            });
+                        }
+                    }
+                    WorkspaceEvent::AutoOfferSettled { pane } => {
+                        if let Some(access) = &access {
+                            access.gate.auto_offer_settled(pane.0);
+                        }
+                    }
+                    // Off in each pane it is on in, at once, and a yes that
+                    // still waits is void: one change, whatever the window
+                    // last heard.
+                    WorkspaceEvent::AutoModeAllOff => {
+                        if let Some(access) = &access {
+                            let change = UserChange::AutoModeAllOff;
+                            gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
                     // The bar lists of the checking hook. A rule that is
                     // put in holds at once; the rest once the gate has
                     // logged and kept it.
@@ -2260,6 +2345,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::StateRequested
                                 | AiPageEvent::PaneIsolationToggled(_)
                                 | AiPageEvent::PaneSimpleToggled(_)
+                                | AiPageEvent::AutoModeAllOff
                                 | AiPageEvent::LogRequested
                                 | AiPageEvent::HooksRequested
                                 | AiPageEvent::VaultRequested
@@ -2356,7 +2442,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     // through is read anew below, and the marks of the
                     // panes follow at once. The seals of what the user
                     // took away while it was locked go now.
+                    // And auto mode of the panes ends with a vault that is
+                    // locked, in every window: it does not come back.
                     WorkspaceEvent::VaultChanged => {
+                        if let Some(access) = &access {
+                            if access.gate.rights_wait_for_vault() {
+                                access.gate.vault_was_locked();
+                            }
+                            let gate = Arc::clone(&access.gate);
+                            gate_work.push(move || gate.log_auto_ends());
+                        }
                         if let (false, Some(access)) = (beside, &access) {
                             gate_work.settle(&access.gate, shows_it());
                         }
@@ -2366,6 +2461,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 let _ = refresh.try_send(());
             })
             .detach();
+            // What was said of the first panes meanwhile, before anybody
+            // else can say more.
+            if let Some(early) = early.take() {
+                early.tell_again(&workspace, cx);
+            }
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

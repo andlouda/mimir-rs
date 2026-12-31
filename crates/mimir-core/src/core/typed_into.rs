@@ -94,6 +94,8 @@ fn kind_of(request: &Request) -> Kind {
         | Request::PaneLoads { .. }
         | Request::PaneRemote { .. }
         | Request::ShellWaits { .. }
+        | Request::ShellPlace { .. }
+        | Request::PaneOfProcess { .. }
         | Request::ListSessions { .. }
         | Request::ListSessionsWithoutPane { .. }
         | Request::DescribeSessionsWithoutPane { .. }

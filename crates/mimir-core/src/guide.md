@@ -14,7 +14,7 @@ each on its own: a higher level does not include a lower one.
    `create_folder`, `move_to_folder`, `move_folder`, `remove_folder`,
    `show_terminal_overview`, `show_agent_overview`, `remove_forward`,
    `show_sidebar`, `hide_sidebar`, `show_page`, `fold_group`, `resize_split`,
-   `set_width`, `move_pane`. On. Opening a page may ask the user first.
+   `set_width`, `move_pane`, `end_auto_mode`. On. Opening a page may ask first.
 3. Write: `write_text`; `send_key` for arrow-key dialogs. Off by default.
 4. Run: `run_command`, `send_enter`, `close_pane`, `connect_profile`,
    `open_host_session`, `end_host_session`, `add_forward`, `name_pane`,
@@ -35,6 +35,11 @@ each on its own: a higher level does not include a lower one.
   it in Mimir's window each time; `write_text` and `send_key` too unless the
   shell provably waits at its prompt, and the key tab always. For commands use
   `run_command`: Mimir judges it; SSH files are refused, rm, ssh, chains ask.
+- In a pane in auto mode (`list_panes` says which) `run_command` runs unasked,
+  but for a list its description names: rm out of the directory, sudo, `!!`,
+  `source`, most here-documents. Such a call is refused as asked at once: go on,
+  and call the same line again after the user's yes. Enter always asks, and
+  your own shell tool still asks for rm and ssh where Mimir's hook checks it.
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
   `purpose` is `server` is the user's own: every tool for it is refused.

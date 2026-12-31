@@ -122,8 +122,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::access::{ClientInfo, Knock, Peer, Service};
+use crate::arrived::Arrived;
 use crate::peer_lineage::PeerCheck;
 
+mod asking;
 pub(crate) mod knocks;
 mod seats;
 
@@ -584,8 +586,10 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                 };
                 // Which process it is, read now, before its number can be
                 // another's. The gate says what follows where it cannot be
-                // told.
-                let peer = Peer::of(&peer);
+                // told. Whether it is that one is asked once it has said
+                // hello ([`Inside::settle`]).
+                let peer = Arrived::of(&stream, &peer);
+                let peer = peer.map(|arrived| (Peer::said_by(&arrived), arrived));
                 // Every one gets this far, and the oldest that has said
                 // nothing goes for it: a place is taken with the key.
                 let knocking = shared.knocks.enter(shared.limits.knocking);
@@ -607,7 +611,7 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
 /// One client from its first byte to its end.
 async fn connection(
     stream: UnixStream,
-    peer: Option<Peer>,
+    peer: Option<(Option<Peer>, Arrived)>,
     knocking: knocks::Knocking,
     shared: Arc<Shared>,
     mut cut: watch::Receiver<u64>,
@@ -630,16 +634,38 @@ type Stream = BufReader<UnixStream>;
 struct Inside<'a> {
     check: Option<&'a dyn PeerCheck>,
     peer: Option<Peer>,
+    /// What the connection said of `peer`, until it was looked at.
+    arrived: Option<Arrived>,
     /// How many isolations there were at the last look.
     looked_at: u64,
 }
 
 impl<'a> Inside<'a> {
-    fn of(shared: &'a Shared, peer: Option<Peer>) -> Self {
+    fn of(shared: &'a Shared, peer: Option<(Option<Peer>, Arrived)>) -> Self {
+        let (peer, arrived) = peer.map_or((None, None), |(peer, arrived)| (peer, Some(arrived)));
         Self {
             check: shared.limits.peers.as_deref(),
             peer,
+            arrived,
             looked_at: 0,
+        }
+    }
+
+    /// Whether the process that is said to have connected did: from here on
+    /// the peer is that one, or nobody (`crate::arrived`).
+    async fn settle(&mut self) {
+        let Some(arrived) = self.arrived.take() else {
+            return;
+        };
+        let check = self.check;
+        let is_box = |process| async move {
+            match check {
+                Some(check) => check.is_box(process).await,
+                None => false,
+            }
+        };
+        if arrived.who(is_box).await.is_none() {
+            self.peer = None;
         }
     }
 
@@ -671,7 +697,7 @@ impl<'a> Inside<'a> {
 
 async fn serve(
     stream: UnixStream,
-    peer: Option<Peer>,
+    peer: Option<(Option<Peer>, Arrived)>,
     knocking: knocks::Knocking,
     shared: &Shared,
 ) {
@@ -715,8 +741,9 @@ async fn attend(
                 return;
             }
         };
-        let (id, tool) = match next {
-            Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool),
+        let (id, tool, wants_notice) = match next {
+            Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool, false),
+            Ok(Incoming::Message(ClientMessage::CallWithNotice { id, tool })) => (id, tool, true),
             Ok(Incoming::Message(ClientMessage::Hello { .. })) => {
                 let refusal = refused(None, RefusalCode::Protocol, SECOND_HELLO);
                 send(stream, &refusal).await;
@@ -754,13 +781,9 @@ async fn attend(
         }
         last = Some(id);
 
-        let answer = tokio::select! {
-            biased;
-            answer = shared
-                .service
-                .call_from(listed.connection, &listed.client, id, tool) => answer,
-            // Returning drops the future of the call.
-            () = gone(stream.get_ref()) => return,
+        let answered = asking::answered(stream, shared, listed, id, tool, wants_notice).await;
+        let Some(answer) = answered else {
+            return;
         };
         let line = if id_of(&answer) == Some(id) {
             encode(&answer)
@@ -802,8 +825,11 @@ async fn greet<'a>(
     // nobody's way in the room above, and a crowd there does not send a
     // client away that is only being looked at (finding M5 of the review of
     // 27 December 2026).
-    if !matches!(first, Incoming::End) && inside.is_turned_away(true).await {
-        return None;
+    if !matches!(first, Incoming::End) {
+        inside.settle().await;
+        if inside.is_turned_away(true).await {
+            return None;
+        }
     }
     let (protocol, role, name, key) = match first {
         Incoming::Message(ClientMessage::Hello {
@@ -812,7 +838,9 @@ async fn greet<'a>(
             name,
             key,
         }) => (protocol, role, name, key),
-        Incoming::Message(ClientMessage::Call { id, .. }) => {
+        Incoming::Message(
+            ClientMessage::Call { id, .. } | ClientMessage::CallWithNotice { id, .. },
+        ) => {
             let refusal = refused(Some(id), RefusalCode::Protocol, HELLO_FIRST);
             send(stream, &refusal).await;
             return None;
@@ -1051,6 +1079,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Forwards { id, .. }
         | ServerMessage::AgentSessions { id, .. }
         | ServerMessage::Resumed { id, .. } => Some(*id),
+        // No answer: nothing the service gives back may be one.
+        ServerMessage::Asking { .. } => None,
         ServerMessage::Refused { id, .. } => *id,
     }
 }

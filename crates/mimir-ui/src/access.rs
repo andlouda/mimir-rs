@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
-    Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Unconfirmed,
-    UserChange, Verdict, Void,
+    use_gate_for_hooks, Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply,
+    Shown, Unconfirmed, UserChange, Verdict, Void,
 };
 use mimir_core::access_server::{AccessServer, Connected, Limits};
 use mimir_core::audit::AuditLog;
@@ -25,6 +25,7 @@ use mimir_core::between_programs::BetweenPrograms;
 use mimir_core::limits::MachineItem;
 use mimir_core::security_log::SecurityLogState;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
+use mimir_proto::{PaneId, PaneRuntime, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
 
@@ -41,6 +42,9 @@ pub struct WindowExecutor {
     patience: Duration,
     /// The name of the next question to the user.
     next_question: AtomicU64,
+    /// Asked for what only the system of a pane's host says; the window has
+    /// no part in it. Without it nothing of that is known.
+    core: Option<mimir_core::Core>,
 }
 
 impl WindowExecutor {
@@ -51,7 +55,13 @@ impl WindowExecutor {
             asks,
             patience,
             next_question: AtomicU64::new(1),
+            core: None,
         }
+    }
+
+    /// The same with the core behind it.
+    fn with_core(self, core: Option<mimir_core::Core>) -> Self {
+        Self { core, ..self }
     }
 
     /// Sends an ask and waits for the window's answer.
@@ -106,6 +116,18 @@ impl Executor for WindowExecutor {
         Box::pin(async move {
             // A window that is gone has nobody to tell.
             let _ = self.asks.send(Ask::NoMoreThanOnce(why)).await;
+        })
+    }
+
+    fn open_in(&self, tool: Tool, directory: String) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            let ask = Ask::OpenIn {
+                tool,
+                directory,
+                reply,
+            };
+            self.ask(ask, answer).await?
         })
     }
 
@@ -170,6 +192,46 @@ impl Executor for WindowExecutor {
             .await
             .ok()
             .flatten()
+        })
+    }
+
+    fn shell_place(&self, pane: u64) -> Reply<'_, Option<(String, Vec<String>)>> {
+        Box::pin(async move {
+            let asked = Request::ShellPlace { pane: PaneId(pane) };
+            match self.core.as_ref()?.request(asked).await {
+                Response::ShellPlace {
+                    directory: Some(directory),
+                    homes,
+                } => Some((directory, homes)),
+                _ => None,
+            }
+        })
+    }
+
+    fn boxed_panes(&self) -> Reply<'_, Vec<u64>> {
+        Box::pin(async move {
+            let Some(core) = self.core.as_ref() else {
+                return Vec::new();
+            };
+            let Response::PaneRuntimes { panes, .. } = core.request(Request::PaneRuntimes {}).await
+            else {
+                return Vec::new();
+            };
+            panes
+                .into_iter()
+                .filter(|one| one.runtime == PaneRuntime::Box)
+                .map(|one| one.pane.0)
+                .collect()
+        })
+    }
+
+    fn pane_of_process(&self, number: u32) -> Reply<'_, Option<u64>> {
+        Box::pin(async move {
+            let asked = Request::PaneOfProcess { pid: number };
+            match self.core.as_ref()?.request(asked).await {
+                Response::PaneOfProcess { pane } => pane.map(|pane| pane.0),
+                _ => None,
+            }
         })
     }
 
@@ -410,8 +472,16 @@ impl Access {
         }
         claim_socket(socket)?;
         let log = Arc::new(AuditLog::open(log_directory).map_err(start_failed)?);
-        let executor = Arc::new(WindowExecutor::new(asks, WINDOW_PATIENCE));
-        let gate = Arc::new(Gate::new(executor, log.clone()));
+        let executor = WindowExecutor::new(asks, WINDOW_PATIENCE).with_core(core.clone());
+        let gate = Arc::new(Gate::new(Arc::new(executor), log.clone()));
+        // A question about a command in a pane in auto mode stands on without
+        // the call it was put for.
+        gate.answers_at_once();
+        // The checking hooks of the agents in the panes ask it as well; only
+        // in the program, where the core that answers them is this one.
+        if core.is_some() {
+            use_gate_for_hooks(&gate);
+        }
         let isolation_seen = Arc::new(mimir_core::peer_lineage::IsolationSeen::default());
         let peers = core.map(|core| {
             let check = mimir_core::peer_lineage::LineageCheck::new(
@@ -866,6 +936,8 @@ pub fn ai_state(
             since: connected.since,
         })
         .collect();
+    // Which panes clients opened take auto mode over, and which are offered.
+    let births = access.gate.auto_births();
     AiState {
         unavailable: None,
         enabled: settings.enabled,
@@ -893,6 +965,7 @@ pub fn ai_state(
         taken_over_at: taken_over.at,
         noted: access.gate.noted_unconfirmed(),
         withheld_panes: access.gate.withheld_panes(),
+        isolated_elsewhere: access.gate.isolated_elsewhere(),
         isolated_by_seal: access.gate.isolated_by_seal(),
         released_sessions: access.gate.released_sessions(),
         own_patterns: access.gate.own_patterns(),
@@ -900,6 +973,14 @@ pub fn ai_state(
         // Said by the owner, who knows the settings of Claude Code.
         presets: None,
         simple_commands_unasked: access.gate.simple_commands_panes(),
+        // Every pane it is switched on in, after the look above ended it
+        // where it had to end: what is on can be switched off.
+        auto_mode: access.gate.auto_switched().into_iter().collect(),
+        auto_rests: !access.gate.standing_counts(),
+        auto_ended: access.gate.auto_ended(),
+        auto_inherit: births.inherit,
+        auto_offer: births.offer,
+        auto_barred: births.barred,
         pane_permissions: access.gate.pane_permissions(),
         pane_levels: access.gate.pane_levels(),
         sets: access.gate.sets(),

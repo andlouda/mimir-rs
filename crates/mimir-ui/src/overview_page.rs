@@ -124,12 +124,18 @@ const NOTHING: &str = "\u{2013}";
 const NUMBER_WIDTH: f32 = INDENT * 1.5;
 /// The least room of the label before a column is left out: 20 cells.
 const LABEL_LEAST: f32 = INDENT * 10.;
+/// What the label keeps where even the columns that stay do not fit beside
+/// it: 6 cells, room for its name above the rows and the start of a pane's
+/// name.
+const LABEL_NARROWEST: f32 = INDENT * 3.;
 const HOST_WIDTH: f32 = INDENT * 6.;
 const DIRECTORY_WIDTH: f32 = INDENT * 9.;
 const PROGRAM_WIDTH: f32 = INDENT * 5.;
 const TMUX_WIDTH: f32 = INDENT * 2.5;
 const FOLDER_WIDTH: f32 = INDENT * 6.;
-const STATE_WIDTH: f32 = INDENT * 7.;
+/// Room for the longest single mark, "isolated elsewhere": a mark that says
+/// who reaches a pane is not cut.
+const STATE_WIDTH: f32 = INDENT * 9.;
 const PROJECT_WIDTH: f32 = INDENT * 7.;
 const AGENT_STATE_WIDTH: f32 = INDENT * 8.;
 /// 13 cells: room for its name, "Unteragenten".
@@ -334,9 +340,13 @@ pub struct PaneFacts {
     pub folder: Option<String>,
     pub minimized: bool,
     pub isolated: bool,
+    /// Its session is isolated in another window, as the gate said.
+    pub isolated_elsewhere: bool,
     /// The user lets simple AI commands run unasked in it, as the core
     /// said.
     pub simple_commands_unasked: bool,
+    /// The user has it in auto mode, as the core said.
+    pub auto_mode: bool,
     /// It is a pane of a server for maintenance (`docs/SPEC.md`, "Wofür ein
     /// Profil ist").
     pub server: bool,
@@ -351,8 +361,12 @@ pub enum PaneMark {
     Server,
     Minimized,
     Isolated,
+    /// Isolated in another window, and so out of reach here too.
+    IsolatedElsewhere,
     /// Simple AI commands run unasked in it.
     SimpleCommandsUnasked,
+    /// It is in auto mode, which says more than the one before.
+    AutoMode,
     Ended,
     Unreachable,
 }
@@ -363,7 +377,9 @@ impl PaneMark {
             PaneMark::Server => t!("overview.state_server").into_owned(),
             PaneMark::Minimized => t!("overview.state_minimized").into_owned(),
             PaneMark::Isolated => t!("overview.state_isolated").into_owned(),
+            PaneMark::IsolatedElsewhere => t!("overview.state_isolated_elsewhere").into_owned(),
             PaneMark::SimpleCommandsUnasked => t!("overview.state_simple_unasked").into_owned(),
+            PaneMark::AutoMode => t!("overview.state_auto_mode").into_owned(),
             PaneMark::Ended => t!("overview.state_ended").into_owned(),
             PaneMark::Unreachable => t!("overview.state_unreachable").into_owned(),
         }
@@ -455,8 +471,12 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
         }
         if pane.isolated {
             marks.push(PaneMark::Isolated);
+        } else if pane.isolated_elsewhere {
+            marks.push(PaneMark::IsolatedElsewhere);
         }
-        if pane.simple_commands_unasked {
+        if pane.auto_mode {
+            marks.push(PaneMark::AutoMode);
+        } else if pane.simple_commands_unasked {
             marks.push(PaneMark::SimpleCommandsUnasked);
         }
         match pane.ending {
@@ -489,7 +509,7 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
                 } else {
                     Source::SessionFile
                 },
-                isolated: pane.isolated,
+                isolated: pane.isolated || pane.isolated_elsewhere,
                 minimized: pane.minimized,
             });
         }
@@ -1050,8 +1070,11 @@ impl OverviewPage {
                     Some(width) => page::cell(width),
                     None => label_cell(),
                 };
+                // A name too long for its cell is cut with the sign of a
+                // cut and never lies over the next one.
                 cell.debug_selector(move || format!("overview-head-{tag}"))
-                    .child(page::column_head(t!(column.name).into_owned()))
+                    .overflow_hidden()
+                    .child(page::column_head(t!(column.name).into_owned()).truncate())
             })
             .collect();
         div()
@@ -1161,7 +1184,7 @@ fn chosen_bar(tag: &'static str) -> Div {
 /// The cell of the label: the room the other columns leave. Its least
 /// width is kept by [`line`], which leaves other columns out first.
 fn label_cell() -> Div {
-    div().flex_1().min_w_0()
+    div().flex_1().min_w(m(LABEL_NARROWEST))
 }
 
 /// The cells of a row, or the names above the rows, in the order of
@@ -1181,7 +1204,14 @@ fn line(view: OverviewView, cells: Vec<Div>) -> Div {
     let mut others = Vec::new();
     for (column, cell) in columns(view).iter().zip(cells) {
         if column.stays {
-            staying = staying.child(cell);
+            // Where even the columns that stay have no room beside the
+            // least label (a page of 375 pixels at the largest text), they
+            // give way together, and what stands in them is cut with the
+            // sign of a cut: before, they kept their widths and lay over
+            // each other and past the edge. The number stays whole: a pane
+            // is named by it.
+            let gives_way = column.width.is_some() && column.tag != "number";
+            staying = staying.child(cell.when(gives_way, |cell| cell.flex_shrink(1.)));
         } else {
             others.push(cell);
         }
@@ -1208,7 +1238,10 @@ fn terminal_cell(row: &TerminalRow, tag: &'static str) -> Div {
     let cell = match tag {
         "number" => number_cell(row.number),
         "label" => {
-            let isolated = row.marks.contains(&PaneMark::Isolated);
+            let isolated = row
+                .marks
+                .iter()
+                .any(|mark| matches!(mark, PaneMark::Isolated | PaneMark::IsolatedElsewhere));
             label_cell()
                 .truncate()
                 .text_color(rgb(TEXT))
@@ -1425,6 +1458,32 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// Seen in the built program on 31 December 2026: "anderswo isol…". The
+    /// production change this fails for: a mark, or the column, being changed
+    /// so that one mark alone does not fit. A cell is half an indent.
+    #[test]
+    fn every_single_mark_fits_the_column_of_the_state() {
+        let marks = [
+            "open",
+            "minimized",
+            "isolated",
+            "isolated_elsewhere",
+            "simple_unasked",
+            "auto_mode",
+            "server",
+            "ended",
+            "unreachable",
+            "failed",
+        ];
+        for mark in marks {
+            for language in ["de", "en"] {
+                let says = crate::text(&format!("overview.state_{mark}"), language);
+                let room = says.chars().count() as f32 * INDENT / 2.;
+                assert!(room <= STATE_WIDTH, "{language}: {says}");
+            }
+        }
+    }
     use mimir_proto::WaitsFor;
 
     fn shell(pane: u64, label: &str, directory: Option<&str>) -> PaneFacts {
@@ -1443,7 +1502,9 @@ mod tests {
             folder: None,
             minimized: false,
             isolated: false,
+            isolated_elsewhere: false,
             simple_commands_unasked: false,
+            auto_mode: false,
             server: false,
             ending: None,
             agent: None,

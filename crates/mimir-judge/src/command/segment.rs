@@ -88,7 +88,7 @@ pub(super) const KEY_PROGRAMS: [&str; 5] = [
 /// The options of `ssh` that take a value.
 pub(super) const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// The options of `scp` and `sftp` that take a value.
-const SCP_VALUE_OPTIONS: &str = "BbcDFiJloPRSsX";
+pub(super) const SCP_VALUE_OPTIONS: &str = "BbcDFiJloPRSsX";
 
 /// Looks at one simple command: its program, through wrappers and nested
 /// commands, and every word for SSH files.
@@ -329,6 +329,12 @@ fn judge_program(words: &[String], own: &[Vec<String>], depth: usize, found: &mu
         // A wrapper runs another program: a rule for its name would cover
         // any. What it runs is looked at by `judge_words`, which follows
         // it there.
+        found.inline_code = true;
+    }
+    if recalled::runs_what_is_not_there(program, arguments) {
+        // What runs does not stand here (`fc -s`, `source x`, `eval …`), so
+        // no rule and no switch for simple commands covers it (finding H1 of
+        // the second review of auto mode).
         found.inline_code = true;
     }
     if takes_code(program, arguments) {
@@ -591,7 +597,11 @@ fn is_plain_ssh(arguments: &[String]) -> bool {
 /// Reads the options of `ssh` and its kin. A key file (`-i`, or `-o` with
 /// `IdentityFile` or `CertificateFile`) is refused. Returns the words after
 /// the options: the host first.
-fn ssh_options<'a>(arguments: &'a [String], with_value: &str, found: &mut Found) -> &'a [String] {
+pub(super) fn ssh_options<'a>(
+    arguments: &'a [String],
+    with_value: &str,
+    found: &mut Found,
+) -> &'a [String] {
     let mut index = 0;
     while index < arguments.len() {
         let word = &arguments[index];

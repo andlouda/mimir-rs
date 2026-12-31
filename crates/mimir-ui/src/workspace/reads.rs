@@ -52,7 +52,9 @@ impl Workspace {
                     }
                     None => Err(refusal(
                         RefusalCode::Busy,
-                        "No command has finished in this pane that could be read.",
+                        "No output of a command is known here: none was sent off in this pane since \
+                         Mimir shows it, it has written nothing yet, or a full-screen program is \
+                         shown. Read screen instead.",
                     )),
                 });
                 return;

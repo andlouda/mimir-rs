@@ -331,7 +331,8 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
                 if connections.len() >= MAX_CONNECTIONS {
                     continue;
                 }
-                // Only this user, and only a process the system names.
+                // Only this user, and only a process the system names, by its
+                // word alone: the `ssh` this serves runs outside every box.
                 let peer = stream
                     .peer_cred()
                     .ok()

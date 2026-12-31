@@ -1039,10 +1039,25 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
             // and all it can do with the answer is turn it away.
             let of_the_peer =
                 named == "peer_lineage" && source.name == "mimir-core/src/access_server.rs";
+            // Who is at the other end where the outer process of a box connected
+            // for a program in it: the server believes it or not, and the pin
+            // of a client is held against that program.
+            let of_the_arrival = named == "arrived"
+                && [
+                    "mimir-core/src/access_server.rs",
+                    "mimir-core/src/access/clients/peer.rs",
+                ]
+                .contains(&&*source.name);
+            // Whether another window has isolated a session: read before every
+            // call, and it only ever holds more back.
+            let of_the_isolation = ["isolated_panes", "record_clock"].contains(&named.as_str())
+                && source.name == "mimir-core/src/access/elsewhere.rs";
             assert!(
                 of_the_bars
                     || of_the_place
                     || of_the_peer
+                    || of_the_arrival
+                    || of_the_isolation
                     || MODULES_OF_THE_GATE.contains(&named.as_str()),
                 "{} names crate::{named}, which is not among the modules the control \
                  interface may use (a group `crate::{{…}}` is to be written out)",

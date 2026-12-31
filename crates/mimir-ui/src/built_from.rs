@@ -147,15 +147,18 @@ fn cell() -> Div {
     div().flex_1().min_w_0()
 }
 
-/// A row of two cells: what is read first, and what is said about it.
+/// A row of two cells: what is read first, and what is said about it. It
+/// ends with a hairline, as every row of a ledger does
+/// ([`crate::page_parts::ledger`]).
 fn row(first: String, second: String) -> Div {
-    div()
+    let row = div()
         .py(m(ROW_INSET))
         .flex()
         .items_start()
         .gap(m(INDENT))
         .child(cell().child(first))
-        .child(cell().text_color(rgb(TEXT)).child(second))
+        .child(cell().text_color(rgb(TEXT)).child(second));
+    crate::page_parts::ledger(row)
 }
 
 /// The row with the button that opens or closes the whole list.
@@ -170,15 +173,12 @@ pub(crate) fn summary(button: Stateful<Div>) -> Vec<Div> {
     let mut rows = vec![
         page::section(t!("settings.built_from").into_owned())
             .debug_selector(|| "settings-built-from".into()),
-        div()
-            .py(m(ROW_INSET))
-            .debug_selector(|| "settings-built-from-about".into())
-            .child(t!("settings.built_from_about", count = parts().len()).into_owned()),
-        div()
-            .h(m(ROW_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
+        // What the section is for, as under every head.
+        crate::page_parts::purpose(
+            t!("settings.built_from_about", count = parts().len()).into_owned(),
+        )
+        .debug_selector(|| "settings-built-from-about".into()),
+        crate::page_parts::names()
             .gap(m(INDENT))
             .child(cell().child(page::column_head(
                 t!("settings.built_from_licence").into_owned(),
@@ -195,16 +195,9 @@ pub(crate) fn summary(button: Stateful<Div>) -> Vec<Div> {
     }
     let mut noted = noted().peekable();
     if noted.peek().is_some() {
-        rows.push(
-            div()
-                .h(m(ROW_HEIGHT))
-                .flex_none()
-                .flex()
-                .items_center()
-                .child(page::column_head(
-                    t!("settings.built_from_noted").into_owned(),
-                )),
-        );
+        rows.push(crate::page_parts::group(
+            t!("settings.built_from_noted").into_owned(),
+        ));
     }
     for (index, part) in noted.enumerate() {
         rows.push(

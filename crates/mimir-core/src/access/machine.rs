@@ -244,6 +244,7 @@ impl Gate {
     /// the end of the run (`mimir_ui::access::GateWork::log_what_is_owed`). Asks
     /// the log nothing where nothing is owed.
     pub fn log_machine_takings(&self) {
+        self.log_auto_ends();
         let items = std::mem::take(&mut self.state().unlogged);
         let mut refused = Vec::new();
         for item in items {

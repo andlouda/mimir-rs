@@ -169,6 +169,15 @@ impl Workspace {
         Some(t!("other_keys.logged_in", way = way).into_owned())
     }
 
+    /// The user has read which key got in.
+    pub(super) fn close_logged_in(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if let Some(words) = self.logged_in_words(pane) {
+            closing::keep(words, cx);
+        }
+        self.logged_in.remove(&pane);
+        cx.notify();
+    }
+
     /// The line in a pane whose login with a chosen key went as the user's
     /// SSH settings say: which key got in, until the user has read it.
     pub(super) fn logged_in_line(&self, pane: PaneId) -> Option<Div> {
@@ -185,13 +194,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = crate::triggers::logged_in_dismiss();
                 cx.stop_propagation();
-                let _ = weak.update(cx, |this, cx| {
-                    if let Some(words) = this.logged_in_words(pane) {
-                        closing::keep(words, cx);
-                    }
-                    this.logged_in.remove(&pane);
-                    cx.notify();
-                });
+                let _ = weak.update(cx, |this, cx| this.close_logged_in(pane, cx));
             })
             .child(t!("other_keys.dismiss").into_owned());
         Some(

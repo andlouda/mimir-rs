@@ -47,6 +47,8 @@ impl Workspace {
                     PaneReach::Server
                 } else if self.isolated.contains(&pane) {
                     PaneReach::Isolated
+                } else if state.isolated_elsewhere.contains(&pane.0) {
+                    PaneReach::IsolatedElsewhere
                 } else if self.is_withheld(pane) {
                     PaneReach::Withheld
                 } else {
@@ -96,6 +98,10 @@ impl Workspace {
                 self.toggle_simple_commands_of(PaneId(*pane), cx);
                 true
             }
+            AiPageEvent::AutoModeAllOff => {
+                self.auto_mode_all_off(cx);
+                true
+            }
             // Raising a level gives a right: the gate refuses it while the
             // vault is there and not open, and the window says why instead
             // of asking. Everything else is the gate's to decide.
@@ -119,5 +125,12 @@ impl Workspace {
             }
             _ => false,
         }
+    }
+
+    /// The mark of a pane whose session the user isolated in another window,
+    /// as the gate said last; `None` for any other.
+    pub(super) fn isolated_elsewhere_tag(&self, pane: PaneId) -> Option<crate::tags::Tag> {
+        let is_so = self.ai_state.isolated_elsewhere.contains(&pane.0);
+        is_so.then(crate::tags::isolated_elsewhere_tag)
     }
 }

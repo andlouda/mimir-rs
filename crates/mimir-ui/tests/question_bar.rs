@@ -99,6 +99,7 @@ impl Setup<'_> {
             },
             tool,
             check,
+            once: None,
         };
         self.workspace.update_in(self.cx, |workspace, window, cx| {
             workspace.handle_ask(
@@ -811,4 +812,42 @@ fn a_question_to_a_window_the_user_does_not_look_at_is_told_on_the_desktop(
     // A question to the window the user works in needs no notice.
     setup.ask(2, Tool::SendEnter { pane: 1 }, None, Offer::Once);
     assert!(recorder.take().is_empty());
+}
+
+/// The owner's finding of 30 December 2026 ("a question for a curl command
+/// offered only once"). Fails if a question that offers once alone does not
+/// say why above the answers, or not what would change it.
+#[gpui::test]
+fn a_question_that_offers_once_alone_says_why_and_what_would_change_it(cx: &mut TestAppContext) {
+    use mimir_core::access::{OnceWhy, OnlyOnce};
+    use mimir_ui::workspace::why_once;
+
+    let _setup = open(cx);
+    let said = |why, auto_mode_would| {
+        why_once::words(&OnlyOnce {
+            why,
+            auto_mode_would,
+        })
+    };
+    let mut all = std::collections::BTreeSet::new();
+    for why in OnceWhy::ALL {
+        let words = said(why, false);
+        assert!(
+            !words.contains("question.once") && !words.contains("%{"),
+            "{words}"
+        );
+        assert!(said(why, true).starts_with(&words) && said(why, true).len() > words.len());
+        all.insert(words);
+    }
+    assert_eq!(all.len(), OnceWhy::ALL.len());
+    // With the keys, as they are written for the user.
+    assert!(said(OnceWhy::Vault, false).contains("Ctrl+Shift+K"));
+    assert!(said(OnceWhy::NotSimple, true).contains("Ctrl+Shift+T"));
+    // "Always" that is not there because the vault is locked.
+    for offer in [Offer::Tool, Offer::Host, Offer::Command] {
+        assert!(why_once::no_always(offer, false).is_some());
+        assert!(why_once::no_always(offer, true).is_none());
+    }
+    assert!(why_once::no_always(Offer::Once, false).is_none());
+    assert!(why_once::no_always(Offer::Pane, false).is_none());
 }

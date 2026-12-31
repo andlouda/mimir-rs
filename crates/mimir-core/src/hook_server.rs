@@ -51,6 +51,7 @@ use tokio::time::timeout;
 use crate::access::PatternReading;
 use crate::access_server::remove_socket;
 use crate::agent::Root;
+use crate::arrived::Arrived;
 use crate::audit::{
     AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, CheckRecord, RefusedKey, HOOK,
     HOOK_CHECK, HOOK_CLIENT,
@@ -64,6 +65,7 @@ use crate::record::{self, RecordLine, RecordSite};
 use crate::seal::{self, Seals};
 use crate::store::Store;
 
+mod auto;
 mod reading;
 pub(crate) use reading::STORE_PATIENCE;
 
@@ -238,6 +240,8 @@ pub(crate) struct Checker {
     /// The deadline of what is read from the store for a check
     /// ([`reading`]).
     readings: reading::Readings,
+    /// Whether a pane is in auto mode ([`auto`]).
+    auto: auto::AutoOf,
 }
 
 impl Checker {
@@ -253,6 +257,7 @@ impl Checker {
             rate: std::sync::Mutex::new(CheckRate::default()),
             modes: Arc::default(),
             readings: reading::Readings::default(),
+            auto: auto::AutoOf::default(),
         }
     }
 
@@ -322,6 +327,12 @@ impl Checker {
     /// from; for this machine an entry of its own says the same
     /// ([`crate::bar_sets::LocalMode`]).
     pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
+        self.judge_as(call, profile, false).await
+    }
+
+    /// [`Checker::judge`]; `in_auto`: for an agent in a pane that is in auto
+    /// mode. A host that decides only its bar list asks no such question.
+    async fn judge_as(&self, call: Call, profile: Option<&str>, in_auto: bool) -> Verdict {
         // Without a place there are no patterns and no modes, and nothing is
         // in doubt; with a place that does not open everything is (`blind`,
         // finding SF-1). With a store, both are read within one deadline; a store
@@ -347,6 +358,9 @@ impl Checker {
         match by {
             reading::JudgedBy::OnlyBar(mode) => {
                 guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE).await
+            }
+            reading::JudgedBy::Patterns(read) if in_auto => {
+                guard::auto_verdict_within(call, read, guard::JUDGE_PATIENCE).await
             }
             reading::JudgedBy::Patterns(read) => {
                 guard::verdict_within(call, read, guard::JUDGE_PATIENCE).await
@@ -379,7 +393,19 @@ impl Checker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take(pane, std::time::Instant::now());
         let verdict = if room {
-            self.judge(call, profile).await
+            let usual = self.judge(call, profile).await;
+            // Only a question auto mode can leave out has the gate asked.
+            let in_auto = match pane {
+                Some(pane) if auto::is_liftable(&usual) => {
+                    self.auto.has(pane, judged.directory()).await
+                }
+                _ => false,
+            };
+            if in_auto {
+                self.judge_as(judged.clone(), profile, true).await
+            } else {
+                usual
+            }
         } else {
             Verdict::ask("rate")
         };
@@ -530,18 +556,17 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
                 };
                 // Who cannot be told is not this user, and a process
                 // without a number cannot be found among the panes.
-                let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
-                let Some(sender) = peer
-                    .and_then(|peer| peer.pid())
-                    .and_then(|pid| u32::try_from(pid).ok())
-                    .filter(|pid| *pid > 0)
+                let Some(peer) = stream
+                    .peer_cred()
+                    .ok()
+                    .filter(|peer| peer.uid() == me && peer.pid().is_some_and(|pid| pid > 0))
                 else {
                     continue;
                 };
                 // Which process has that number now, before it can end and
                 // the number be given to another one. One that is gone
                 // already proves nothing.
-                let Some(sender) = ProcessId::of(sender) else {
+                let Some(sender) = Arrived::of(&stream, &peer) else {
                     turn_away(&stream);
                     continue;
                 };
@@ -583,13 +608,20 @@ pub(crate) enum Line {
 /// connections and becomes free with it.
 async fn connection(
     mut stream: UnixStream,
-    sender: ProcessId,
+    sender: Arrived,
     shared: Arc<Shared>,
     _slot: OwnedSemaphorePermit,
 ) {
     let line = timeout(READ_PATIENCE, read_line(&mut stream))
         .await
         .unwrap_or(Line::Nothing);
+    if matches!(line, Line::Nothing) {
+        return;
+    }
+    // Whose word it is. Nobody's where the outer process of a box connected
+    // and is not believed: then no pane is proven for the line, and the log
+    // says so (`unknown_pane`).
+    let sender = sender.who(|process| shared.link.is_box(process)).await;
     match line {
         Line::Nothing => return,
         Line::Invalid => {
@@ -694,7 +726,8 @@ where
 
 /// The pane of this machine a line with this mark from this sender is
 /// for, proven by the processes, as for an event.
-async fn proven_pane(sender: ProcessId, mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+async fn proven_pane(sender: Option<ProcessId>, mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+    let sender = sender?;
     let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender, seen_in_proc))
         .await
         .ok()
@@ -739,7 +772,7 @@ pub(crate) async fn read_line(stream: &mut UnixStream) -> Line {
 
 /// What the core makes of a line: the pane it is for, the entry in the log,
 /// and the event for the core.
-async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
+async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) {
     let Some((mark, event)) = hooks::parse_line(line) else {
         record(
             &shared.log,
@@ -754,7 +787,7 @@ async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
     let at_ms = now_ms();
     // The sender waits for its answer, so it is still there: its ancestry
     // is read now, before anything else is asked.
-    let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender, seen_in_proc))
+    let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender?, seen_in_proc))
         .await
         .ok()
         .flatten();

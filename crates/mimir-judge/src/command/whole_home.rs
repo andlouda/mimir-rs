@@ -119,7 +119,7 @@ const LONG_WITH_PLACE: [&str; 2] = ["--search-path", "--base-directory"];
 /// The words behind a program that can name a place, by their positions,
 /// and whether it takes the directory it stands in because none does. The
 /// scripts: `op`.
-fn operands(program: &str, words: &[&str]) -> (Vec<usize>, bool) {
+pub(super) fn operands(program: &str, words: &[&str]) -> (Vec<usize>, bool) {
     let count = words.len();
     if program == "find" {
         // The places stand in front of the first test.

@@ -393,6 +393,7 @@ impl Workspace {
                     self.toggle_simple_commands_of(PaneId(*pane), cx);
                 }
             }
+            (Widening::AutoMode { pane }, None) => self.auto_mode_confirmed(PaneId(*pane), cx),
             // Only the page asks for the others.
             (_, None) => {}
         }
@@ -466,6 +467,12 @@ impl Workspace {
             Widening::SimpleCommandsUnasked { pane } => (
                 t!("lift.simple", pane = *pane).into_owned(),
                 t!("lift.simple_yes").into_owned(),
+            ),
+            // Where the pane runs is said by the window from what it knows
+            // itself; nothing a program or a client wrote stands in it.
+            Widening::AutoMode { pane } => (
+                self.auto_lift_words(PaneId(*pane)),
+                t!("lift.auto_yes").into_owned(),
             ),
             // Without a client nobody can connect: said here, where the user
             // switches it on.

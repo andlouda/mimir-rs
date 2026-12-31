@@ -43,13 +43,9 @@ pub fn reason(why: WhyNoBox, link: Option<&str>) -> String {
 /// The word of the step at which a place lies where a snapshot leads past
 /// every cover (`mimir_box::Step::Snapshot`).
 const SNAPSHOT: &str = "snapshot";
-/// And of those at which a place could not be looked through for sockets, or
-/// a socket has a name nobody found (`Search`, `Linked`).
-const SEARCH: &str = "search";
-const LINKED: &str = "linked";
-/// The list of the system, which is no place somebody could open or tidy up:
-/// where it does not read, the sentence for every other step says so.
-const LISTING: &str = "/proc/net/unix";
+/// And of the one at which the guard over what a program reaches did not
+/// come about (`Guard`).
+const GUARD: &str = "guard";
 
 /// The sentence for a failure nothing else explains. `said` is what the box
 /// that was tried said of it (`mimir_proto::Response::NoBox`, `link`): the
@@ -71,8 +67,7 @@ fn unknown(said: Option<&str>) -> String {
     let at = place.unwrap_or("?");
     match step {
         SNAPSHOT => return t!("runtime.why_snapshot", place = at).into_owned(),
-        SEARCH if at != LISTING => return t!("runtime.why_search", place = at).into_owned(),
-        LINKED => return t!("runtime.why_linked", place = at).into_owned(),
+        GUARD => return t!("runtime.why_guard").into_owned(),
         _ => {}
     }
     // What the system calls the error, in its own words; nothing for 0.
@@ -187,13 +182,34 @@ pub fn replaceable(programs: &[PathBuf], loose: &[PathBuf]) -> String {
 /// does not work in one. `display`: a display is there whose server also
 /// listens where no box can hide it.
 pub fn always(display: bool) -> Vec<String> {
-    let mut said = vec![
-        t!("runtime.differs").into_owned(),
-        t!("runtime.ends_with_it").into_owned(),
-        t!("runtime.not_held").into_owned(),
-    ];
-    if display {
-        said.push(t!("runtime.not_held_display").into_owned());
-    }
+    let parts = always_in_parts(display);
+    let mut said = vec![parts.differs, parts.ends];
+    said.extend(parts.not_held);
     said
+}
+
+/// What [`always`] says, by what it is about, for a page that gives each
+/// part a name of its own: the same sentences, none more and none less.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Always {
+    /// What is different in a box.
+    pub differs: String,
+    /// What ends with a pane in a box.
+    pub ends: String,
+    /// What a box does not hold: one sentence, and a second where a display
+    /// is there whose server also listens where no box can hide it.
+    pub not_held: Vec<String>,
+}
+
+/// [`always`] in its parts.
+pub fn always_in_parts(display: bool) -> Always {
+    let mut not_held = vec![t!("runtime.not_held").into_owned()];
+    if display {
+        not_held.push(t!("runtime.not_held_display").into_owned());
+    }
+    Always {
+        differs: t!("runtime.differs").into_owned(),
+        ends: t!("runtime.ends_with_it").into_owned(),
+        not_held,
+    }
 }

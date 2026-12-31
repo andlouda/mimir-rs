@@ -61,7 +61,9 @@ impl Workspace {
                         .map(|folder| folder.name.clone()),
                     minimized: self.is_minimized(pane),
                     isolated: self.isolated.contains(&pane),
+                    isolated_elsewhere: self.ai_state.isolated_elsewhere.contains(&pane.0),
                     simple_commands_unasked: self.simple_commands_unasked(pane),
+                    auto_mode: self.in_auto_mode(pane),
                     server: self.is_server_pane(pane),
                     ending: self.ended.get(&pane).map(|exit| match exit {
                         Exit::Lost => Ending::Unreachable,
@@ -215,8 +217,9 @@ impl Workspace {
     }
 
     /// Gives a pane the keyboard, and brings it back first if it is
-    /// minimised.
-    fn go_to_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    /// minimised. The way of a row of the overview and of a tab of the
+    /// strip at the top of the window (`titlebar`).
+    pub(super) fn go_to_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panes.contains_key(&pane) {
             return;
         }

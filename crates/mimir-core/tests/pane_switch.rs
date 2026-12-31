@@ -677,6 +677,7 @@ async fn the_rights_in_the_panes_are_told_without_the_panes_kept_from_clients() 
                 pane: 1,
                 highest: None,
                 simple_commands_unasked: true,
+                auto_mode: false,
                 permissions: 1,
                 approval_sets: Vec::new(),
             }],
