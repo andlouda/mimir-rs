@@ -126,6 +126,22 @@ impl Workspace {
         }
     }
 
+    /// The bar before the user's one switch goes on (`open_mode`): one yes
+    /// for the switch and for access and every level that is off, each on a
+    /// line of its own. The window does what follows itself
+    /// ([`Workspace::open_confirmed`]); no page asked for it.
+    pub(super) fn ask_to_open(&mut self, list: Vec<Widening>, cx: &mut Context<Self>) {
+        let mut list = list.into_iter();
+        if let Some(first) = list.next() {
+            self.put_lift(first, list.collect(), true, None, cx);
+        }
+    }
+
+    /// Whether the bar that stands asks for the user's one switch.
+    pub fn lift_asks_to_open(&self) -> bool {
+        self.lift_asked_all().contains(&Widening::Open)
+    }
+
     fn put_lift(
         &mut self,
         what: Widening,
@@ -366,7 +382,14 @@ impl Workspace {
         if !self.takes_yes_now(&lift.looked, cx) {
             return;
         }
-        let Some(Lift { id, what, page, .. }) = self.lifting.take() else {
+        let Some(Lift {
+            id,
+            what,
+            more,
+            page,
+            ..
+        }) = self.lifting.take()
+        else {
             return;
         };
         cx.notify();
@@ -382,18 +405,19 @@ impl Workspace {
             what: what.clone(),
             way,
         });
+        // The user's one switch, with what was asked beside it: the window
+        // passes each on in the order of the list, the switch last.
+        if what == Widening::Open || more.contains(&Widening::Open) {
+            let all: Vec<Widening> = std::iter::once(what).chain(more).collect();
+            self.open_confirmed(&all, cx);
+            return;
+        }
         self.lift_confirmed = Some(what.clone());
         match (&what, page) {
             (_, Some(event)) => cx.emit(WorkspaceEvent::Ai(event)),
             (Widening::IsolationLifted { pane }, None) => {
                 self.isolate_by_user(PaneId(*pane), false, cx)
             }
-            (Widening::SimpleCommandsUnasked { pane }, None) => {
-                if !self.simple_commands_unasked(PaneId(*pane)) {
-                    self.toggle_simple_commands_of(PaneId(*pane), cx);
-                }
-            }
-            (Widening::AutoMode { pane }, None) => self.auto_mode_confirmed(PaneId(*pane), cx),
             // Only the page asks for the others.
             (_, None) => {}
         }
@@ -436,10 +460,20 @@ impl Workspace {
         let asked = std::iter::once(&lift.what).chain(&lift.more);
         let entries = asked.map(|what| match what {
             Widening::LevelOn(level) => crate::ai_page::level_in_short(*level),
-            // Only levels are asked for as a list here; anything else is
-            // said as its own bar says it.
+            // Anything else is said as its own bar says it.
             other => self.lift_words(other).0,
         });
+        // The user's one switch has words of its own around the list: what
+        // an open pane is, what still asks, and how it ends.
+        let opens = lift.what == Widening::Open || lift.more.contains(&Widening::Open);
+        if opens {
+            return Said {
+                asks: t!("lift.open").into_owned(),
+                entries: entries.collect(),
+                then: Some(self.open_lift_then()),
+                yes: t!("lift.open_yes").into_owned(),
+            };
+        }
         Said {
             asks: t!("lift.levels").into_owned(),
             entries: entries.collect(),
@@ -468,11 +502,12 @@ impl Workspace {
                 t!("lift.simple", pane = *pane).into_owned(),
                 t!("lift.simple_yes").into_owned(),
             ),
-            // Where the pane runs is said by the window from what it knows
-            // itself; nothing a program or a client wrote stands in it.
-            Widening::AutoMode { pane } => (
-                self.auto_lift_words(PaneId(*pane)),
-                t!("lift.auto_yes").into_owned(),
+            // As a line of its list; alone it is never asked. Of a single
+            // pane the window never asks at all: whoever has it ask so all
+            // the same is told the most it can mean.
+            Widening::Open | Widening::AutoMode { .. } => (
+                t!("lift.open_entry").into_owned(),
+                t!("lift.open_yes").into_owned(),
             ),
             // Without a client nobody can connect: said here, where the user
             // switches it on.

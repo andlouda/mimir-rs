@@ -617,7 +617,7 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::ForwardOfAClient { answer, .. } => {
                     let _ = answer.send(false);
                 }
-                Ask::Withdraw { .. } | Ask::NoMoreThanOnce(_) => {}
+                Ask::Withdraw { .. } | Ask::NoMoreThanOnce(_) | Ask::Talked { .. } => {}
             }
         }
     });

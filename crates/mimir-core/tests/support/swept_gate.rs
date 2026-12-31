@@ -27,7 +27,9 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME, KEY_NAME};
 use mimir_core::store::Store;
+use mimir_core::talk_permit::TalkPermit;
 use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
+use mimir_proto::InFront;
 
 /// The panes the window has.
 pub const PANES: [u64; 3] = [1, 2, 3];
@@ -78,6 +80,26 @@ pub struct YesWindow {
     pub standing: Arc<AtomicUsize>,
     /// Where the last pane was opened in, where the gate said it.
     pub opened_in: Mutex<Option<String>>,
+    /// The shell of every pane does not wait at its prompt, or the host
+    /// cannot tell: the core says `Some(false)` to both
+    /// (`mimir_core`, `agent::shell_waits`).
+    pub shell_is_busy: AtomicBool,
+    /// Who sits at the terminal of every pane, as the core proves it.
+    pub in_front: Mutex<InFront>,
+    /// What the core was handed for an agent: the pane, the text without
+    /// its Enter, and whether an Enter follows.
+    pub talked: Mutex<Vec<(u64, Option<String>, bool)>>,
+    /// What happens while the core is asked who sits there: called once,
+    /// when it has been asked so many times more.
+    pub while_asked_who: Mutex<Option<(usize, Happens)>>,
+    /// Nobody can say whether the program of a pane asks for the paste
+    /// marks: Mimir came back to its session.
+    pub marks_unknown: AtomicBool,
+    /// What let the last text for an agent go in.
+    pub permit: Mutex<Option<TalkPermit>>,
+    /// What happens while a text is on its way to the agent: called once,
+    /// when it is handed over so many times more.
+    pub while_talking: Mutex<Option<(usize, Happens)>>,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -91,25 +113,24 @@ impl Drop for StandsThere {
 
 type Happens = Box<dyn FnOnce() + Send>;
 
-impl YesWindow {
-    fn panes_are_asked_for(&self) {
-        let mut meanwhile = self.meanwhile.lock().unwrap();
-        let happens = match meanwhile.take() {
-            Some((0, happens)) => happens,
-            Some((more, happens)) => {
-                *meanwhile = Some((more - 1, happens));
-                return;
-            }
-            None => return,
-        };
-        drop(meanwhile);
-        happens();
-    }
+/// Counts one down, and lets it happen when nothing is left.
+fn one_more(waiting: &Mutex<Option<(usize, Happens)>>) {
+    let mut waits = waiting.lock().unwrap();
+    let happens = match waits.take() {
+        Some((0, happens)) => happens,
+        Some((more, happens)) => {
+            *waits = Some((more - 1, happens));
+            return;
+        }
+        None => return,
+    };
+    drop(waits);
+    happens();
 }
 
 impl Executor for YesWindow {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
-        self.panes_are_asked_for();
+        one_more(&self.meanwhile);
         let panes: Vec<PaneInfo> = PANES
             .iter()
             .map(|pane| PaneInfo {
@@ -127,6 +148,38 @@ impl Executor for YesWindow {
             })
             .collect();
         Box::pin(async move { Ok(panes) })
+    }
+
+    /// As the core answers it: how much went in, never what. Kept as the
+    /// call it stands for, and as what the core was handed.
+    fn talk_to(
+        &self,
+        pane: u64,
+        text: Option<String>,
+        enter: bool,
+        permit: TalkPermit,
+    ) -> Reply<'_, Result<Carried, Refusal>> {
+        *self.permit.lock().unwrap() = Some(permit);
+        one_more(&self.while_talking);
+        let (tool, change) = match &text {
+            Some(text) => (
+                Tool::WriteText {
+                    pane,
+                    text: text.clone(),
+                },
+                mimir_proto::control::Change::TextWritten {
+                    pane,
+                    bytes: u64::try_from(text.len() + usize::from(enter)).unwrap_or(u64::MAX),
+                },
+            ),
+            None => (
+                Tool::SendEnter { pane },
+                mimir_proto::control::Change::Entered { pane },
+            ),
+        };
+        self.carried.lock().unwrap().push(tool);
+        self.talked.lock().unwrap().push((pane, text, enter));
+        Box::pin(async move { Ok(Carried::Changed(change)) })
     }
 
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
@@ -212,7 +265,15 @@ impl Executor for YesWindow {
     }
 
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
-        Box::pin(async { Some(true) })
+        let waits = !self.shell_is_busy.load(Ordering::SeqCst);
+        Box::pin(async move { Some(waits) })
+    }
+
+    fn agent_in_front(&self, _pane: u64) -> Reply<'_, InFront> {
+        // What is seen is from before what happens meanwhile.
+        let front = self.in_front.lock().unwrap().clone();
+        one_more(&self.while_asked_who);
+        Box::pin(async move { front })
     }
 
     fn shell_place(&self, _pane: u64) -> Reply<'_, Option<(String, Vec<String>)>> {
@@ -231,7 +292,8 @@ impl Executor for YesWindow {
     }
 
     fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
-        Box::pin(async { Some(true) })
+        let asks_for_marks = !self.marks_unknown.load(Ordering::SeqCst);
+        Box::pin(async move { Some(asks_for_marks) })
     }
 
     fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
@@ -271,6 +333,19 @@ pub struct Swept {
 /// A gate with every level switched on, a store in a directory of its own
 /// and the vault of the seals open.
 pub fn swept() -> Swept {
+    swept_with(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+    })
+}
+
+/// The same with these switches of access, as the run began with them.
+pub fn swept_with(settings: AccessSettings) -> Swept {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let window = Arc::new(YesWindow::default());
     let log = Arc::new(Entries::default());
@@ -282,17 +357,11 @@ pub fn swept() -> Swept {
     let gate = Gate::with_clock(window.clone(), log.clone(), move || {
         clock.load(Ordering::SeqCst)
     });
-    gate.set_settings_unticketed(AccessSettings {
-        enabled: true,
-        levels: Levels {
-            read: true,
-            navigate: true,
-            write: true,
-            run: true,
-        },
-    });
+    gate.set_settings_unticketed(settings);
     gate.use_seals(seals.clone());
     gate.use_store(store.clone(), directory.path().to_owned());
+    // Nothing has to settle in a window that does nothing.
+    gate.set_talk_pause(std::time::Duration::ZERO);
     let gate = Arc::new(gate);
     gate.answers_at_once();
     Swept {

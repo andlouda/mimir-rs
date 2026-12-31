@@ -2943,7 +2943,7 @@ fn an_isolated_pane_stands_in_its_group_for_the_user_and_is_told_to_no_client(
         ]
     );
     let tags = sidebar_tags_of(&mut setup, 4);
-    assert!(tags.iter().any(|tag| tag == "isolated"), "{tags:?}");
+    assert!(tags.iter().any(|tag| tag == ISOLATED_TAG), "{tags:?}");
     // The gate hears of no directory: not of the isolated pane's, not of
     // the others'.
     let told = format!("{:?}", panes_for_the_gate(&mut setup));
@@ -3947,7 +3947,7 @@ fn a_pane_a_seal_keeps_back_is_marked_apart_from_the_users_isolation(cx: &mut Te
     setup.cx.run_until_parked();
 
     let withheld = "vault shut".to_owned();
-    let isolated_word = "isolated".to_owned();
+    let isolated_word = ISOLATED_TAG.to_owned();
     let header = header_tags_of(&mut setup, 2);
     assert!(
         header

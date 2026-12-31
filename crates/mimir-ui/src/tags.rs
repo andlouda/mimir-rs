@@ -93,8 +93,33 @@ pub fn is_server(tag: &Tag) -> bool {
     *tag == server_tag()
 }
 
-/// The tag of an isolated pane (`docs/SPEC.md`, "Isolierte Panes"): Mimir
-/// gives it to no AI client. Quiet like "Server", for it is no state that waits
+/// The word of an open pane while no command runs there unasked
+/// (`docs/SPEC.md`, "Zwei Arten von Panes: offen und geschlossen"): an AI
+/// client the user lets in asks there. Quiet; the same word is strong where
+/// commands run unasked ([`auto_mode_tag`]).
+pub fn open_tag() -> Tag {
+    steadfast("tag.open", TagLook::Quiet)
+}
+
+/// What the word that says "open" or "closed" says on hover: what holds, and
+/// what a click on it does. For the tag as it stands in the header.
+pub fn access_words(tag: &Tag) -> Vec<String> {
+    let (holds, click) = if is_isolated(tag) {
+        (t!("tag.isolated_about"), t!("tag.click_opens"))
+    } else if tag.look != TagLook::Unasked {
+        (t!("tag.open_about"), t!("tag.click_closes"))
+    } else if *tag == unasked_tag() {
+        (t!("tag.simple_unasked_about"), t!("tag.click_closes"))
+    } else if *tag == auto_mode_tag(true) {
+        (t!("tag.auto_mode_rests_about"), t!("tag.click_closes"))
+    } else {
+        (t!("tag.auto_mode_about"), t!("tag.click_closes"))
+    };
+    vec![holds.into_owned(), click.into_owned()]
+}
+
+/// The tag of an isolated pane (`docs/SPEC.md`, "Isolierte Panes"), "closed":
+/// Mimir gives it to no AI client. Quiet like "Server", for it is no state that waits
 /// for the user, and like "Server" it never gives way: the name is cut
 /// before it, so that isolation is seen at every width. On a pane of a
 /// server it stands right after "Server".
@@ -199,13 +224,14 @@ pub fn box_tag() -> Tag {
 /// Whether a tag keeps its place at every width: a steadfast one
 /// ([`is_steadfast`]) or the mark of what an AI may do unasked.
 pub fn never_gives_way(tag: &Tag) -> bool {
-    tag.look == TagLook::Unasked || is_steadfast(tag)
+    tag.look == TagLook::Unasked || is_steadfast(tag) || *tag == open_tag()
 }
 
 /// The words of every tag that never gives way ([`never_gives_way`]), by
 /// their keys.
-const NEVER_GIVE_WAY: [&str; 8] = [
+const NEVER_GIVE_WAY: [&str; 9] = [
     "tag.server",
+    "tag.open",
     "tag.isolated",
     "tag.isolated_sign",
     "tag.isolated_elsewhere",

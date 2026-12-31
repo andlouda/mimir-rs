@@ -443,6 +443,7 @@ fn the_log_on_disk_takes_the_entry_of_every_widening() {
         Widening::IsolationLifted { pane: 3 },
         Widening::SimpleCommandsUnasked { pane: 3 },
         Widening::AutoMode { pane: 3 },
+        Widening::Open,
         Widening::AccessOn,
         Widening::LevelOn(Level::Run),
         Widening::PaneLevelRaised {

@@ -394,37 +394,36 @@ fn the_menu_offers_to_detach_only_a_pane_held_in_a_session(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_menu_asks_the_owner_to_switch_simple_ai_commands_and_says_which_way(
+fn the_menu_asks_the_owner_to_close_the_pane_to_ai_or_open_it_and_says_which_way(
     cx: &mut TestAppContext,
 ) {
     let (view, cx, events, geometry) = open(cx);
-    // Every pane asks until its owner says otherwise.
-    assert!(!view.read_with(cx, |view, _| view.simple_commands_unasked()));
+    // Every pane is open until its owner says otherwise.
+    assert!(!view.read_with(cx, |view, _| view.closed_to_ai()));
     right_click(cx, geometry.cell_center(5, 10));
-    assert!(cx.debug_bounds("menu-simple-commands").is_some());
-    let words = view.read_with(cx, |view, _| view.simple_commands_words());
-    assert_eq!(words, "AI commands: run simple ones unasked");
+    assert!(cx.debug_bounds("menu-isolation").is_some());
+    // The entry of the switch for simple commands went on 31 December 2026.
+    assert!(cx.debug_bounds("menu-simple-commands").is_none());
+    let words = view.read_with(cx, |view, _| view.access_words());
+    assert_eq!(words, "Close to AI");
 
-    click_entry(cx, "menu-simple-commands");
+    click_entry(cx, "menu-isolation");
     assert!(cx.debug_bounds("context-menu").is_none());
-    // The pane switches nothing itself: its owner asks the core.
-    assert_eq!(
-        *events.borrow(),
-        [TerminalViewEvent::SimpleCommandsRequested]
-    );
+    // The pane closes nothing itself: its owner does.
+    assert_eq!(*events.borrow(), [TerminalViewEvent::IsolationRequested]);
 
-    // Told by its owner that they run unasked, the entry offers the way
-    // back.
-    view.update(cx, |view, cx| view.set_simple_commands_unasked(true, cx));
-    let words = view.read_with(cx, |view, _| view.simple_commands_words());
-    assert_eq!(words, "AI commands: ask again");
+    // Told by its owner that it is closed, the entry offers the way back,
+    // and that a question comes first.
+    view.update(cx, |view, cx| view.set_closed_to_ai(true, cx));
+    let words = view.read_with(cx, |view, _| view.access_words());
+    assert_eq!(words, "Open to AI…");
     right_click(cx, geometry.cell_center(5, 10));
-    click_entry(cx, "menu-simple-commands");
+    click_entry(cx, "menu-isolation");
     assert_eq!(
         *events.borrow(),
         [
-            TerminalViewEvent::SimpleCommandsRequested,
-            TerminalViewEvent::SimpleCommandsRequested
+            TerminalViewEvent::IsolationRequested,
+            TerminalViewEvent::IsolationRequested
         ]
     );
 }
@@ -466,7 +465,7 @@ fn entries_with_words(
     cx: &mut VisualTestContext,
 ) -> Vec<(&'static str, String, Option<&'static str>)> {
     let words = |key: &str| mimir_ui::text(key, "en");
-    let simple = view.read_with(cx, |view, _| view.simple_commands_words());
+    let access = view.read_with(cx, |view, _| view.access_words());
     vec![
         ("menu-copy", words("menu.copy"), Some("ctrl-shift-c")),
         ("menu-copy-one-line", words("menu.copy_one_line"), None),
@@ -478,7 +477,7 @@ fn entries_with_words(
             Some("ctrl-shift-r"),
         ),
         ("menu-public-key", words("menu.public_key"), None),
-        ("menu-simple-commands", simple, Some("ctrl-shift-x")),
+        ("menu-isolation", access, Some("ctrl-shift-i")),
         (
             "menu-auto-mode",
             words("menu.auto_mode"),

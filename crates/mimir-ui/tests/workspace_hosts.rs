@@ -3632,53 +3632,21 @@ fn a_session_on_a_host_without_a_pane_opens_under_its_host(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on(cx: &mut TestAppContext) {
-    use mimir_core::access::{DeveloperMode, PaneSite};
-    use mimir_ui::workspace::ToggleSimpleCommands;
+fn the_mark_of_simple_commands_goes_from_an_ssh_pane_with_the_developer_mode(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::DeveloperMode;
     let mut setup = open_two(cx);
     connect_to_build_box(&mut setup);
     assert_eq!(setup.active(), Some(PaneId(3)));
-    let events = told(&mut setup);
 
-    // Without the developer mode and its switch SSH the window does not
-    // even ask, and says why.
-    for developer in [
-        DeveloperMode::default(),
-        DeveloperMode {
-            on: true,
-            ssh: false,
-            off_at_start: false,
-        },
-    ] {
-        gate_says(&mut setup, &[], developer);
-        setup.cx.dispatch_action(ToggleSimpleCommands);
-        assert_eq!(*events.borrow(), [], "{developer:?}");
-        let said = setup
-            .workspace
-            .read_with(setup.cx, |workspace, _| {
-                workspace.notice().map(str::to_owned)
-            })
-            .expect("the window says why");
-        assert!(said.contains("SSH"), "{said}");
-    }
-
+    // Nothing in the window switches it on any more (31 December 2026); on
+    // it can be from an earlier run.
     let with_ssh = DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: false,
     };
-    gate_says(&mut setup, &[], with_ssh);
-    setup.cx.dispatch_action(ToggleSimpleCommands);
-    // Not at one key press: the window asks first (finding T2).
-    assert_eq!(decided(&events), []);
-    confirm_lift(&mut setup);
-    assert_eq!(
-        decided(&events),
-        [
-            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 3 }),
-            simple_commands_asked(3, true, PaneSite::Ssh)
-        ]
-    );
     gate_says(&mut setup, &[3], with_ssh);
     assert!(painted_at(&mut setup, "pane-simple-3").is_some());
 

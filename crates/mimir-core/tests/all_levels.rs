@@ -149,6 +149,37 @@ fn one_yes_is_an_entry_for_each_level_and_all_go_on_in_one_change() {
     assert_eq!(setup.on(), [Level::Read]);
 }
 
+/// The page "AI" says since when a level is on and because of whom, for it
+/// has no switches of the levels any more. Fails if a level that began with
+/// the run is called the user's, or one that is off is still named.
+#[test]
+fn a_level_says_since_when_it_is_on_and_whether_the_user_switched_it() {
+    let setup = setup();
+    let began = setup.now.load(Ordering::SeqCst);
+    assert!(setup.gate.ask_to_widen_all(Ticket(1), list(&OFF)));
+    setup.later(WIDENING_REST_MS);
+    assert_eq!(setup.yes(1), Ok(list(&OFF)));
+    assert!(setup.switch_on(&OFF));
+    let since = setup.gate.levels_since();
+    assert_eq!(since.keys().copied().collect::<Vec<_>>(), Level::ALL);
+    let read = since[&Level::Read];
+    assert_eq!((read.at, read.by_the_user), (began, false));
+    let run = since[&Level::Run];
+    assert_eq!((run.at, run.by_the_user), (began + WIDENING_REST_MS, true));
+
+    setup.gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: false,
+            write: false,
+            run: false,
+        },
+    });
+    let left: Vec<Level> = setup.gate.levels_since().into_keys().collect();
+    assert_eq!(left, [Level::Read]);
+}
+
 /// No entry, no level: wherever the log stops taking, nothing is granted.
 /// Fails if a grant is given after each line instead of after the last.
 #[test]

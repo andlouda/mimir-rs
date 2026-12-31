@@ -12,7 +12,10 @@
 //! - It covers `run_command` and nothing else. Enter, a key and a text with
 //!   keys in it ask as in every pane: what they set off is known to the
 //!   shell, and the row on the screen is not that (finding H2 of the second
-//!   review).
+//!   review). Two exceptions while the user's one switch is on ([`open`]):
+//!   text and Enter go to an agent that is in front in the pane
+//!   ([`talking`]), and one line with its Enter at the prompt of a shell is
+//!   a `run_command` with that line ([`shell_line`]).
 //! - It lives in memory, for this run: no entry, no seal, nothing a restart
 //!   or another window finds.
 //! - It ends where the state is changed, before anything is written
@@ -39,15 +42,21 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use mimir_proto::control::{RefusalCode, Tool};
+use mimir_proto::control::{Level, RefusalCode, Tool};
 
 use super::at_click::Seen;
 use super::{fixed, open_call, Gate, PaneSession, PaneSite, Refusal, State, UserChange};
 use crate::audit::AuditEntry;
+use crate::talk_permit::TalkPermit;
 
 mod asked;
 mod births;
+mod given;
 mod ground;
+mod open;
+mod shell_line;
+mod talk_mark;
+mod talking;
 
 pub(super) use asked::Answered;
 use asked::Question;
@@ -55,11 +64,16 @@ pub use asked::{
     ANSWERED_BEFORE, ANSWER_LASTS, MOST_ASKED, MOST_ASKED_OF_A_CLIENT, QUESTION_ALLOWED,
     QUESTION_REFUSED,
 };
-pub use births::AutoBirths;
 pub(super) use births::Born;
+use given::Given;
 pub(crate) use ground::hooks_may_leave_out;
 pub use ground::use_gate_for_hooks;
 use ground::Start;
+pub use open::{BY_OPEN, OPEN_OFF, OPEN_ON};
+use talking::Typing;
+pub use talk_mark::{read_talk_mark, TalkMark, PANE_TALKING};
+pub use talking::is_talk;
+pub(super) use talking::{text_and_enter, Turn, TALKING_GONE};
 
 /// What the audit entry says of a command that ran without a question
 /// because its pane is in auto mode.
@@ -145,6 +159,10 @@ pub(super) struct Auto {
     /// this very pane.
     from: Option<u64>,
     start: Start,
+    /// It is in auto mode because the user's one switch is on ([`open`]),
+    /// and leaves it with that switch. Such a pane on an SSH host does not
+    /// hang on the developer mode.
+    open: bool,
 }
 
 /// What the gate keeps of auto mode.
@@ -160,6 +178,28 @@ pub(super) struct AutoPanes {
     last_asked: u64,
     /// Ends the log has not been told of yet ([`Gate::log_auto_ends`]).
     unlogged: Vec<(u64, AutoEnd)>,
+    /// The user's one switch is on ([`open`]).
+    open: bool,
+    /// What the yes to it switched on beside it, for its end ([`given`]).
+    given: Given,
+    /// The same of a yes whose switch did not go on yet.
+    beside: Option<Given>,
+    /// Levels that are to be taken on the machine again
+    /// ([`Gate::take_owed_levels`]).
+    owed_levels: Vec<Level>,
+    /// What lets the texts for agents go in that are on their way, by pane
+    /// ([`talking`]).
+    permits: Vec<(u64, TalkPermit)>,
+    /// The panes in which auto mode ended by a no of its own since the
+    /// switch went on: it does not take them again.
+    declined: BTreeSet<u64>,
+    /// Ends of the switch the log has not been told of yet.
+    open_unlogged: Vec<AutoEnd>,
+    /// What clients typed into which pane while the switch is on
+    /// ([`talking`]).
+    typing: std::collections::BTreeMap<u64, Typing>,
+    /// The pause of [`talking`], where a test set it.
+    talk_pause: Option<std::time::Duration>,
     /// How it ended last in a pane, for the window to say.
     ended: std::collections::BTreeMap<u64, AutoEnd>,
 }
@@ -168,12 +208,14 @@ impl State {
     /// Ends auto mode of a pane, and of every pane that took it over from it
     /// or from one of those. The one way it ends: in memory, at once, with
     /// the entries owed to the log. Nothing is opened or taken over from it
-    /// any more, and no yes to a command waits in it.
+    /// any more, no yes to a command waits in it, and a text for its agent
+    /// that is on its way gets no further.
     pub(super) fn end_auto(&mut self, pane: u64, why: AutoEnd) {
         self.auto.births.remove(&pane);
         let mut going = vec![(pane, why)];
         while let Some((pane, why)) = going.pop() {
             self.void_questions_in(pane);
+            self.end_talks(|of| of == pane);
             let auto = &mut self.auto;
             for born in auto.births.values_mut() {
                 born.gives_up(pane);
@@ -208,13 +250,19 @@ impl State {
     /// The user ends it everywhere: in every pane that has it, and for every
     /// pane that was still to take it over.
     pub(super) fn end_all_auto(&mut self) {
+        // The user's one switch first: nothing takes a pane again behind
+        // this.
+        self.end_open(AutoEnd::User);
         self.end_auto_where(AutoEnd::User, |_| true);
         self.auto.births.clear();
     }
 
     /// The developer mode or its switch SSH went off, in whichever window.
+    /// A pane that is open by the user's one switch does not hang on it.
     pub(super) fn end_ssh_auto(&mut self) {
-        self.end_auto_where(AutoEnd::Ssh, |auto| auto.site != PaneSite::Local);
+        self.end_auto_where(AutoEnd::Ssh, |auto| {
+            auto.site != PaneSite::Local && !auto.open
+        });
     }
 
     /// Whether the user switched it on in this pane and nothing ended it.
@@ -252,7 +300,11 @@ impl Gate {
         if self.auto_mode(pane) {
             return true;
         }
-        if !self.may_have_auto(pane, site, None) {
+        // While the user's one switch is on, a yes to one pane makes it an
+        // open one like the others: it ends with the switch, and a pane on
+        // an SSH host does not hang on the developer mode.
+        let by_open = self.open_mode();
+        if !self.may_have_auto(pane, site, by_open, None) {
             self.pane_refuses(pane, site);
             return false;
         }
@@ -268,8 +320,14 @@ impl Gate {
             site,
             from: None,
             start: Start::NotLooked,
+            open: by_open,
         };
-        let set = self.gives(seen, |_| self.may_have_auto(pane, site, Some(auto)));
+        let set = self.gives(seen, |_| {
+            // The switch may have gone off since: then this is no pane of
+            // its own on an SSH host either.
+            let still = !by_open || self.state().is_open();
+            still && self.may_have_auto(pane, site, by_open, Some(auto))
+        });
         if set != Some(true) {
             self.pane_refuses(pane, site);
             self.audit.record_or_count(&self.pane_entry(pane, AUTO_OFF));
@@ -279,8 +337,9 @@ impl Gate {
     }
 
     /// Whether a pane may be in auto mode as things stand. With `set` it is
-    /// when this returns `true`.
-    fn may_have_auto(&self, pane: u64, site: PaneSite, set: Option<Auto>) -> bool {
+    /// when this returns `true`. `by_open`: because the user's one switch is
+    /// on, which names the panes on SSH hosts itself.
+    fn may_have_auto(&self, pane: u64, site: PaneSite, by_open: bool, set: Option<Auto>) -> bool {
         // Read before the state is looked at, never with it locked.
         let ssh_free = self.developer().ssh_free();
         let withheld = self.withheld_panes();
@@ -294,10 +353,11 @@ impl Gate {
             && !state.lacks(pane)
             && !withheld.contains(&pane)
             && !state.closed.contains(&pane)
-            && (site == PaneSite::Local || ssh_free)
+            && (site == PaneSite::Local || ssh_free || by_open)
             && (site != PaneSite::Local || boxed);
         if let (true, Some(auto)) = (may, set) {
             state.auto.births.remove(&pane);
+            state.auto.declined.remove(&pane);
             state.auto.ended.remove(&pane);
             state.auto.on.insert(pane, Auto { site, ..auto });
         }
@@ -310,13 +370,18 @@ impl Gate {
         !AUTO_NEEDS_BOX
     }
 
-    /// Writes into the log what ended since this was last asked. An end
+    /// Writes into the log what ended since this was last asked, and only
+    /// that: what the end of the switch owes the register is
+    /// [`Gate::take_owed_levels`]. An end
     /// holds whether its entry can be written or not; one that cannot is
     /// counted. May wait: for the thread that finishes the user's changes.
     pub fn log_auto_ends(&self) {
         let ends = std::mem::take(&mut self.state().auto.unlogged);
         for (pane, why) in ends {
             self.audit.record_or_count(&self.end_entry_of(pane, why));
+        }
+        for entry in self.open_ends() {
+            self.audit.record_or_count(&entry);
         }
     }
 
@@ -325,6 +390,9 @@ impl Gate {
         let ends = std::mem::take(&mut self.state().auto.unlogged);
         for (pane, why) in ends {
             open_call::note(Arc::clone(&self.audit), self.end_entry_of(pane, why)).await;
+        }
+        for entry in self.open_ends() {
+            open_call::note(Arc::clone(&self.audit), entry).await;
         }
     }
 
@@ -341,6 +409,7 @@ impl Gate {
     /// vault is locked ends it as well.
     pub fn vault_was_locked(&self) {
         let mut state = self.state();
+        state.end_open(AutoEnd::Vault);
         state.end_auto_where(AutoEnd::Vault, |_| true);
         // A yes from before that still waits for its turn is void as well,
         // also where the vault is open again by then.
@@ -352,14 +421,24 @@ impl Gate {
     /// Mimir ends in order: every auto mode that is left gets its entry.
     /// May wait for the log.
     pub fn end_auto_with_the_run(&self) {
-        self.state().end_auto_where(AutoEnd::Run, |_| true);
+        {
+            let mut state = self.state();
+            state.end_open(AutoEnd::Run);
+            state.end_auto_where(AutoEnd::Run, |_| true);
+        }
+        self.take_owed_levels();
         self.log_auto_ends();
     }
 
     /// A client ends auto mode of a pane (`Tool::EndAutoMode`): a no is
     /// welcome from anybody.
     pub(super) async fn end_auto_for_client(&self, pane: u64) {
-        self.state().end_auto(pane, AutoEnd::Client);
+        {
+            let mut state = self.state();
+            state.end_auto(pane, AutoEnd::Client);
+            // A no that the next look of the window does not take back.
+            state.declines_open(pane);
+        }
         self.ring();
         self.note_auto_ends().await;
     }
@@ -377,7 +456,9 @@ impl Gate {
             return BTreeSet::new();
         }
         if self.rights_wait_for_vault() {
-            self.state().end_auto_where(AutoEnd::Vault, |_| true);
+            let mut state = self.state();
+            state.end_open(AutoEnd::Vault);
+            state.end_auto_where(AutoEnd::Vault, |_| true);
             return BTreeSet::new();
         }
         let ssh_free = self.developer().ssh_free();

@@ -428,6 +428,12 @@ const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args=
 const SHELL_WAITS: &str = r#"p=$1; stat=$(cat -- "/proc/$p/stat" 2>/dev/null) || exit 0; [ -n "$stat" ] || exit 0; printf '%s\n' "$stat"; set -f; set -- ${stat##*') '}; tty=$5 front=$6; [ "$tty" -ge 0 ] 2>/dev/null || tty=; [ "$front" -ge 0 ] 2>/dev/null || { printf 'front?\ntermios?\n'; exit 0; }; echo front; set +f; cat /proc/[0-9]*/stat 2>/dev/null | { set -f; while IFS= read -r line || [ -n "$line" ]; do set -- ${line##*') '}; [ "$3" = "$front" ] && printf '%s\n' "$line"; done; }; set -f; modes=; if [ -n "$tty" ] && [ $(( (tty >> 8) & 4095 )) -eq 136 ]; then pts=/dev/pts/$(( (tty & 255) | ((tty >> 12) & 1048320) )); stty=$(command -v stty) || stty=/bin/stty; [ -c "$pts" ] && modes=$(LC_ALL=C "$stty" -a <"$pts" 2>/dev/null) || modes=; fi; if [ -n "$modes" ]; then printf 'termios'; printf ' %s' $modes; printf '\n'; else echo 'termios?'; fi"#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
+/// The file the process `$1` executes, as the system of the host says it,
+/// and on a second line the second word of its command line with its links
+/// followed, where that is a path from the root: the script, if the file is
+/// an interpreter. Nothing where the system does not tell the file. Read by
+/// `crate::host::runs_in`.
+const RUNS_FILE: &str = r#"exe=$(readlink -- "/proc/$1/exe" 2>/dev/null) || exit 0; printf '%s\n' "$exe"; script=$(tr '\000' '\n' <"/proc/$1/cmdline" 2>/dev/null | sed -n 2p); case "$script" in /*) readlink -f -- "$script" 2>/dev/null;; esac; exit 0"#;
 /// The home of the login on the host, as the server of the login says it,
 /// and what it resolves to, a line each.
 const LOGIN_HOMES: &str =
@@ -3437,6 +3443,33 @@ impl Host for SshHost {
         })
     }
 
+    /// The same script, read for who is in front instead of for a shell.
+    fn in_front(
+        &self,
+        process: u32,
+    ) -> Answer<'_, Result<Option<crate::host::Front>, HostError>> {
+        Box::pin(async move {
+            let number = process.to_string();
+            let most = Most::Whole(crate::host::MAX_SHELL_LISTING);
+            let told = self.side_within(SHELL_WAITS, &[&number], None, most).await?;
+            Ok(crate::host::front_in(&told))
+        })
+    }
+
+    /// Asked of the system of the host for one process. A connection that
+    /// fails is an error, and never an answer.
+    fn runs_file(
+        &self,
+        process: u32,
+    ) -> Answer<'_, Result<Option<crate::host::RunsFile>, HostError>> {
+        Box::pin(async move {
+            let number = process.to_string();
+            let most = Most::Whole(2 * (MAX_DIRECTORY_BYTES + 1));
+            let told = self.side_within(RUNS_FILE, &[&number], None, most).await?;
+            Ok(crate::host::runs_in(&told))
+        })
+    }
+
     /// Looked for among the processes of the login user on the host, with
     /// a fixed script that is given the mark as a word of its own. Whatever
     /// keeps the host from saying it is no shell: only a connection that is
@@ -5010,6 +5043,7 @@ mod tests {
             FIRST_PROCESS,
             PROCESSES,
             WORKING_DIRECTORY,
+            RUNS_FILE,
             LOGIN_HOMES,
             REMOTE_ORIGIN,
             GIT_HEAD,

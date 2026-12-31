@@ -836,11 +836,14 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         // Pane numbers, a switch and how auto mode ended in a pane: no
         // command that ran there and no entry of the log.
         auto_mode: Default::default(),
+        open: false,
+        // Times and pane numbers, and the path of an agent as the system
+        // says it: nothing a client wrote and no entry of the log.
+        levels_since: Default::default(),
+        agents_talked_to: Default::default(),
         auto_rests: false,
         auto_ended: Default::default(),
         auto_inherit: Vec::new(),
-        auto_offer: Vec::new(),
-        auto_barred: Vec::new(),
         developer_withheld: false,
         seals: None,
         // Levels that wait, and the one word why: no entry of the log.
@@ -883,6 +886,12 @@ fn the_parts_stand_in_the_order_they_are_read_in_a_readable_column(cx: &mut Test
 
     let order = [
         "ai-summary",
+        // The one switch with what it means (31 December 2026), and under
+        // it, folded out here, everything else.
+        "ai-open-says",
+        "ai-open",
+        "ai-open-help",
+        "ai-open-read-only",
         "ai-access",
         "ai-level-1",
         "ai-level-2",
@@ -994,84 +1003,55 @@ fn the_second_click_of_a_double_click_is_no_second_wish(cx: &mut TestAppContext)
     double_click_at(cx, middle);
     assert_eq!(*events.borrow(), [AiPageEvent::AccessToggled(true)]);
 
-    let middle = bounds(cx, "ai-level-4").center();
+    // The one switch as well: a second wish would switch off what the user
+    // has just been asked about.
+    let middle = bounds(cx, "ai-open").center();
     double_click_at(cx, middle);
     assert_eq!(events.borrow().len(), 2);
-    assert_eq!(
-        events.borrow()[1],
-        AiPageEvent::LevelToggled(Level::Run, true)
-    );
+    assert_eq!(events.borrow()[1], AiPageEvent::OpenToggled);
 }
 
+/// The levels are there to be read (31 December 2026). Before, this guarded
+/// that a click on a level asks for that level and no other, that nothing
+/// moves by itself, and that a higher level alone does not show the lower
+/// ones as on. The clicks have nothing to ask any more: it guards that they
+/// ask for nothing, and the rest as before.
 #[gpui::test]
-fn a_click_on_a_level_asks_for_that_level_also_while_access_is_off(cx: &mut TestAppContext) {
+fn the_levels_are_shown_as_they_stand_and_a_click_switches_none(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, ready());
-    assert!(!state_of(&page, cx).enabled, "access is off");
-    // Reading and navigating are on from the start, writing and running
-    // are not.
     let levels = ["ai-level-1", "ai-level-2", "ai-level-3", "ai-level-4"];
-    assert_eq!(
-        levels.map(|level| shows_on(cx, level)),
-        [true, true, false, false]
-    );
-
-    click(cx, "ai-level-3");
-    click(cx, "ai-level-1");
-    click(cx, "ai-level-4");
-    click(cx, "ai-level-2");
-
-    assert_eq!(
-        *events.borrow(),
-        [
-            AiPageEvent::LevelToggled(Level::Write, true),
-            AiPageEvent::LevelToggled(Level::Read, false),
-            AiPageEvent::LevelToggled(Level::Run, true),
-            AiPageEvent::LevelToggled(Level::Navigate, false),
-        ]
-    );
-    // Nothing moved by itself.
+    for level in levels {
+        assert!(shown(cx, &format!("{level}-stands")), "{level}");
+        assert!(bounds_if_any(cx, &format!("{level}-knob")).is_none());
+        click(cx, level);
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
     assert_eq!(state_of(&page, cx).levels, Levels::default());
-    assert_eq!(
-        levels.map(|level| shows_on(cx, level)),
-        [true, true, false, false]
-    );
 
-    // The owner answers with one level more; no other level comes with it.
-    let writing = Levels {
-        write: true,
-        ..Levels::default()
-    };
-    set(
-        &page,
-        cx,
-        AiState {
-            levels: writing,
-            ..ready()
+    // How each stands: on because of the user, on since the run began, off.
+    let since = |at, by_the_user| mimir_core::access::LevelSince { at, by_the_user };
+    let state = AiState {
+        levels: Levels {
+            read: true,
+            navigate: false,
+            write: false,
+            run: true,
         },
-    );
-    assert_eq!(
-        levels.map(|level| shows_on(cx, level)),
-        [true, true, true, false]
-    );
-    // A higher level alone does not bring the lower ones.
-    let running = Levels {
-        read: false,
-        navigate: false,
-        write: false,
-        run: true,
+        levels_since: [
+            (Level::Read, since(1_766_160_000_000, false)),
+            (Level::Run, since(1_766_163_600_000, true)),
+        ]
+        .into(),
+        ..ready()
     };
-    set(
-        &page,
-        cx,
-        AiState {
-            levels: running,
-            ..ready()
-        },
-    );
-    assert_eq!(
-        levels.map(|level| shows_on(cx, level)),
-        [false, false, false, true]
-    );
+    let stands = |level| mimir_ui::ai_page::level_stands(&state, level);
+    let off = mimir_ui::text("ai.level_stands_off", "en");
+    assert_eq!(stands(Level::Navigate), off, "a higher level brings none");
+    assert_eq!(stands(Level::Write), off);
+    assert!(stands(Level::Read).contains("16:00:00"), "{}", stands(Level::Read));
+    assert!(stands(Level::Run).contains("17:00:00"), "{}", stands(Level::Run));
+    assert!(stands(Level::Run).contains("by you"));
+    assert!(!stands(Level::Read).contains("by you"));
 }
 
 #[gpui::test]
@@ -1095,24 +1075,17 @@ fn while_clients_cannot_connect_nothing_is_switched_and_the_reason_is_shown(
     // Nobody can connect, so the main switch does not show "on", whatever
     // is stored. The levels are shown as they are set.
     assert!(!shows_on(cx, "ai-access"));
-    assert!(shows_on(cx, "ai-level-1") && !shows_on(cx, "ai-level-4"));
 
-    // The switches are shown, and a click changes nothing.
-    for switch in [
-        "ai-access",
-        "ai-level-1",
-        "ai-level-2",
-        "ai-level-3",
-        "ai-level-4",
-    ] {
-        click(cx, switch);
-    }
+    // The main switch is shown, and a click changes nothing. The one switch
+    // is not offered: there is no gate it could switch.
+    click(cx, "ai-access");
+    assert!(!shown(cx, "ai-open") && shown(cx, "ai-details"));
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 
-    // The keyboard does not stop at them: from the way back one step leads
-    // past all five to the command.
+    // The keyboard does not stop at it: from the way back one step leads to
+    // the fold, and the next past the switch to the command.
     cx.focus(&page);
-    cx.simulate_keystrokes("tab space");
+    cx.simulate_keystrokes("tab tab space");
     assert_eq!(*events.borrow(), [AiPageEvent::CommandCopied]);
 
     // Without the obstacle they can be used again.
@@ -1237,7 +1210,7 @@ fn without_a_command_the_page_says_that_the_path_is_not_known(cx: &mut TestAppCo
     cx.focus(&page);
     // The developer mode stands between the levels and the way to the
     // hooks.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab space");
+    cx.simulate_keystrokes("tab tab tab tab tab tab space");
     assert_eq!(*events.borrow(), [AiPageEvent::HooksRequested]);
     cx.simulate_keystrokes("tab space");
     assert_eq!(
@@ -1317,7 +1290,7 @@ fn a_name_that_reads_like_an_order_is_a_name_and_nothing_else(cx: &mut TestAppCo
     // It did nothing: no level moved, and the owner was asked for nothing.
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
     assert_eq!(state_of(&page, cx), state);
-    assert!(!shows_on(cx, "ai-level-4") && !shows_on(cx, "ai-level-3"));
+    assert!(!state.levels.write && !state.levels.run);
     assert!(!asks(&page, cx));
 }
 
@@ -1596,14 +1569,15 @@ fn a_click_on_the_way_to_the_hooks_asks_the_owner_and_changes_nothing_itself(
 #[gpui::test]
 fn tab_reaches_the_way_to_the_log_last_and_enter_and_space_take_it(cx: &mut TestAppContext) {
     // Without clients there is nothing to disconnect: after the way back,
-    // the main switch, the four levels and Copy comes the way to the log.
+    // the one switch and its fold, the main switch and Copy comes the way to
+    // the log.
     let (page, cx, events) = open(cx, ready());
     cx.focus(&page);
     assert!(outlined(cx, "ai-back") && !outlined(cx, "ai-open-log"));
 
-    // With the two actions for all levels before the levels, and the
-    // switch of the developer mode between the levels and Copy.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+    // With the no for all levels and the switch of the developer mode
+    // before Copy.
+    cx.simulate_keystrokes("tab tab tab tab tab tab");
     assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-open-log"));
     // The way to the hooks stands before the way to the log.
     cx.simulate_keystrokes("tab");
@@ -1776,26 +1750,26 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     let (page, cx, events) = open(cx, busy());
 
     // The keyboard comes to the page and goes on to the way back. From
-    // there: the main switch, the two actions for all levels (added on 30
-    // December 2026), the four levels, Copy.
+    // there: the one switch and the fold (31 December 2026), which is folded
+    // in and out again here, the main switch, and the no for all levels. The
+    // levels themselves are no stops any more.
     cx.focus(&page);
     cx.simulate_keystrokes("tab space");
+    cx.simulate_keystrokes("tab space");
+    assert!(!page.read_with(cx, |page, _| page.shows_details()));
+    assert!(!shown(cx, "ai-access"));
+    cx.simulate_keystrokes("space");
+    assert!(page.read_with(cx, |page, _| page.shows_details()));
     cx.simulate_keystrokes("tab space tab enter");
-    cx.simulate_keystrokes("tab space tab enter tab space tab enter");
     // The developer mode (added on 20 December 2026), then Copy.
     cx.simulate_keystrokes("tab space");
     cx.simulate_keystrokes("tab space");
     assert_eq!(
         *events.borrow(),
         [
+            AiPageEvent::OpenToggled,
             AiPageEvent::AccessToggled(false),
-            // On names what the page shows as off; off is for every level.
-            AiPageEvent::LevelsOn(vec![Level::Write, Level::Run]),
             AiPageEvent::LevelsOff,
-            AiPageEvent::LevelToggled(Level::Read, false),
-            AiPageEvent::LevelToggled(Level::Navigate, false),
-            AiPageEvent::LevelToggled(Level::Write, true),
-            AiPageEvent::LevelToggled(Level::Run, true),
             AiPageEvent::DeveloperChanged(mimir_core::access::DeveloperSwitch::Mode, true),
             AiPageEvent::CommandCopied,
         ]
@@ -1809,30 +1783,30 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     assert!(asks(&page, cx));
     cx.simulate_keystrokes("escape tab space");
     assert!(!asks(&page, cx));
-    assert_eq!(events.borrow().len(), 10);
-    assert_eq!(events.borrow()[9], AiPageEvent::HooksRequested);
+    assert_eq!(events.borrow().len(), 6);
+    assert_eq!(events.borrow()[5], AiPageEvent::HooksRequested);
     cx.simulate_keystrokes("tab space");
-    assert_eq!(events.borrow().len(), 11);
-    assert_eq!(events.borrow()[10], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow().len(), 7);
+    assert_eq!(events.borrow()[6], AiPageEvent::LogRequested);
 
     // From the last control Tab goes round to the first, the way back.
     cx.simulate_keystrokes("tab enter");
-    assert_eq!(events.borrow().len(), 12);
-    assert_eq!(events.borrow()[11], AiPageEvent::Closed);
+    assert_eq!(events.borrow().len(), 8);
+    assert_eq!(events.borrow()[7], AiPageEvent::Closed);
 
     // And back with Shift: the way to the log, the way to the hooks, the
     // clients, Copy.
     cx.simulate_keystrokes("shift-tab space shift-tab space shift-tab shift-tab space");
-    assert_eq!(events.borrow().len(), 15);
-    assert_eq!(events.borrow()[12], AiPageEvent::LogRequested);
-    assert_eq!(events.borrow()[13], AiPageEvent::HooksRequested);
-    assert_eq!(events.borrow()[14], AiPageEvent::CommandCopied);
+    assert_eq!(events.borrow().len(), 11);
+    assert_eq!(events.borrow()[8], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow()[9], AiPageEvent::HooksRequested);
+    assert_eq!(events.borrow()[10], AiPageEvent::CommandCopied);
 }
 
 #[gpui::test]
 fn the_keyboard_shows_where_it_is_and_arrives_on_nothing_that_switches(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, busy());
-    for control in ["ai-back", "ai-access", "ai-level-1", "ai-copy"] {
+    for control in ["ai-back", "ai-open", "ai-access", "ai-copy"] {
         assert!(!outlined(cx, control), "{control} before the keyboard");
     }
 
@@ -1840,20 +1814,20 @@ fn the_keyboard_shows_where_it_is_and_arrives_on_nothing_that_switches(cx: &mut 
     // switches nothing.
     cx.focus(&page);
     assert!(outlined(cx, "ai-back"));
-    assert!(!outlined(cx, "ai-access"));
+    assert!(!outlined(cx, "ai-open") && !outlined(cx, "ai-access"));
 
+    // The one switch, the fold, the main switch, the no for all levels.
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-access") && !outlined(cx, "ai-back"));
-    // The two actions for all levels stand before the four switches.
+    assert!(outlined(cx, "ai-open") && !outlined(cx, "ai-back"));
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-levels-all-on") && !outlined(cx, "ai-access"));
+    assert!(outlined(cx, "ai-details") && !outlined(cx, "ai-open"));
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-levels-all-off") && !outlined(cx, "ai-levels-all-on"));
+    assert!(outlined(cx, "ai-access") && !outlined(cx, "ai-details"));
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-level-1") && !outlined(cx, "ai-levels-all-off"));
-    // The fourth level, the developer mode, then Copy.
-    cx.simulate_keystrokes("tab tab tab tab");
-    assert!(outlined(cx, "ai-developer") && !outlined(cx, "ai-level-4"));
+    assert!(outlined(cx, "ai-levels-all-off") && !outlined(cx, "ai-access"));
+    // The developer mode, then Copy: the levels are no stops.
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "ai-developer") && !outlined(cx, "ai-levels-all-off"));
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-developer"));
     cx.simulate_keystrokes("tab");
@@ -1866,8 +1840,8 @@ fn the_keyboard_shows_where_it_is_and_arrives_on_nothing_that_switches(cx: &mut 
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 
     // A click gives the keyboard to what was clicked.
-    click(cx, "ai-level-3");
-    assert!(outlined(cx, "ai-level-3"));
+    click(cx, "ai-access");
+    assert!(outlined(cx, "ai-access"));
     assert!(!asks(&page, cx), "the user has moved on");
 }
 
@@ -1875,28 +1849,26 @@ fn the_keyboard_shows_where_it_is_and_arrives_on_nothing_that_switches(cx: &mut 
 fn the_keyboard_never_comes_back_to_a_switch_by_itself(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, ready());
 
-    // The user puts the keyboard on a switch with a click.
-    click(cx, "ai-level-4");
-    assert!(outlined(cx, "ai-level-4"));
-    assert_eq!(
-        *events.borrow(),
-        [AiPageEvent::LevelToggled(Level::Run, true)]
-    );
+    // The user puts the keyboard on a switch with a click: the one switch,
+    // where a stray Enter would switch off or ask, and the main switch.
+    for (switch, wanted) in [
+        ("ai-open", AiPageEvent::OpenToggled),
+        ("ai-access", AiPageEvent::AccessToggled(true)),
+    ] {
+        events.borrow_mut().clear();
+        click(cx, switch);
+        assert!(outlined(cx, switch));
+        assert_eq!(*events.borrow(), [wanted.clone()]);
 
-    // The keyboard comes to the page anew, as when its owner shows it
-    // again. It does not go back to the switch: Space and Enter switch
-    // nothing, they leave the page.
-    cx.focus(&page);
-    assert!(outlined(cx, "ai-back"));
-    assert!(!outlined(cx, "ai-level-4"));
-    cx.simulate_keystrokes("space");
-    assert_eq!(
-        *events.borrow(),
-        [
-            AiPageEvent::LevelToggled(Level::Run, true),
-            AiPageEvent::Closed
-        ]
-    );
+        // The keyboard comes to the page anew, as when its owner shows it
+        // again. It does not go back to the switch: Space and Enter switch
+        // nothing, they leave the page.
+        cx.focus(&page);
+        assert!(outlined(cx, "ai-back"));
+        assert!(!outlined(cx, switch));
+        cx.simulate_keystrokes("space");
+        assert_eq!(*events.borrow(), [wanted, AiPageEvent::Closed]);
+    }
 
     // An action is another matter: the keyboard finds it again.
     click(cx, "ai-copy");
@@ -3361,26 +3333,49 @@ fn no_line_ends_inside_an_option(cx: &mut TestAppContext) {
     assert_eq!(whole_options("a well-known  word"), "a well-known  word");
 }
 
-// All levels at once (`docs/SPEC.md`, "Alle Stufen mit einem Ja").
-
-/// Fails if the action names a level that is on already, or one too few.
+/// Text and Enter for an agent have no question that could show which agent
+/// it was (finding M3 of the review of `w-auto6`), so the page says it. The
+/// production change this fails for: a pane without its line, a line for a
+/// pane that is gone, or the word of a host reading like a proof.
 #[gpui::test]
-fn all_levels_on_asks_for_exactly_those_that_are_off(cx: &mut TestAppContext) {
-    let (page, cx, events) = open(cx, ready());
-    click(cx, "ai-levels-all-on");
-    assert_eq!(
-        *events.borrow(),
-        [AiPageEvent::LevelsOn(vec![Level::Write, Level::Run])]
-    );
-    // Nothing moved by itself: the owner has not answered.
-    assert_eq!(state_of(&page, cx).levels, Levels::default());
+fn the_page_says_which_agent_was_written_to_and_what_named_it(cx: &mut TestAppContext) {
+    use mimir_core::access::TalkMark;
+    use mimir_ui::ai_page::talked_to_text;
+    let path = "/home/u/.opencode/bin/opencode";
+    let proof = TalkMark::Proof(Some(path.to_owned()));
+    let state = AiState {
+        agents_talked_to: [
+            (1, proof.clone()),
+            (2, TalkMark::HostSays),
+            (9, TalkMark::HostSays),
+        ]
+        .into(),
+        ..ready()
+    };
+    let (page, cx, _events) = open(cx, state);
+    let rows = vec![
+        pane_row(1, PaneReach::Reached),
+        pane_row(2, PaneReach::Reached),
+    ];
+    page.update(cx, |page, cx| page.set_panes(rows, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "ai-talked-to-1") && shown(cx, "ai-talked-to-2"));
+    assert!(!shown(cx, "ai-talked-to-9"), "that pane is gone");
+    let proven = talked_to_text(1, &proof);
+    assert!(proven.contains(path) && proven.contains("proven"), "{proven}");
+    let host = talked_to_text(2, &TalkMark::HostSays);
+    assert!(host.contains("host says") && host.contains("no proof"), "{host}");
 }
+
+// The no for all levels at once. The action that switched all on went with
+// the switches of the levels (31 December 2026), and with it the test that it
+// names exactly the levels that are off: the bar of the one switch names
+// them now (`workspace_open_mode.rs`).
 
 /// Finding H1 of the review of w-all: what this page shows as off can be on in
 /// another window, so the no is there and is said whatever the page shows.
 /// Fails if the action hides itself, or keeps still, where all levels are off
-/// here. "All on" is there only while a level is off, and neither is where no
-/// client can connect: there is no gate then.
+/// here. It is not there where no client can connect: there is no gate then.
 #[gpui::test]
 fn all_levels_off_is_offered_and_said_whatever_the_page_shows(cx: &mut TestAppContext) {
     let all = |on: bool| Levels {
@@ -3391,12 +3386,10 @@ fn all_levels_off_is_offered_and_said_whatever_the_page_shows(cx: &mut TestAppCo
     };
     let with = |levels: Levels| AiState { levels, ..ready() };
     let (page, cx, events) = open(cx, with(all(true)));
-    assert!(!shown(cx, "ai-levels-all-on"), "nothing is off");
     click(cx, "ai-levels-all-off");
     assert_eq!(*events.borrow(), [AiPageEvent::LevelsOff]);
 
     set(&page, cx, with(all(false)));
-    assert!(shown(cx, "ai-levels-all-on"));
     click(cx, "ai-levels-all-off");
     assert_eq!(
         *events.borrow(),
@@ -3408,5 +3401,5 @@ fn all_levels_off_is_offered_and_said_whatever_the_page_shows(cx: &mut TestAppCo
         ..ready()
     };
     set(&page, cx, stuck);
-    assert!(!shown(cx, "ai-levels-all-on") && !shown(cx, "ai-levels-all-off"));
+    assert!(!shown(cx, "ai-levels-all-off"));
 }

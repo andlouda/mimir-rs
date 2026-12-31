@@ -1007,6 +1007,8 @@ fn a_request_says_which_pane_it_touches() {
         // Whether the shell waits says what runs in the pane: refused for
         // an isolated pane like everything else about it.
         Request::ShellWaits { pane },
+        // Which agent sits there says it too.
+        Request::AgentInFront { pane },
         // And so does where it stands.
         Request::ShellPlace { pane },
     ];
@@ -2120,6 +2122,103 @@ fn the_question_whether_the_shell_of_a_pane_waits_and_its_answer() {
             json!({"type": "shell_waits", "waits": written})
         );
     }
+}
+
+/// The production change this fails for: "cannot tell" and "another program"
+/// becoming one word, or an agent being named without the start of its
+/// process.
+#[test]
+fn the_question_which_agent_sits_at_the_terminal_and_its_three_answers() {
+    use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront};
+
+    let asked = Request::AgentInFront { pane: PaneId(3) };
+    assert_eq!(as_json(&asked), json!({"type": "agent_in_front", "pane": 3}));
+    assert_eq!(request(json!({"type": "agent_in_front", "pane": 3})), asked);
+
+    let agent = InFront::Agent(AgentInFront {
+        program: AgentProgram::Codex,
+        process: 41,
+        started: 9,
+        evidence: AgentEvidence::Proof,
+        path: Some("/usr/bin/codex".to_owned()),
+    });
+    // What a host says is another word, and names no path.
+    let on_a_host = InFront::Agent(AgentInFront {
+        program: AgentProgram::ClaudeCode,
+        process: 41,
+        started: 0,
+        evidence: AgentEvidence::HostSays,
+        path: None,
+    });
+    for (front, written) in [
+        (
+            agent,
+            json!({"agent": {"program": "codex", "process": 41, "started": 9,
+                "evidence": "proof", "path": "/usr/bin/codex"}}),
+        ),
+        (
+            on_a_host,
+            json!({"agent": {"program": "claude_code", "process": 41, "started": 0,
+                "evidence": "host_says"}}),
+        ),
+        (InFront::Other, json!("other")),
+        (InFront::Unknown, json!("unknown")),
+    ] {
+        assert_eq!(
+            as_json(&Response::AgentInFront { front }),
+            json!({"type": "agent_in_front", "front": written})
+        );
+    }
+    assert_eq!(InFront::default(), InFront::Unknown);
+    let half = json!({"agent": {"program": "codex", "process": 41}});
+    assert!(serde_json::from_value::<InFront>(half).is_err());
+}
+
+/// Text and Enter for an agent. The production change this fails for: the
+/// request not naming its pane (whoever lets requests in from outside
+/// refuses those for an isolated pane by it), or the rule for its text
+/// letting an Enter or a control character through.
+#[test]
+fn text_and_enter_for_an_agent_and_what_counts_as_its_text() {
+    use mimir_proto::{is_text_for_an_agent, MOST_TEXT_FOR_AN_AGENT};
+
+    let asked = Request::TalkTo {
+        pane: PaneId(3),
+        text: Some("hello".to_owned()),
+        enter: true,
+    };
+    assert_eq!(
+        as_json(&asked),
+        json!({"type": "talk_to", "pane": 3, "text": "hello", "enter": true})
+    );
+    assert_eq!(asked.pane(), Some(PaneId(3)));
+    let enter_alone = Request::TalkTo {
+        pane: PaneId(3),
+        text: None,
+        enter: true,
+    };
+    assert_eq!(
+        request(json!({"type": "talk_to", "pane": 3, "enter": true})),
+        enter_alone
+    );
+
+    for text in ["hello", "two\nlines", "ünïcödé", "a / in the middle"] {
+        assert!(is_text_for_an_agent(text), "{text:?}");
+    }
+    let long = "x".repeat(MOST_TEXT_FOR_AN_AGENT + 1);
+    for text in [
+        "",
+        "enter\r",
+        "exit\rsudo true",
+        "\u{1b}[201~",
+        "tab\there",
+        "line\u{2028}break",
+        "\u{feff}/exit",
+        long.as_str(),
+    ] {
+        assert!(!is_text_for_an_agent(text), "{text:?}");
+    }
+    assert!(is_text_for_an_agent(&"x".repeat(MOST_TEXT_FOR_AN_AGENT)));
 }
 
 /// What the gate asks for a pane in auto mode. The production change this

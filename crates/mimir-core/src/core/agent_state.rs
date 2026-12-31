@@ -5,7 +5,7 @@
 //! [`crate::agent::rounds`] and [`crate::agent::appended`]; here is only
 //! where the core calls them.
 
-use mimir_proto::{PaneChecks, PaneId, Response};
+use mimir_proto::{AgentEvent, AgentEventKind, PaneChecks, PaneId, Response};
 use tokio::sync::oneshot;
 
 use super::{Envelope, State};
@@ -31,6 +31,9 @@ pub(super) struct AgentMore {
     /// The panes the window said are isolated: nothing of their sessions
     /// is kept from one reading to the next (review finding AS-11).
     isolated: std::collections::HashSet<PaneId>,
+    /// The panes in which the agent has asked the user something since the
+    /// checking hook last said "ask" ([`State::own_question_heard`]).
+    own_seen: std::collections::HashSet<PaneId>,
 }
 
 impl State {
@@ -106,6 +109,81 @@ impl State {
         }
     }
 
+    /// Whether a question stands in this pane, or is about to, that Mimir's
+    /// own checking hook made the agent ask (`docs/SPEC.md`, "Der Agent fragt
+    /// gerade selbst etwas"): only the user answers that one, in Mimir's
+    /// window. What the agent asks of its own is none, and `false` for one
+    /// without that hook.
+    pub(super) fn own_question_stands(&self, pane: PaneId) -> bool {
+        self.check_counts
+            .get(&pane)
+            .is_some_and(|counts| counts.asking.is_some())
+    }
+
+    /// The checking hook has just said "ask": the question comes, and has not
+    /// been seen yet.
+    pub(super) fn own_question_comes(&mut self, pane: PaneId) {
+        self.agent_more.own_seen.remove(&pane);
+    }
+
+    /// An event of a pane, already taken into its hook state: whether what
+    /// the checking hook made the agent ask is over by it.
+    ///
+    /// The hook does not say which call it judged, so the mark is bound to
+    /// none, and it errs to the longer side. Never while a question is open,
+    /// nor by an event of an agent that this one started. Over with the next
+    /// prompt, a new session and an agent that sits idle; with the end of the
+    /// turn, unless calls of subagents go on; and with the end of a call only
+    /// if the question was seen and no other call is open that may still ask
+    /// it. A verdict on another call never ends it.
+    pub(super) fn own_question_heard(&mut self, pane: PaneId, event: &AgentEvent) {
+        if !self.own_question_stands(pane) {
+            return;
+        }
+        let kept = self.hook_states.get(&pane);
+        if kept.is_some_and(|kept| kept.is_of_another(event)) {
+            return;
+        }
+        if event.kind.asks_the_user() {
+            if event.kind == AgentEventKind::AsksPermission {
+                self.agent_more.own_seen.insert(pane);
+            }
+            return;
+        }
+        let seen = self.agent_more.own_seen.contains(&pane);
+        let is_over = kept.is_none_or(|kept| {
+            let none_open = kept.calls_that_may_ask() == 0;
+            !kept.asks_the_user()
+                && match event.kind {
+                    AgentEventKind::Prompt
+                    | AgentEventKind::SessionBegan
+                    | AgentEventKind::SessionWentOn
+                    | AgentEventKind::SessionEnded
+                    | AgentEventKind::Idle => true,
+                    AgentEventKind::TurnEnded => none_open,
+                    AgentEventKind::CallEnded
+                    | AgentEventKind::CallFailed
+                    | AgentEventKind::SubagentEnded => seen && none_open,
+                    AgentEventKind::CallBegan
+                    | AgentEventKind::AsksPermission
+                    | AgentEventKind::AsksInput
+                    | AgentEventKind::OtherNotice
+                    | AgentEventKind::SubagentBegan
+                    | AgentEventKind::HistoryShortens => false,
+                }
+        });
+        if is_over {
+            self.own_question_is_over(pane);
+        }
+    }
+
+    fn own_question_is_over(&mut self, pane: PaneId) {
+        self.agent_more.own_seen.remove(&pane);
+        if let Some(counts) = self.check_counts.get_mut(&pane) {
+            counts.asking = None;
+        }
+    }
+
     /// What the hooks of a pane say now, for a round
     /// ([`hooks::reconcile::seen_at`]).
     pub(super) fn hooked_now(&self, pane: PaneId) -> Option<agent::Hooked> {
@@ -171,6 +249,7 @@ impl State {
     pub(super) fn pane_gone(&mut self, pane: PaneId) {
         self.forget_agent_more(pane);
         self.agent_more.isolated.remove(&pane);
+        self.agent_more.own_seen.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question
@@ -218,8 +297,15 @@ impl State {
     /// A pane has taken input that answers a question of Claude Code: the
     /// wait of that pane for it is over ([`hooks::calls`]).
     pub(super) fn answer_seen(&mut self, pane: PaneId, keys: mimir_agents::AnswerKeys) {
-        if let Some(kept) = self.hook_states.get_mut(&pane) {
-            kept.answer_seen(keys);
+        let Some(kept) = self.hook_states.get_mut(&pane) else {
+            return;
+        };
+        let answered = kept.answer_seen(keys);
+        // The one call that is open was the one that asked: it runs now, and
+        // may run for long. With a second one open nobody can tell.
+        let was_it = answered && !kept.asks_the_user() && kept.calls_that_may_ask() <= 1;
+        if was_it && self.agent_more.own_seen.contains(&pane) {
+            self.own_question_is_over(pane);
         }
     }
 

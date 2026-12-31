@@ -155,7 +155,13 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 18] = [
+pub const USER_ACTIONS: [&str; 21] = [
+    // The user's one switch, "AI may work" (`crate::access::Gate::set_open`):
+    // on, off (`allowed_by` says why where it was not the user), and the
+    // user's yes before it went on.
+    "open_mode_on",
+    "open_mode_off",
+    "open_mode_confirmed",
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -2278,12 +2284,16 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// (`client:<id>`, `crate::client_keys`), the word for a pane in auto mode,
 /// that for a yes to this very call from before it was made
 /// (`crate::access::ANSWERED_BEFORE`), the pane that was taken over from (`from_pane:<n>`) and why it ended
-/// (`crate::access::AUTO_ENDS`), or the id of a rule.
+/// (`crate::access::AUTO_ENDS`), the word for text or Enter that went to an
+/// agent with what named that agent (`crate::access::TalkMark`), that for a pane that is open by
+/// the user's one switch (`crate::access::BY_OPEN`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || by == crate::access::PANE_AUTO
+        || crate::access::read_talk_mark(by).is_some()
+        || by == crate::access::BY_OPEN
         || by == crate::access::ANSWERED_BEFORE
         || crate::access::AUTO_ENDS.contains(&by)
         || YES_WAYS.contains(&by)

@@ -606,6 +606,9 @@ pub fn tool_text(entry: &LogRow) -> String {
         "auto_mode_off" => "audit.tool_auto_mode_off",
         "auto_mode_inherited" => "audit.tool_auto_mode_inherited",
         "auto_mode_confirmed" => "audit.tool_auto_mode_confirmed",
+        "open_mode_on" => "audit.tool_open_mode_on",
+        "open_mode_off" => "audit.tool_open_mode_off",
+        "open_mode_confirmed" => "audit.tool_open_mode_confirmed",
         "auto_question_allowed" => "audit.tool_auto_question_allowed",
         "auto_question_refused" => "audit.tool_auto_question_refused",
         "developer_mode_on" => "audit.tool_developer_mode_on",
@@ -791,6 +794,22 @@ pub fn line_of(entry: &LogRow, now: Option<u64>) -> LogLine {
     line(entry, now)
 }
 
+/// What named the agent that text or Enter went to unasked, by the word of
+/// its entry (`mimir_core::access::TalkMark`): proven on this machine, with
+/// its path where the log has it, or said by the host. `None` for any other
+/// word. The path is data.
+pub fn talk_words(by: &str) -> Option<String> {
+    use mimir_core::access::{read_talk_mark, TalkMark};
+    let said = match read_talk_mark(by)? {
+        TalkMark::Proof(Some(path)) => {
+            t!("audit.allowed_by_pane_talking_path", path = as_data(&path))
+        }
+        TalkMark::Proof(None) => t!("audit.allowed_by_pane_talking"),
+        TalkMark::HostSays => t!("audit.allowed_by_pane_talking_host"),
+    };
+    Some(said.into_owned())
+}
+
 /// Why auto mode of a pane ended, by the word of its entry
 /// (`mimir_core::access::AUTO_ENDS`); `None` for any other word.
 pub fn auto_end_words(by: &str) -> Option<String> {
@@ -920,10 +939,22 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane_auto")
             ),
+            // A pane that became an open one by the user's one switch.
+            Some("open_mode") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_open_mode")
+            ),
             Some("answered_before") => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_answered_before")
+            ),
+            // Text and Enter that went to an agent, and what named it there.
+            Some(by) if talk_words(by).is_some() => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                talk_words(by).unwrap_or_default()
             ),
             // Why auto mode of a pane ended, where it was not the user's key.
             Some(by) if auto_end_words(by).is_some() => format!(

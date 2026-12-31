@@ -1,7 +1,9 @@
 //! The workspace: auto mode of a pane (`docs/SPEC.md`, "Automodus eines
-//! Panes"). On only after the bar, off at once, off everywhere with one key,
-//! marked where the pane is seen, and what the window does with a pane an AI
-//! client opened.
+//! Panes"). Off everywhere with one key, marked where the pane is seen, and
+//! what the window does with a pane an AI client opened. Since 31 December
+//! 2026 nobody chooses it for a single pane any more: its key and its menu
+//! entry are those of the one switch (`workspace_open_mode.rs`), and what
+//! the tests here guarded of them is guarded for that switch.
 //!
 //! The fake core and the helpers are shared with the other
 //! `workspace_*.rs` programs; not every program uses every one of them.
@@ -29,14 +31,6 @@ fn auto_in(panes: &[u64]) -> AiState {
     }
 }
 
-fn switched(pane: u64, on: bool, site: PaneSite) -> WorkspaceEvent {
-    WorkspaceEvent::AutoMode {
-        pane: PaneId(pane),
-        on,
-        site,
-    }
-}
-
 fn asked(setup: &mut Setup) -> Option<Widening> {
     setup
         .workspace
@@ -52,34 +46,28 @@ fn note(setup: &mut Setup) -> String {
         .expect("the window says something")
 }
 
-fn developer_with_ssh() -> DeveloperMode {
-    DeveloperMode {
-        on: true,
-        ssh: true,
-        off_at_start: false,
-    }
-}
-
-/// The production change this fails for: auto mode going on at a key press,
-/// or going off only after a question.
+/// Before, this guarded that the key puts one pane into auto mode only after
+/// the bar, ends it at once, and that no mark comes before the gate says it.
+/// It guards the last still, and that the key never asks for one pane alone.
+///
+/// The production change this fails for: a mark on a pane the gate did not
+/// name, or auto mode of a single pane coming back to the key.
 #[gpui::test]
-fn it_goes_on_after_the_bar_and_off_at_once(cx: &mut TestAppContext) {
+fn the_mark_follows_the_gate_and_the_key_names_no_single_pane(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     says(&mut setup, access_on());
     let events = told(&mut setup);
 
     setup.cx.dispatch_action(ToggleAutoMode);
-    setup.cx.dispatch_action(ToggleAutoMode);
     assert_eq!(decided(&events), [], "nothing at a key press");
-    assert_eq!(asked(&mut setup), Some(Widening::AutoMode { pane: 2 }));
-    confirm_lift(&mut setup);
-    assert_eq!(
-        decided(&events),
-        [
-            confirmed_by_click(Widening::AutoMode { pane: 2 }),
-            switched(2, true, PaneSite::Local),
-        ]
-    );
+    let all = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_asked_all());
+    assert_eq!(all.last(), Some(&Widening::Open));
+    assert!(!all
+        .iter()
+        .any(|what| matches!(what, Widening::AutoMode { .. })));
+    press(&mut setup, "lift-keep");
     // The window only asks: no mark before the gate says it.
     assert!(painted_at(&mut setup, "pane-simple-2").is_none());
 
@@ -89,12 +77,6 @@ fn it_goes_on_after_the_bar_and_off_at_once(cx: &mut TestAppContext) {
     assert!(painted_at(&mut setup, "pane-simple-1").is_none());
     assert!(note(&mut setup).contains('2'));
 
-    setup.cx.dispatch_action(ToggleAutoMode);
-    assert_eq!(asked(&mut setup), None);
-    assert_eq!(
-        events.borrow().last(),
-        Some(&switched(2, false, PaneSite::Local))
-    );
     says(&mut setup, auto_in(&[]));
     assert!(painted_at(&mut setup, "pane-simple-2").is_none());
     assert!(painted_at(&mut setup, "sidebar-simple-2").is_none());
@@ -102,8 +84,9 @@ fn it_goes_on_after_the_bar_and_off_at_once(cx: &mut TestAppContext) {
     assert_eq!(setup.core.take(), []);
 }
 
-/// The production change this fails for: the no of the user being held back
-/// by a state the window shows (a locked vault, access off).
+/// Before, for auto mode of one pane; now for the one switch. The production
+/// change this fails for: the no of the user being held back by a state the
+/// window shows (a locked vault, access off).
 #[gpui::test]
 fn a_no_goes_out_whatever_the_window_knows(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -111,15 +94,16 @@ fn a_no_goes_out_whatever_the_window_knows(cx: &mut TestAppContext) {
         &mut setup,
         AiState {
             enabled: false,
+            open: true,
             seals: Some(mimir_core::seal::SealState::Locked),
-            ..auto_in(&[2])
+            ..auto_in(&[1, 2])
         },
     );
     let events = told(&mut setup);
     setup.cx.dispatch_action(ToggleAutoMode);
     assert_eq!(
         *events.borrow(),
-        [switched(2, false, PaneSite::Local)],
+        [WorkspaceEvent::OpenMode { on: false }],
         "without a question"
     );
 }
@@ -140,15 +124,23 @@ fn one_key_ends_it_in_every_pane(cx: &mut TestAppContext) {
     assert_eq!(events.borrow().len(), 2, "the gate is told all the same");
 }
 
-/// The production change this fails for: the menu of a pane without the two
-/// entries, or one that acts on another pane.
+/// Before, the first of the two entries was for the pane of the menu; now it
+/// is the one switch, for every open pane. The production change this fails
+/// for: the menu of a pane without the two entries, or a no that waits for a
+/// question.
 #[gpui::test]
-fn the_menu_of_a_pane_switches_it_and_ends_it_everywhere(cx: &mut TestAppContext) {
+fn the_menu_of_a_pane_has_the_one_switch_and_all_off(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    says(&mut setup, auto_in(&[1]));
+    says(
+        &mut setup,
+        AiState {
+            open: true,
+            ..auto_in(&[1, 2])
+        },
+    );
     let events = told(&mut setup);
     for (entry, says) in [
-        ("menu-auto-mode", switched(1, false, PaneSite::Local)),
+        ("menu-auto-mode", WorkspaceEvent::OpenMode { on: false }),
         ("menu-auto-all-off", WorkspaceEvent::AutoModeAllOff),
     ] {
         let at = setup.grid(1).center();
@@ -224,82 +216,49 @@ fn a_pane_that_takes_it_over_is_told_to_the_gate_once(cx: &mut TestAppContext) {
     assert_eq!(asked(&mut setup), None);
 }
 
-/// The production change this fails for: a pane a client opened going on
-/// without the user, being asked about twice, or a no not staying one.
+/// Before, this guarded that a pane on a host goes into auto mode only with
+/// the developer mode's switch SSH, and never as if it were local; and then
+/// that the user is asked about one a client opened there. The owner's one
+/// switch names those panes itself (31 December 2026: "Ein Schalter für
+/// alles"), and the question about each is gone with its two tests
+/// (`a_pane_that_is_offered_is_asked_about_once`,
+/// `a_barred_pane_gets_a_line_and_no_bar`). So it guards the second, and that
+/// no bar comes.
+///
+/// The production change this fails for: a pane on a host told to the gate as
+/// a local one, or a bar about it that promises a choice (finding H1 of the
+/// review of `w-open`).
 #[gpui::test]
-fn a_pane_that_is_offered_is_asked_about_once(cx: &mut TestAppContext) {
-    let mut setup = open_two(cx);
-    let events = told(&mut setup);
-    let state = AiState {
-        auto_offer: vec![2],
-        ..access_on()
-    };
-    says(&mut setup, state.clone());
-    assert_eq!(asked(&mut setup), Some(Widening::AutoMode { pane: 2 }));
-    assert_eq!(
-        decided(&events),
-        [WorkspaceEvent::AutoOfferSettled { pane: PaneId(2) }],
-        "asked, and nothing switched"
-    );
-    press(&mut setup, "lift-keep");
-    assert_eq!(asked(&mut setup), None);
-    says(&mut setup, state);
-    assert_eq!(asked(&mut setup), None, "one question a pane");
-    assert!(!events
-        .borrow()
-        .iter()
-        .any(|event| matches!(event, WorkspaceEvent::AutoMode { .. })));
-}
-
-/// Finding M7. The production change this fails for: a bar about a pane on a
-/// host whose yes could come to nothing.
-#[gpui::test]
-fn a_barred_pane_gets_a_line_and_no_bar(cx: &mut TestAppContext) {
+fn a_pane_on_a_host_is_told_as_one_and_nobody_is_asked_about_it(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     connect_to_build_box(&mut setup);
     let events = told(&mut setup);
     says(
         &mut setup,
         AiState {
-            auto_barred: vec![3],
-            ..access_on()
+            open: true,
+            ..auto_in(&[1, 2])
         },
     );
-    assert_eq!(asked(&mut setup), None);
-    let said = note(&mut setup);
-    assert!(said.contains("SSH") && said.contains('3'), "{said}");
     assert_eq!(
         decided(&events),
-        [WorkspaceEvent::AutoOfferSettled { pane: PaneId(3) }]
+        [WorkspaceEvent::OpenTakes {
+            pane: PaneId(3),
+            site: PaneSite::Ssh,
+        }]
     );
-}
-
-/// The production change this fails for: a pane on a host being switched on
-/// without the developer mode's switch SSH, or as if it were local.
-#[gpui::test]
-fn a_pane_on_a_host_needs_the_switch_ssh(cx: &mut TestAppContext) {
-    let mut setup = open_two(cx);
-    connect_to_build_box(&mut setup);
-    says(&mut setup, access_on());
-    let events = told(&mut setup);
-    setup.cx.dispatch_action(ToggleAutoMode);
     assert_eq!(asked(&mut setup), None);
-    assert_eq!(*events.borrow(), []);
-    assert!(note(&mut setup).contains("SSH"));
-
+    // The gate took it: nothing more is said to it, and nothing is asked.
+    events.borrow_mut().clear();
     says(
         &mut setup,
         AiState {
-            developer: developer_with_ssh(),
-            ..access_on()
+            open: true,
+            ..auto_in(&[1, 2, 3])
         },
     );
-    setup.cx.dispatch_action(ToggleAutoMode);
-    confirm_lift(&mut setup);
-    assert_eq!(
-        events.borrow().last(),
-        Some(&switched(3, true, PaneSite::Ssh))
-    );
+    assert_eq!(decided(&events), []);
+    assert_eq!(asked(&mut setup), None);
 }
 
 fn bar_says(setup: &mut Setup) -> String {
@@ -309,13 +268,12 @@ fn bar_says(setup: &mut Setup) -> String {
         .expect("a bar")
 }
 
-/// Findings M4 and L1 of the second review. The production change this fails
-/// for: the bar not saying that a client opened the pane, or when the vault
-/// locks by itself, and auto mode with it.
+/// Finding M4 of the second review; its finding L1 (who opened the pane) went
+/// with the bar about a single pane. The production change this fails for:
+/// the bar not saying when the vault locks by itself, and the switch with it.
 #[gpui::test]
-fn the_bar_says_who_opened_the_pane_and_when_the_vault_locks(cx: &mut TestAppContext) {
+fn the_bar_says_when_the_vault_locks(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    let by_client = mimir_ui::text("lift.auto_opened_by_client", "en").replace("%{pane}", "2");
     let minutes = mimir_ui::text("lift.auto_vault_minutes", "en").replace("%{minutes}", "30");
     let open = AiState {
         seals: Some(mimir_core::seal::SealState::Open {
@@ -323,23 +281,9 @@ fn the_bar_says_who_opened_the_pane_and_when_the_vault_locks(cx: &mut TestAppCon
         }),
         ..access_on()
     };
-    says(&mut setup, open.clone());
-    // The user's own switch: nothing of a client.
+    says(&mut setup, open);
     setup.cx.dispatch_action(ToggleAutoMode);
     let said = bar_says(&mut setup);
-    assert!(said.contains(&minutes), "{said}");
-    assert!(!said.contains(&by_client), "{said}");
-    press(&mut setup, "lift-keep");
-
-    says(
-        &mut setup,
-        AiState {
-            auto_offer: vec![2],
-            ..open
-        },
-    );
-    let said = bar_says(&mut setup);
-    assert!(said.starts_with(&by_client), "{said}");
     assert!(said.contains(&minutes), "{said}");
 }
 
@@ -390,30 +334,44 @@ fn a_clients_pane_begins_where_the_gate_says(cx: &mut TestAppContext) {
     assert_eq!(begins_in(&mut setup), [None]);
 }
 
-/// The production change this fails for: the bar promising less than auto
-/// mode lets through, or not saying what keeps being asked and how it ends.
+/// Before, for the bar about a single pane; now for the one there is. The
+/// production change this fails for: the bar promising less than auto mode
+/// lets through, or not saying what keeps being asked, that a pane a client
+/// opens is open as well, who answers a question of Mimir's own hook, what
+/// Mimir never sees, and how it ends.
 #[test]
 fn the_bar_says_what_it_allows_what_it_keeps_and_how_it_ends() {
     for (locale, words) in [
         (
             "en",
-            ["curl", "ssh", "rm", "sudo", "script", "box", "vault", "log"],
+            [
+                "SSH hosts",
+                "sudo",
+                "script",
+                "box",
+                "vault",
+                "log",
+                "only you answer",
+                "opens is open as well",
+            ],
         ),
         (
             "de",
             [
-                "curl",
-                "ssh",
-                "rm",
+                "SSH-Hosts",
                 "sudo",
                 "Skript",
                 "Box",
                 "Tresor",
                 "Protokoll",
+                "beantwortest nur du",
+                "öffnet, ist ebenfalls offen",
             ],
         ),
     ] {
-        let text = mimir_ui::text("lift.auto_local", locale);
+        let entry = mimir_ui::text("lift.open_entry", locale);
+        let then = mimir_ui::text("lift.open_then", locale);
+        let text = format!("{entry} {then}");
         for word in words {
             assert!(text.contains(word), "{locale} {word}: {text}");
         }
@@ -428,7 +386,7 @@ fn all_off_takes_the_bar_that_asks_for_it_along(cx: &mut TestAppContext) {
     says(&mut setup, access_on());
     let events = told(&mut setup);
     setup.cx.dispatch_action(ToggleAutoMode);
-    assert_eq!(asked(&mut setup), Some(Widening::AutoMode { pane: 2 }));
+    assert!(asked(&mut setup).is_some());
     setup.cx.dispatch_action(EndAllAutoMode);
     assert_eq!(asked(&mut setup), None);
     assert_eq!(
@@ -478,6 +436,7 @@ fn a_pane_isolated_elsewhere_is_marked_on_the_overview_and_the_page_about_ai(
     );
     // What the user isolates here is said as that.
     setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
+    unfold_ai(&mut setup);
     press(&mut setup, "ai-pane-1-isolated");
     assert_eq!(reach(&mut setup)[0], PaneReach::Isolated);
 }

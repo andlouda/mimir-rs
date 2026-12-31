@@ -18,6 +18,8 @@
 //! - [`state`]: what the agent is doing, from the end of the file, and the
 //!   tool call that runs.
 //! - [`registry`]: which agent a program name stands for.
+//! - [`front`]: whether a process is an agent program, by the file it
+//!   executes; [`codex`] is known there and nowhere else.
 //! - [`files`]: the one function that reads from a directory on the local
 //!   disk.
 //!
@@ -63,7 +65,9 @@
 
 pub mod adapter;
 pub mod claude;
+pub mod codex;
 pub mod files;
+pub mod front;
 pub mod opencode;
 pub mod process;
 pub mod registry;
@@ -73,7 +77,10 @@ pub mod transcript;
 mod line;
 mod time;
 
-pub use adapter::{adapter, adapters, Abilities, Adapter, AnswerKeys, AGENT_OF_UNNAMED_LINES};
+pub use adapter::{
+    adapter, adapters, recognised, Abilities, Adapter, AnswerKeys, Recognised,
+    AGENT_OF_UNNAMED_LINES,
+};
 pub use claude::{
     current_session, is_recent, is_session_name, names_working_directory, project_directory_name,
     sessions_newest_first, SessionFile, CANDIDATE_MAX_AGE_MS, HEAD_PROBE_BYTES, PROJECTS_DIRECTORY,

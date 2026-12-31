@@ -1,10 +1,12 @@
 //! The panes AI clients open while some pane is in auto mode (`docs/SPEC.md`,
 //! "Automodus eines Panes", "Panes, die ein KI-Client öffnet"): which take it
-//! over, about which the user is asked once, and where a new pane begins.
+//! over, and where a new pane begins. About none of them the user is asked:
+//! while the one switch is on ([`super::open`]) each is an open pane like
+//! every other, and while it is off each is an ordinary one.
 
 use std::time::Duration;
 
-use mimir_proto::control::{Tool, THIS_MACHINE};
+use mimir_proto::control::Tool;
 use tokio::time::{sleep_until, timeout, Instant};
 
 use super::super::{Gate, PaneSession, PaneSite, Record, State};
@@ -22,8 +24,6 @@ pub(in crate::access) struct Born {
     /// The pane it takes auto mode over from: one that was in auto mode at
     /// the opening and runs on this machine, as this one does.
     from: Option<u64>,
-    /// It runs on this machine.
-    local: bool,
     /// The directory it begins in: that of the pane it comes from, as the
     /// system said it at the opening.
     pub(in crate::access) opens_in: Option<String>,
@@ -36,28 +36,15 @@ impl Born {
     }
 }
 
-/// What the window does about the panes clients opened
-/// ([`Gate::auto_births`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AutoBirths {
-    /// These take auto mode over: the window calls
-    /// [`Gate::inherit_auto_mode`] for each.
-    pub inherit: Vec<u64>,
-    /// For these the user is asked once.
-    pub offer: Vec<u64>,
-    /// For these a yes could come to nothing: a pane on an SSH host without
-    /// the switch SSH. The window says so once and asks nothing.
-    pub barred: Vec<u64>,
-}
-
 impl State {
-    /// A client opened this pane: kept until the window settled what
-    /// becomes of it, or the pane is closed. It takes nothing over from a
-    /// pane whose auto mode ended while it was opened.
+    /// A client opened this pane: kept until it took auto mode over, or
+    /// cannot any more. It takes nothing over from a pane whose auto mode
+    /// ended while it was opened, and one that takes nothing over is an
+    /// ordinary pane, of which nothing is kept.
     pub(in crate::access) fn born(&mut self, pane: u64, born: Born) {
-        if !self.closed.contains(&pane) && !self.auto.on.contains_key(&pane) {
-            let from = born.from.filter(|from| self.auto.on.contains_key(from));
-            self.auto.births.insert(pane, Born { from, ..born });
+        let takes_over = born.from.is_some_and(|from| self.auto.on.contains_key(&from));
+        if takes_over && !self.closed.contains(&pane) && !self.auto.on.contains_key(&pane) {
+            self.auto.births.insert(pane, born);
         }
     }
 }
@@ -75,12 +62,6 @@ impl Gate {
     pub(in crate::access) async fn born_from(&self, record: &Record, tool: &Tool) -> Born {
         let beside = match tool {
             Tool::OpenPane { beside, .. } => *beside,
-            Tool::OpenHostSession { profile, .. } => {
-                return Born {
-                    local: profile == THIS_MACHINE,
-                    ..Born::default()
-                }
-            }
             _ => return Born::default(),
         };
         let (peer, patience) = {
@@ -105,11 +86,7 @@ impl Gate {
             Some(near) => self.directory_beside(near).await,
             None => None,
         };
-        Born {
-            from,
-            local: true,
-            opens_in,
-        }
+        Born { from, opens_in }
     }
 
     /// The directory a pane beside this one begins in: where the shell of
@@ -138,41 +115,26 @@ impl Gate {
         matches!(there, Ok(Ok(found)) if found.is_dir()).then_some(directory)
     }
 
-    /// The panes clients opened that are not settled yet: which take auto
-    /// mode over, about which the user is asked, and for which no yes could
-    /// come to anything. With no pane in auto mode nothing is offered and
-    /// the births are forgotten.
-    pub fn auto_births(&self) -> AutoBirths {
+    /// The panes clients opened that take auto mode over and have not yet:
+    /// the window calls [`Gate::inherit_auto_mode`] for each. With no pane in
+    /// auto mode there is none, and the births are forgotten.
+    pub fn auto_heirs(&self) -> Vec<u64> {
         let on = self.auto_mode_panes();
-        let ssh_free = self.developer().ssh_free();
         let mut state = self.state();
         if on.is_empty() {
             state.auto.births.clear();
-            return AutoBirths::default();
+            return Vec::new();
         }
-        let mut births = AutoBirths::default();
         let hidden = state.hidden();
-        for (pane, born) in &state.auto.births {
-            if hidden.contains(pane) {
-                continue;
-            }
-            let of_session = state.sessions.get(pane).map(PaneSession::site);
-            let is_local = of_session.map_or(born.local, |site| site == PaneSite::Local);
-            if is_local && born.from.is_some_and(|from| on.contains(&from)) {
-                births.inherit.push(*pane);
-            } else if is_local || ssh_free {
-                births.offer.push(*pane);
-            } else {
-                births.barred.push(*pane);
-            }
-        }
-        births
-    }
-
-    /// The window asked the user about this pane, or said why it does not:
-    /// it is not offered again.
-    pub fn auto_offer_settled(&self, pane: u64) {
-        self.state().auto.births.remove(&pane);
+        let births = state.auto.births.iter();
+        let heirs = births.filter(|(pane, born)| {
+            // A session that is known says itself where it runs.
+            let of_session = state.sessions.get(*pane).map(PaneSession::site);
+            !hidden.contains(*pane)
+                && of_session.is_none_or(|site| site == PaneSite::Local)
+                && born.from.is_some_and(|from| on.contains(&from))
+        });
+        heirs.map(|(pane, _)| *pane).collect()
     }
 
     /// Lets a pane a client opened take auto mode over from the pane it came
@@ -186,7 +148,7 @@ impl Gate {
     /// took the first directory it was seen in, which was the home).
     pub fn inherit_auto_mode(&self, pane: u64) -> bool {
         let _turn = self.switching();
-        if !self.auto_births().inherit.contains(&pane) {
+        if !self.auto_heirs().contains(&pane) {
             return false;
         }
         let (from, start, seen) = {
@@ -204,7 +166,7 @@ impl Gate {
         let Some(from) = from else {
             return false;
         };
-        if !self.may_have_auto(pane, PaneSite::Local, None) {
+        if !self.may_have_auto(pane, PaneSite::Local, false, None) {
             return false;
         }
         let entry = AuditEntry {
@@ -220,10 +182,13 @@ impl Gate {
             site: PaneSite::Local,
             from: Some(from),
             start,
+            // Taken over from a pane, with its floor: it ends with that
+            // pane, whatever the user's one switch says.
+            open: false,
         };
         let set = self.gives(seen, |_| {
-            self.auto_births().inherit.contains(&pane)
-                && self.may_have_auto(pane, PaneSite::Local, Some(auto))
+            self.auto_heirs().contains(&pane)
+                && self.may_have_auto(pane, PaneSite::Local, false, Some(auto))
         });
         // And once more behind it: an end that came in between did not find
         // this pane among those that took it over.

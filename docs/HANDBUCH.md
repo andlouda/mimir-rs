@@ -277,7 +277,7 @@ Der Zugang wird nicht gespeichert: Nach jedem Start ist er aus. Eine Stufe, die 
 
 Die Stufen 1 und 2 gelten, sobald der Zugang an ist, außer du hast sie ausgeschaltet. Hast du einen Tresor, gilt nach dem Start höchstens Stufe 1, bis du ihn öffnest. Auf der Seite KI steht jedes Werkzeug unter seiner Stufe. Du kannst für ein einzelnes Pane eine niedrigere höchste Stufe setzen.
 
-Über den vier Schaltern stehen zwei Aktionen. "Alle Stufen einschalten" fragt einmal für alle Stufen, die aus sind, nennt jede und schaltet sie nach deinem Ja zusammen ein: alle oder keine. Passt die Frage nicht ganz ins Fenster, blättere mit dem Mausrad bis zum Ende; erst dann erscheint das Ja. "Alle Stufen ausschalten" gilt sofort und ohne Frage, für alle vier Stufen, auch für Stufe 1, und in jedem Fenster von Mimir. Sie bleiben aus, auch nach einem Neustart, bis du sie wieder einschaltest. Keine der beiden Aktionen schaltet den Zugang, und nach jedem Start von Mimir sind die Stufen 3 und 4 aus.
+Die Stufen schaltest du nicht einzeln. **"KI darf arbeiten"** (Strg+Umschalt+T, Menü eines Panes, oben auf der Seite KI) fragt einmal, nennt alles, was dafür aus ist (den Zugang und jede Stufe), und schaltet es nach deinem Ja zusammen ein: alles oder nichts. Passt die Frage nicht ganz ins Fenster, blättere mit dem Mausrad bis zum Ende; erst dann erscheint das Ja. Dann ist jedes Pane offen, das du nicht geschlossen hast, auch eines, das ein KI-Client öffnet, und gefragt wirst du dort nur noch bei der festen Liste. Fragt ein Agent im Pane selbst etwas, kann eine KI mit Enter antworten; nur Fragen, die Mimirs prüfender Hook ausgelöst hat, beantwortest allein du. Ausschalten nimmt alles zurück, was dieses Ja eingeschaltet hat, auch den Zugang. Soll eine KI **nur lesen**, lass den Schalter aus, wähle auf der Seite Einstellungen die Vorlage "Nur zusehen" und schalte unter "Details" den Zugang ein. Unter "Details zeigen" steht, welche Stufe an ist, seit wann und warum. "Alle Stufen ausschalten" steht auch dort und gilt sofort und ohne Frage, für alle vier Stufen, auch für Stufe 1, und in jedem Fenster von Mimir. Sie bleiben aus, auch nach einem Neustart, bis du sie wieder einschaltest. Nach jedem Start von Mimir sind "KI darf arbeiten" und die Stufen 3 und 4 aus.
 
 Hast du einen Tresor, muss er offen sein, damit du eine Stufe wieder einschalten kannst, die du ausgeschaltet hast, auch Stufe 1. Hast du ihn seit dem Start noch nicht geöffnet, gilt das für jede Stufe über 1.
 
@@ -304,7 +304,7 @@ Auf der Seite KI stehen die gefährlichen Muster, die dauerhaften Erlaubnisse (m
 
 Der **Entwicklermodus** gibt ganze Arten von Handlungen frei, zurzeit SSH. Er ist ab Werk aus. Ist er an, sagt das Fenster es dauerhaft.
 
-Je Pane kannst du **einfache Befehle ohne Frage** laufen lassen (Strg+Umschalt+X). Das musst du mit einem Klick bestätigen. Auf SSH-Hosts geht es nur, solange der Entwicklermodus mit dem Schalter SSH an ist.
+Den früheren Schalter **einfache Befehle ohne Frage** gibt es nicht mehr; was er tat, tut "KI darf arbeiten". War er in einem Pane noch an, gilt er dort weiter, bis du auf der Seite KI am Pane "Wieder fragen" wählst.
 
 ### Vorlagen
 
@@ -317,12 +317,12 @@ Auf der Seite **Einstellungen** wählst du mit einer Vorlage, was KI-Clients auf
 
 Mimir zeigt vorher, was sich ändert. Strengeres gilt mit dem Klick. Was öffnet, braucht ein Ja zur ganzen Liste und, wenn du einen Tresor hast, den offenen Tresor. Den KI-Zugang schaltet keine Vorlage ein. Du kannst den aktuellen Stand als eigene Vorlage speichern.
 
-### Isolierte Panes
+### Geschlossene (isolierte) Panes
 
-Ein isoliertes Pane gibt Mimir keinem KI-Client: kein Lesen, kein Tippen, keine Aufzeichnung davon. Ein Client, der darin läuft, wird abgewiesen. Clients erfahren nur, wie viele isolierte Panes es gibt.
+Im Kopf jedes Panes steht, ob es für KI **offen** oder **geschlossen** ist. Ein Klick auf "offen" schließt es sofort; ein Klick auf "geschlossen" fragt dich, bevor es wieder offen ist. Ein geschlossenes, also isoliertes Pane gibt Mimir keinem KI-Client: kein Lesen, kein Tippen, keine Aufzeichnung davon. Ein Client, der darin läuft, wird abgewiesen. Clients erfahren nur, wie viele isolierte Panes es gibt.
 
-- Isolieren: Strg+Umschalt+I oder im Kontextmenü. Das wirkt sofort.
-- Aufheben: Du bestätigst mit einem Klick in der Leiste.
+- Schließen: das Wort "offen" im Kopf des Panes, Strg+Umschalt+I oder "Für KI schließen" im Kontextmenü. Das wirkt sofort.
+- Öffnen: dieselben drei Wege. Du bestätigst mit einem Klick in der Leiste.
 - Panes eines Server-Profils beginnen isoliert.
 
 Ein Agent, den du selbst in einem isolierten Pane startest, liest dort weiter, was er liest. Die Isolation betrifft nur den Weg über Mimir.

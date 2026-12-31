@@ -71,6 +71,7 @@ fn kind_of(request: &Request) -> Kind {
         Request::Input { pane, .. }
         | Request::Paste { pane, .. }
         | Request::PasteAsText { pane, .. }
+        | Request::TalkTo { pane, .. }
         | Request::UploadToPane { pane, .. } => Kind::Text(*pane),
         Request::SealRecord { pane, isolated, .. } | Request::KeepIsolation { pane, isolated } => {
             Kind::Isolation(*pane, *isolated)
@@ -94,6 +95,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::PaneLoads { .. }
         | Request::PaneRemote { .. }
         | Request::ShellWaits { .. }
+        | Request::AgentInFront { .. }
         | Request::ShellPlace { .. }
         | Request::PaneOfProcess { .. }
         | Request::ListSessions { .. }

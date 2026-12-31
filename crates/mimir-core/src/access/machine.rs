@@ -25,7 +25,7 @@
 
 use mimir_proto::control::{Level, Levels};
 
-use super::{AccessSettings, Clicked, Gate, Yes, PANE_PERMISSION};
+use super::{AccessSettings, AutoEnd, Clicked, Gate, LevelSince, Yes, PANE_PERMISSION};
 use crate::audit::AuditEntry;
 use crate::limits::register::{Moment, Word};
 use crate::limits::{
@@ -215,9 +215,17 @@ impl Gate {
                     if state.settings.levels.allows(*level) {
                         news.push(*item);
                     }
+                    state.levels_since.remove(level);
                     state.settings.levels = with_level(state.settings.levels, *level, false);
                 }
             }
+            // The user's one switch is on only with every level, and rests on
+            // the standing approvals as every auto mode does: a text for an
+            // agent that is on its way gets no further either way.
+            if items.iter().any(|item| matches!(item, MachineItem::Level(_))) {
+                state.end_open(AutoEnd::User);
+            }
+            state.end_talks(|_| true);
             state.took_away()
         };
         self.tell(untold);
@@ -244,6 +252,9 @@ impl Gate {
     /// the end of the run (`mimir_ui::access::GateWork::log_what_is_owed`). Asks
     /// the log nothing where nothing is owed.
     pub fn log_machine_takings(&self) {
+        // What the end of the user's one switch has to take here comes first,
+        // and into the log below.
+        self.take_owed_levels();
         self.log_auto_ends();
         let items = std::mem::take(&mut self.state().unlogged);
         let mut refused = Vec::new();
@@ -337,6 +348,9 @@ impl Gate {
             if may {
                 state.settings.enabled = settings.enabled;
             }
+            if ends {
+                state.end_open(AutoEnd::User);
+            }
             (may, ends.then(|| state.took_away()))
         };
         if let (false, Some(yes)) = (may, yes) {
@@ -371,6 +385,10 @@ impl Gate {
         if !self.give_on_machine_in_turn(&gives, clicked) {
             return false;
         }
+        let since = LevelSince {
+            at: (self.clock)(),
+            by_the_user: yes.is_some(),
+        };
         let mut state = self.state();
         if let Some(yes) = yes.filter(|yes| !yes.is_last_in(&state)) {
             drop(state);
@@ -383,6 +401,8 @@ impl Gate {
         for item in levels.iter().chain(also) {
             if let MachineItem::Level(level) = item {
                 state.settings.levels = with_level(state.settings.levels, *level, true);
+                state.levels_since.insert(*level, since);
+                state.level_is_given_anew(*level);
             }
             state.noted[item.at()] = look.told.then(|| look.count(*item));
         }

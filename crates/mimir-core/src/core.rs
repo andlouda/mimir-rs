@@ -52,6 +52,7 @@ use crate::sessions_on_host;
 use crate::settings_refused::SettingsRefused;
 use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
+use crate::talk_permit::TalkPermit;
 use crate::tmux_offer;
 use crate::vault_changes::{self, VaultChange};
 use crate::vault_lock::LockTeller;
@@ -474,6 +475,12 @@ enum Envelope {
     /// With whose it is and when it came, for what of it is input
     /// (`crate::input_latch`).
     Request(Request, Stamp, oneshot::Sender<Response>),
+    /// Text and Enter for the agent of a pane, with what lets them go in
+    /// ([`talk_to`]).
+    Talk(talk_to::Wanted, oneshot::Sender<Response>),
+    /// One write of such a call: looked at once more here, where it is
+    /// written ([`talk_to`]).
+    TalkWrite(talk_to::Write, oneshot::Sender<Response>),
     /// A profile was read from the disk for a pane on its host; the core
     /// goes on with it where it left the request.
     OpenOnHost {
@@ -1169,6 +1176,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             typed_into: typed_into::TypedInto::default(),
+            talks: talk_to::Talks::default(),
             isolation: Arc::new(isolation),
             vault,
             lock_teller,
@@ -1360,6 +1368,24 @@ impl Core {
             .await
             .is_err()
         {
+            return stopped();
+        }
+        response.await.unwrap_or_else(|_| stopped())
+    }
+
+    /// [`Request::TalkTo`] for the gate, with what lets it go in: once
+    /// `permit` ends, nothing more of this call is written, however far it
+    /// is (`crate::talk_permit`).
+    pub async fn talk_to(
+        &self,
+        pane: PaneId,
+        text: Option<String>,
+        enter: bool,
+        permit: TalkPermit,
+    ) -> Response {
+        let wanted = talk_to::Wanted { pane, text, enter, permit };
+        let (reply, response) = oneshot::channel();
+        if self.envelopes.send(Envelope::Talk(wanted, reply)).await.is_err() {
             return stopped();
         }
         response.await.unwrap_or_else(|_| stopped())
@@ -1828,6 +1854,9 @@ struct State {
     begins_unproven: bool,
     /// The panes that have taken text (`core/typed_into.rs`).
     typed_into: typed_into::TypedInto,
+    /// The panes a text for an agent is on its way into
+    /// (`core/talk_to.rs`).
+    talks: talk_to::Talks,
     /// The record of the isolated panes, read only (`isolation_read.rs`).
     isolation: Arc<dyn crate::isolation_read::IsolationRecords>,
     /// The pane that is opened right now enters a session a pane ran
@@ -2227,6 +2256,8 @@ async fn serve(
         };
         match next {
             Some(Envelope::Request(request, stamp, reply)) => state.handle(request, stamp, reply),
+            Some(Envelope::Talk(wanted, reply)) => state.talk_to(wanted, reply),
+            Some(Envelope::TalkWrite(write, reply)) => state.write_of_a_talk(write, reply),
             Some(Envelope::OpenOnHost {
                 profile,
                 session,
@@ -4355,6 +4386,16 @@ impl State {
                 });
                 return;
             }
+            Request::AgentInFront { pane } => {
+                self.agent_in_front(pane, reply);
+                return;
+            }
+            Request::TalkTo { pane, text, enter } => {
+                // Asked over the wire: there is nobody who could end it.
+                let permit = TalkPermit::new();
+                self.talk_to(talk_to::Wanted { pane, text, enter, permit }, reply);
+                return;
+            }
             Request::ShellPlace { pane } => {
                 self.shell_place(pane, reply);
                 return;
@@ -5624,34 +5665,27 @@ impl State {
             Decision::Deny => {
                 counts.denied = counts.denied.saturating_add(1);
                 counts.rule = Some(verdict.rule.to_owned());
-                counts.asking = None;
             }
             Decision::Ask => {
                 counts.asked = counts.asked.saturating_add(1);
                 counts.asking = Some(verdict.rule.to_owned());
+                self.own_question_comes(pane);
             }
-            Decision::None => counts.asking = None,
+            // A call that runs beside one the user is asked about says
+            // nothing about that question, whether it is let be or denied:
+            // events end it ([`State::own_question_heard`]).
+            Decision::None => {}
         }
         begins
     }
 
-    /// An event of a pane that is no question to the user ends what the
-    /// checking hook made Claude Code ask: the user has answered, or the
-    /// agent went on. `PreToolUse` does not: the reporting hook of the
-    /// same call runs beside the checking one and may come after it.
+    /// What an event of a pane says of the question the checking hook made
+    /// Claude Code ask.
     fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent) {
-        if event.by_notice
-            || matches!(
-                event.kind,
-                AgentEventKind::AsksPermission | AgentEventKind::CallBegan
-            )
-        {
-            return;
-        }
-        if let Some(counts) = self.check_counts.get_mut(&pane) {
-            counts.asking = None;
-            // The next session may run in another mode.
-            if event.kind == AgentEventKind::SessionEnded {
+        self.own_question_heard(pane, event);
+        // The next session may run in another mode.
+        if event.kind == AgentEventKind::SessionEnded {
+            if let Some(counts) = self.check_counts.get_mut(&pane) {
                 counts.permission_mode = None;
             }
         }
@@ -9559,6 +9593,7 @@ mod peer_inside;
 mod runtimes;
 mod shell_place;
 mod start;
+mod talk_to;
 mod typed_into;
 
 #[cfg(test)]

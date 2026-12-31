@@ -260,7 +260,7 @@ fn an_isolated_pane_is_listed_and_marked_in_both_views(cx: &mut TestAppContext) 
     });
     assert_eq!(isolated, Some(vec![PaneMark::Isolated]));
     assert!(row(cx, 3).is_some());
-    assert_eq!(overview_page::marks_text(&[PaneMark::Isolated]), "isolated");
+    assert_eq!(overview_page::marks_text(&[PaneMark::Isolated]), "closed");
 
     page.update(cx, |page, cx| page.set_view(OverviewView::Agents, cx));
     cx.run_until_parked();
@@ -675,32 +675,23 @@ fn the_name_of_the_page_stands_whole_beside_the_sidebar_in_a_narrow_window(
     }
 }
 
+/// Before, this guarded that the key asks about the row with the cursor. The
+/// key and its switch are gone (31 December 2026): it guards that the key
+/// does nothing in either view, and that page and cursor stay.
 #[gpui::test]
-fn ctrl_shift_x_asks_to_switch_simple_ai_commands_for_the_row_with_the_cursor(
-    cx: &mut TestAppContext,
-) {
+fn ctrl_shift_x_asks_for_nothing_any_more(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, OverviewView::Terminals, rows());
     give_keyboard(&page, cx);
-
     cx.simulate_keystrokes("down ctrl-shift-x");
-    assert_eq!(
-        *events.borrow(),
-        [OverviewPageEvent::SimpleCommandsRequested(PaneId(2))]
-    );
-    // The page stays, with the keyboard and its cursor.
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
     assert!(has_keyboard(&page, cx));
     assert_eq!(page.read_with(cx, |page, _| page.cursor()), Some(PaneId(2)));
 
-    // In the view of the agents the same key works on its rows.
     page.update(cx, |page, cx| page.set_view(OverviewView::Agents, cx));
     cx.run_until_parked();
     give_keyboard(&page, cx);
-    let first = page.read_with(cx, |page, _| page.cursor()).expect("a row");
     cx.simulate_keystrokes("ctrl-shift-x");
-    assert_eq!(
-        events.borrow().last(),
-        Some(&OverviewPageEvent::SimpleCommandsRequested(first))
-    );
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 }
 
 #[gpui::test]
@@ -735,7 +726,7 @@ fn a_pane_whose_simple_commands_run_unasked_says_so_in_its_state(cx: &mut TestAp
 fn a_pane_of_a_server_says_server_first_in_its_state(cx: &mut TestAppContext) {
     assert_eq!(
         overview_page::marks_text(&[PaneMark::Server, PaneMark::Isolated]),
-        "server, isolated"
+        "server, closed"
     );
     let mut rows = rows();
     rows.terminals[2].marks = vec![PaneMark::Server, PaneMark::Isolated];

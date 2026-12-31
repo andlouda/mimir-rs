@@ -589,11 +589,16 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         // The panes in auto mode, why it ended last in each, and those a
         // client opened: pane numbers and fixed words, no entry of the log.
         auto_mode: _,
+        // The user's one switch: on or off, nothing of a log.
+        open: _,
+        // Since when a level is on, and by pane what named the agent that
+        // text went to, with the path the system says: no entry of the log
+        // and nothing of the text.
+        levels_since: _,
+        agents_talked_to: _,
         auto_rests: _,
         auto_ended: _,
         auto_inherit: _,
-        auto_offer: _,
-        auto_barred: _,
         // What holds, and the settings presets by id and name: no entry of
         // the log.
         presets: _,

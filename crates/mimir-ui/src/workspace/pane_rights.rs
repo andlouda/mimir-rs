@@ -95,11 +95,15 @@ impl Workspace {
                 true
             }
             AiPageEvent::PaneSimpleToggled(pane) => {
-                self.toggle_simple_commands_of(PaneId(*pane), cx);
+                self.ask_again_in(PaneId(*pane), cx);
                 true
             }
             AiPageEvent::AutoModeAllOff => {
                 self.auto_mode_all_off(cx);
+                true
+            }
+            AiPageEvent::OpenToggled => {
+                self.toggle_open_mode(cx);
                 true
             }
             // Raising a level gives a right: the gate refuses it while the

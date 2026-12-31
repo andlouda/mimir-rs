@@ -90,7 +90,7 @@ const MAY_BE_ASKED: [&str; 55] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 53] = [
+const NEVER_ASKED: [(&str, &str); 55] = [
     ("SetPaneRuntime", "the boxes of all panes to come"),
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
@@ -128,8 +128,10 @@ const NEVER_ASKED: [(&str, &str); 53] = [
     ("SetLocalRecordLevel", "the record of the agents"),
     ("KeepIsolation", "the isolation of a pane"),
     ("FromIsolatedPane", "which panes are isolated"),
-    // The gate asks these two of the core itself, never the window for a
+    // The gate asks these four of the core itself, never the window for a
     // tool (`mimir_ui::access::WindowExecutor`).
+    ("AgentInFront", "which agent sits at the terminal of a pane"),
+    ("TalkTo", "text and Enter for the agent that is proven to sit there"),
     ("ShellPlace", "where the shell of a pane stands"),
     ("PaneOfProcess", "in which pane a program runs"),
     ("SaveProfile", "the profiles"),

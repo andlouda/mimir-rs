@@ -193,6 +193,8 @@ struct FakeCore {
     /// What the core says when asked whether the shell of a pane waits at
     /// its prompt; without a word it says nothing that is an answer.
     shell_waits: Cell<Option<Option<bool>>>,
+    /// Who sits at the terminal of every pane, as the core says it.
+    in_front: RefCell<mimir_proto::InFront>,
     /// Why the core does not let a pane go, if it does not.
     detach_fails: RefCell<Option<String>>,
     /// Whether the core refuses to close a pane.
@@ -900,6 +902,9 @@ impl CoreClient for FakeCore {
                     waits: self.shell_waits.get().flatten(),
                 }
             }
+            Request::AgentInFront { .. } => Response::AgentInFront {
+                front: self.in_front.borrow().clone(),
+            },
             Request::PaneRemote { .. } => Response::PaneRemote {
                 remote: self.remote.borrow().clone(),
             },
@@ -1684,6 +1689,12 @@ fn press(setup: &mut Setup, name: &str) {
         .unwrap_or_else(|| panic!("the window shows no {name}"));
     setup.cx.simulate_click(place.center(), Modifiers::none());
     setup.cx.run_until_parked();
+}
+
+/// Folds the details of the page "AI" out: the window opens it with the one
+/// switch alone (31 December 2026), and everything else is behind this.
+fn unfold_ai(setup: &mut Setup) {
+    press(setup, "ai-details");
 }
 
 /// Clicks into a field of the profile editor and types into it.
@@ -3729,7 +3740,7 @@ fn agent_box() -> SshProfile {
 /// The word the tag of a server says, in the language of the tests.
 const SERVER_TAG: &str = "Server";
 /// The word the tag of an isolated pane says, in the language of the tests.
-const ISOLATED_TAG: &str = "isolated";
+const ISOLATED_TAG: &str = "closed";
 /// The sign that stands for it in a header too narrow for the word
 /// (owner's decision D9), with the word on hover.
 const ISOLATED_SIGN: &str = "⊘";

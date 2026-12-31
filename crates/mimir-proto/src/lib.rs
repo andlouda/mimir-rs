@@ -18,6 +18,7 @@ pub mod host_check;
 pub mod host_lines;
 mod host_sessions;
 pub mod host_truth;
+mod in_front;
 pub mod open_place;
 mod past;
 pub mod permission_mode;
@@ -33,6 +34,10 @@ pub use host_sessions::{HostSession, SessionDirectory, SessionOnHost};
 pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
+};
+pub use in_front::{
+    is_text_for_an_agent, AgentEvidence, AgentInFront, AgentProgram, InFront,
+    MOST_TEXT_FOR_AN_AGENT,
 };
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use past::{
@@ -212,6 +217,8 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::AgentInFront { pane }
+            | Request::TalkTo { pane, .. }
             | Request::ShellPlace { pane }
             | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
@@ -2247,6 +2254,31 @@ pub enum Request {
     /// process of the pane is a shell and nothing it started holds the
     /// terminal. Asked of the pane's host; a host that cannot tell says no.
     ShellWaits { pane: PaneId },
+    /// Asks which agent program sits at the terminal of the pane: alone and
+    /// reading keys, as the system of this machine proves it, or in the
+    /// foreground there as an SSH host says it now ([`AgentEvidence`] tells
+    /// the two apart). None is named while its hooks say that it waits for
+    /// an answer of the user's. No tool of the control interface leads
+    /// here. Answer: `Response::AgentInFront`.
+    AgentInFront { pane: PaneId },
+    /// Text and, with `enter`, an Enter for the agent program that is proven
+    /// to sit at the terminal of the pane (`docs/SPEC.md`, "Text und Enter an
+    /// einen Agenten"). The core proves it itself, right where it writes:
+    /// the text goes in as pasted text between the paste marks and never as
+    /// keys, and the Enter alone, on a proof of its own, once the terminal
+    /// has handed the text to the same agent. Where a proof fails or the
+    /// text was not read in time, what was not sent is not sent, and the
+    /// answer is an error with fixed words. Without text it is the Enter
+    /// alone. No tool of the control interface leads here but through the
+    /// gate, which sends it only while the user lets AI clients work.
+    TalkTo {
+        pane: PaneId,
+        /// Never with a carriage return in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default)]
+        enter: bool,
+    },
     /// Asks where the shell of the pane stands, and the home of its user:
     /// as the system of the pane's host says it of the first process of the
     /// pane, never as a program in the pane says it. For the judge of
@@ -3056,6 +3088,11 @@ pub enum Response {
     /// first process Mimir knows.
     ShellWaits {
         waits: Option<bool>,
+    },
+    /// The answer to `Request::AgentInFront`. Everything that could not be
+    /// seen is `InFront::Unknown`.
+    AgentInFront {
+        front: InFront,
     },
     /// The answer to `Request::ShellPlace`: the directory the shell stands
     /// in, and the home of its user, a second time where it leads to another

@@ -81,6 +81,25 @@ const WAITS: (Option<AgentState>, Option<WaitsFor>) =
     (Some(AgentState::Waiting), Some(WaitsFor::Permission));
 const WORKS: (Option<AgentState>, Option<WaitsFor>) = (Some(AgentState::Working), None);
 
+// Finding M2 of the review of `w-auto6`: while this says so, the core
+// proves no agent to anybody who would write to it. Fails if an open dialog
+// does not count, or if an agent that sits idle at its prompt does (then
+// every text for it would ask).
+#[test]
+fn an_open_question_is_one_for_the_user_and_an_idle_prompt_is_none() {
+    use HookEventName as E;
+    let asked = [
+        event(E::SessionStart),
+        event(E::UserPromptSubmit),
+        call(E::PreToolUse, "t1", None),
+        call(E::PermissionRequest, "t1", None),
+    ];
+    assert!(after(&asked).asks_the_user());
+    assert!(!after(&asked[..3]).asks_the_user());
+    let idle = [event(E::SessionStart), notice("idle_prompt")];
+    assert!(!after(&idle).asks_the_user());
+}
+
 // The scenario of finding A1. Fails if `change` in `hooks.rs` lets a tool
 // event end the wait again (remove `kept.cover()` at its end), or if
 // `Calls::closed` ends a question whose call it was not.

@@ -209,10 +209,6 @@ impl Workspace {
             OverviewPageEvent::Chosen(pane) => self.go_to_pane(*pane, window, cx),
             // The page keeps its view itself.
             OverviewPageEvent::ViewChosen(_) => cx.notify(),
-            // The page stays; its row says what the core decides.
-            OverviewPageEvent::SimpleCommandsRequested(pane) => {
-                self.toggle_simple_commands_of(*pane, cx)
-            }
         }
     }
 

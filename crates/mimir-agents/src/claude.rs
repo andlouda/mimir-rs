@@ -34,10 +34,10 @@
 mod hook_event;
 mod past;
 
-use mimir_proto::{AgentEvent, AgentKind};
+use mimir_proto::{AgentEvent, AgentKind, AgentProgram};
 use serde_json::{Map, Value};
 
-use crate::adapter::{Abilities, Adapter, AnswerKeys};
+use crate::adapter::{Abilities, Adapter, AnswerKeys, Recognised};
 use std::cmp::Reverse;
 
 /// The directory of the projects below the directory of Claude Code.
@@ -192,6 +192,35 @@ pub const REPORT_PYTHON: &str = include_str!("claude/report.py");
 #[derive(Debug)]
 pub struct ClaudeCode;
 
+impl Recognised for ClaudeCode {
+    fn program(&self) -> AgentProgram {
+        AgentProgram::ClaudeCode
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["claude"]
+    }
+
+    fn packages(&self) -> &'static [&'static str] {
+        &["claude-code"]
+    }
+
+    /// Seen on 31 December 2026: `~/.local/bin/claude` leads to
+    /// `~/.local/share/claude/versions/2.1.358`, and that file is what the
+    /// system names as the program of the process. The others: its npm
+    /// package, as a script and with a program for each system, and what a
+    /// package of the distribution puts in place.
+    fn installed_as(&self) -> &'static [&'static str] {
+        &[
+            ".local/share/claude/versions/#",
+            "node_modules/@anthropic-ai/claude-code/cli.js",
+            "node_modules/@anthropic-ai/claude-code-*/claude",
+            "/usr/bin/claude",
+            "/usr/local/bin/claude",
+        ]
+    }
+}
+
 impl Adapter for ClaudeCode {
     fn kind(&self) -> AgentKind {
         AgentKind::ClaudeCode
@@ -205,10 +234,6 @@ impl Adapter for ClaudeCode {
             session_files: true,
             resumes: true,
         }
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &["claude"]
     }
 
     fn event(&self, fields: Map<String, Value>) -> Option<AgentEvent> {

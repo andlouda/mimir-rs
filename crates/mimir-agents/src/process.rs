@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use mimir_proto::cut::part;
 
+use crate::adapter::adapters;
 use crate::registry::{agent_for_program, AgentKind};
 
 /// The command that lists the processes of a host: number, parent and
@@ -37,12 +38,6 @@ const GENERIC_SCRIPTS: [&str; 6] = [
     "index.mjs",
     "main.js",
     "bin.js",
-];
-/// The directories of the packages of the agents.
-const PACKAGES: [(&str, AgentKind); 3] = [
-    ("claude-code", AgentKind::ClaudeCode),
-    ("opencode", AgentKind::OpenCode),
-    ("opencode-ai", AgentKind::OpenCode),
 ];
 
 /// The most characters of the name of a program in the foreground.
@@ -262,15 +257,21 @@ pub fn agent_for_command(command: &str) -> Option<AgentKind> {
 /// whose package directory is on its path.
 fn agent_for_script(script: &str) -> Option<AgentKind> {
     let path = script.to_ascii_lowercase();
-    if !GENERIC_SCRIPTS.contains(&file_name(&path)) {
+    if !is_generic_script(&path) {
         return None;
     }
     path.split('/').find_map(|directory| {
-        PACKAGES
-            .iter()
-            .find(|(package, _)| *package == directory)
-            .map(|(_, kind)| *kind)
+        adapters()
+            .into_iter()
+            .find(|adapter| adapter.packages().contains(&directory))
+            .map(|adapter| adapter.kind())
     })
+}
+
+/// Whether the name of this script, in small letters, says nothing about
+/// whose it is.
+pub(crate) fn is_generic_script(path: &str) -> bool {
+    GENERIC_SCRIPTS.contains(&file_name(path))
 }
 
 /// The agent of a pane whose first process is `root`: that process itself,

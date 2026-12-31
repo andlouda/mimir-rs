@@ -72,6 +72,11 @@ pub enum Widening {
     /// The pane goes into auto mode: every command of AI clients runs
     /// there without a question, all but the judge's hard list.
     AutoMode { pane: u64 },
+    /// The user's one switch, "AI may work": every pane that is not isolated
+    /// goes into auto mode, those that are there and those that come, on
+    /// this machine and on SSH hosts, and text and Enter go to an agent that
+    /// is proven to read the terminal (`auto_mode::open`).
+    Open,
     /// Access for AI clients is switched on.
     AccessOn,
     /// A level is switched on.
@@ -111,6 +116,7 @@ impl Widening {
             | Widening::PaneLevelRaised { pane, .. }
             | Widening::PaneSetOn { pane, .. } => Some(*pane),
             Widening::AccessOn
+            | Widening::Open
             | Widening::LevelOn(_)
             | Widening::DeveloperOn
             | Widening::DeveloperSshOn
@@ -131,6 +137,7 @@ impl Widening {
             Widening::IsolationLifted { .. } => "isolation_lifted",
             Widening::SimpleCommandsUnasked { .. } => "simple_commands_confirmed",
             Widening::AutoMode { .. } => "auto_mode_confirmed",
+            Widening::Open => "open_mode_confirmed",
             Widening::PaneLevelRaised { .. } => "pane_level_confirmed",
             Widening::PaneSetOn { .. } => "pane_set_confirmed",
             Widening::AccessOn => "access_confirmed",
@@ -459,8 +466,13 @@ impl Gate {
             until,
             from: *from,
         });
+        let granted: Vec<Granted> = granted.collect();
+        let list: Vec<Widening> = list.into_iter().map(|(what, _)| what).collect();
+        // Before anything of it goes on: the end of the user's one switch
+        // puts back what was off.
+        self.note_what_was_off(&list);
         self.state().widenings.granted.extend(granted);
-        Ok(list.into_iter().map(|(what, _)| what).collect())
+        Ok(list)
     }
 
     /// The level the page shows right now of what this would raise; `None` for
@@ -562,6 +574,8 @@ impl Gate {
             UserChange::AutoMode { pane, on: true, .. } => {
                 (!self.state().has_auto(*pane)).then_some(Widening::AutoMode { pane: *pane })
             }
+            // The same: by the switch, whatever counts at the moment.
+            UserChange::Open { on: true } => (!self.state().is_open()).then_some(Widening::Open),
             UserChange::PaneLevel { pane, highest } => {
                 let now = self.pane_levels().get(pane).copied().unwrap_or(Level::Run);
                 (*highest > now).then_some(Widening::PaneLevelRaised {
@@ -621,6 +635,16 @@ impl Gate {
     /// another window may have raised it since, and of two raises the smaller
     /// one holds ([`Gate::lowers_after_all`]).
     pub fn begin_ticketed(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
+        let opens = matches!(change, UserChange::Open { on: true });
+        let begun = self.begin_with_grants(change, clicked);
+        // All of its list or nothing: also what went on before this step.
+        if opens && begun.is_none() {
+            self.open_came_to_nothing();
+        }
+        begun
+    }
+
+    fn begin_with_grants(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
         self.a_yes_begins();
         let grants = self.take_grants(&self.widenings_of(&change))?;
         // A change raises one level at most.

@@ -63,11 +63,9 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             "ctrl-shift-b",
             "ctrl-shift-p",
             "ctrl-shift-i",
-            // Simple AI commands unasked in the active pane, or asked again
-            // (21 December 2026).
-            "ctrl-shift-x",
-            // Auto mode of the active pane, and off in every pane (30
-            // December 2026).
+            // The one switch "AI may work", and everything off at once (30
+            // and 31 December 2026). Ctrl+Shift+X, simple AI commands
+            // unasked, went with it.
             "ctrl-shift-t",
             "ctrl-shift-alt-t",
             // The page "Verlauf" of the active pane (22 December 2026).

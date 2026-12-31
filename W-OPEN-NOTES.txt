@@ -1,0 +1,161 @@
+W-OPEN: two kinds of panes, one switch. Branch w-open on main f68b49ec. 31 Dec 2026.
+NOTHING WAS COMPILED, FORMATTED OR RUN, by any of the three writers. This is the state after the answer to
+target/m2/review-w-open.md ("fix first"). Design of the first run: target/m2/design-w-open.md.
+The third writer once typed `python3 --version` in a shell line by mistake (no output, no script, no file touched).
+
+FOR THE OWNER, TO CHECK HIS INTENT AGAINST
+Du hast zwei Arten von Panes, und im Kopf jedes Panes steht welche: offen oder geschlossen. Ein Klick auf das Wort
+schließt sofort; zum Öffnen fragt Mimir einmal. In ein geschlossenes Pane kommt keine KI, auch nicht über SSH.
+"KI darf arbeiten" (Strg+Umschalt+T, Menü, Seite "KI") fragt einmal und gilt dann für alle offenen Panes, auch für
+solche, die eine KI öffnet. Ausschalten nimmt alles zurück, was das Ja gab: Danach kommt keine KI mehr herein.
+Gefragt wirst du nur noch bei der festen Liste und bei Fragen, die Mimirs eigener prüfender Hook in einem Agenten
+auslöst; sonst schickt eine KI einem Agenten Text und Enter ohne Frage.
+
+THE REVIEW'S FINDINGS, ONE BY ONE
+H1  done  The offer per client-opened SSH pane is gone: SPEC, gate (AutoBirths.offer/barred, auto_offer_settled,
+          Born.local), window (AutoOfferSettled, AutoMode events, their bar), texts, tests. This REPLACES the earlier
+          per-pane confirmation of 30 Dec; owner's words: "Ein Schalter für alles", for all panes that are not
+          isolated, and "die App soll nicht verkompliziert werden". The question whether a client may CONNECT stays,
+          with the switch on and off. Test open_mode_off::a_pane_a_client_opens_on_a_host_...
+M1  done  Over SSH only the leader of the foreground counts, by readlink /proc/<leader>/exe on the host (script
+          RUNS_FILE, Host::runs_file) against the adapters' places; for node the script, links followed. A member
+          named ssh, sudo, gpg, an editor ... makes it unknown. on_host_tests::a_shell_called_claude_is_no_agent.
+M2  done  No answer, a cut one, a stopped agent, no exe, no stty: unknown. STRICTER THAN THE REVIEW: the rule
+          "process list and hooks" is gone also where the host itself says "front?", for it went by a name (M1).
+          The process list is not asked any more: one text costs up to 4 looks of 3 commands (was 4 of 3 to 4).
+M3  done  TalkPermit (talk_permit.rs): given by the gate in one look with what it rests on, ended in end_auto,
+          end_open and every taking on the machine. The core looks at permit, isolation and the hook's question
+          where it takes up EACH write (Envelope::TalkWrite). core/talk_to_tests.rs, open_mode_off::a_no_ends_...
+M4  done  auto_mode/given.rs: at the yes the gate notes what was off; every end of the switch (off, all off, vault,
+          run, access or a level taken) puts exactly that back; a level that was off for the MACHINE is taken there
+          again. Clients are disconnected where access goes. NOT AS ORDERED in one point: "nothing but what asks" is
+          true after a start (access off, no tool works at all). If the user had switched ACCESS on himself before,
+          levels 1 and 2 still go WITHOUT a question, as on main; making reading ask would have changed level 1 for
+          everybody and broken "Nur zusehen". SPEC lists the tools; the page says it ("ai.open_off_access").
+M5  done as far as reading goes. In tmux, where Mimir has not seen the paste marks, one line goes through tmux's own
+          marking paste; several lines are ASKED about by the gate. Whether tmux tells Mimir's terminal the mode when
+          it attaches is NOT known: hand test 1.
+Enter rule  done  Enter passes unless Mimir's own hook raised the question. The mark check_counts[pane].asking is set
+          by the verdict, before the dialog; a None or Deny of a call beside it, that call's end, and events of an
+          inner agent no longer clear it. It ends with a prompt, a new session, idle, the end of the turn, or once
+          the question was seen, is closed and no other call is open. The hook names no call, so it errs long: after
+          a refused question the next text of a client asks once. With the checking hook but WITHOUT the reporting
+          ones it never ends in that session (asks). The tag "Mimir asks" in the window lasts as long.
+L1  text corrected (SPEC, talk_to.rs); not closed. L2 said in SPEC. L3, L4 done: the switch is on only with access and
+    all levels. L5 done (line with the number above the fold). L6 done (Ask::Talked). L7 done for Claude Code
+    (.local/share/...); node_modules in a project still passes, as SPEC says. L8 measure.
+Reading only  one line on the page, no switch: switch off, preset "Nur zusehen", access on under "Details".
+NOT DONE  LevelToggled(_, true) and SimpleCommands{on: true} in main.rs (dead, not open); the asked-aside path of a
+    converted line has no test; RUN_POINTER's wording; Widening/UserChange::AutoMode stay in the core (its tests and
+    the heirs use them), no window sends them.
+
+EVIDENCE PER KIND OF PANE (docs/SPEC.md, "Text und Enter an einen Agenten")
+ local                     /proc proof: installed path, alone at the terminal, raw keys  -> pane_talking:proof:<path>
+ SSH + tmux, or bare with  leader of the foreground, asked anew at each look: its exe at an installed place,
+ the mark of its shell     terminal -icanon -echo -isig                                  -> pane_talking:host
+ SSH, anything else        unknown: judged as a command if the shell waits, else asks
+
+EVERY REMOVED CONTROL
+- Page "AI": the four switches of the levels; "Switch all levels on".
+- "Simple commands unasked", switching ON (Ctrl+Shift+X in window and overview, menu, page "AI").
+- Auto mode of a single pane by key and menu; now also the bar about a pane a client opened.
+STILL THERE: "Switch all levels off"; highest level per pane and per client; "Ask again"; access, sets, rules, developer
+mode, presets, seals.
+
+GUARDS, MAIN -> HERE
+two-windows protection, later-no, Seen   equal; Open goes through begin_ticketed/gives like AutoMode
+ticket / lift bar / asking-bar guard     equal; one list ticket more
+all of a list or nothing                 stronger: a part that went on goes off if the switch does not
+isolation, its record, seals, bar        equal; it now also stops a text on its way
+isolated pane unreachable                equal; TalkTo and AgentInFront refuse it in the core as well
+question before auto mode in a client's  REMOVED by the owner's ruling (one switch); connecting still asks
+  pane on an SSH host
+SSH panes need the developer mode        CHANGED by the owner: not while the one switch is on
+K1 client keys, client highest level     equal
+vault, SSH key files, Mimir's places     equal; also for a line with Enter (refused before it is a command)
+vault locked ends auto mode              equal, and takes access and levels back that the switch gave
+hard list for shell lines                equal, now also for write_text "line\r" (main: always asked)
+Enter / text with Enter always asks      CHANGED by the owner: unasked to an agent in an open pane, and one line at a
+                                         prompt off the list
+who answers the checking hook's question equal: only the user, in Mimir's window (main: every Enter asked)
+the agent's own dialogs                  CHANGED by ruling: a client may answer them with Enter
+mark "the hook asks" (window)            stronger: calls beside it do not clear it
+text with line breaks, control chars     equal: asks at a shell; line feeds alone go to an agent as a paste
+switching off                            stronger than main's per-pane off: access and levels go too
+levels checked in the core and tools     equal; levels 3/4 off after a start equal
+a no can always be given                 equal
+standing approvals rest -> asks          equal; also stops a text on its way
+hooks do not follow                      equal
+lineage::bounded (8 places)              equal
+mimir mcp ends with its pane             restored in effect (input_end.rs)
+log: no command text, no message text    equal
+the window says that a client wrote      equal again (L6)
+what the bar says it allows and keeps    lift.auto_local/auto_host went with their bar; the limits they named (script,
+                                         box, log, the user's rights) stand in lift.open_then now
+
+TESTS CHANGED IN THIS ROUND (what each guarded -> guards now)
+core auto_mode_ends.rs: a_pane_on_a_host_is_offered_or_barred_... -> a_pane_on_a_host_takes_nothing_over; two others lost
+  only their lines about the offer (auto_births().inherit is auto_heirs()).
+core on_host_tests.rs: rewritten. "The host cannot read the terminal: it still says who is in front" and "list and
+  hooks have to agree" pinned M2 and are turned round.
+core host/front.rs: leader instead of members; a listing without its leader says nothing.
+agents front.rs: a_host_names_an_agent_by_its_command_line DELETED with agent_named.
+ui workspace_auto_mode.rs: a_pane_that_is_offered_..., a_barred_pane_... DELETED (no offer);
+  a_pane_on_a_host_is_told_as_one_and_a_clients_is_asked_about -> ..._and_nobody_is_asked_about_it;
+  the_bar_says_who_opened_the_pane_and_when_... -> the_bar_says_when_the_vault_locks; all_off_...: one bar;
+  the_bar_says_what_it_allows...: the words of the one bar.
+NEW: core/talk_to_tests.rs, open_mode_off.rs, open_mode.rs (one), ai_page_folded.rs, workspace_said.rs (one).
+(The changes of the round before stand in the history of this file, commit 1718961c.)
+
+COMPILE DOUBTS OF THIS ROUND
+- access.rs carry(): the match with `permit` moved in two arms and looked at in the guard of a third.
+- births.rs auto_heirs: the filter over (&u64, &Born) and `hidden.contains(*pane)`.
+- auto_mode.rs: private fields of AutoPanes used in given.rs; machine::with_level through super::super.
+- core/talk_to.rs: sent() takes a closure for the envelope; its future has to be Send.
+- talk_to_tests.rs: a Host around LocalHost; `Envelope` and `envelopes` from a grandchild module.
+- confirm_lift.rs: the arm `Widening::Open | Widening::AutoMode { .. }`.
+- unused imports: core.rs, ui auto_mode.rs, workspace_auto_mode.rs. cargo fmt will reflow much.
+OF BEFORE: Condvar::wait_timeout (per_pane.rs); InFront no longer Copy; capture_any_mouse_down in pane_access.rs.
+
+LEAD MUST RUN
+cargo fmt; clippy -D warnings; mimir-agents front; mimir-proto wire_format; mimir-core unit (agent_front*, host::front,
+core::talk_to, hooks::calls, lineage, ssh, mcp, talk_mark), open_mode, open_mode_off, open_shell_line, auto_mode*,
+all_levels, machine_levels, widening*, presets*, core, run_command, access, audit*, mcp*, hooks_ssh, record_hooks;
+mimir-ui all workspace_*, ai_page*, access, kept_places, page_layout, audit_page, overview_page, terminal_menu, shortcuts,
+without_mouse, parity, locales, isolation_texts, sidebar_width.
+MAY BE RED, LOOK FIRST: heights in page_layout / ai_page (one line more on the page); the bar of the switch is longer (does
+the yes still come at 640x480, after scrolling); header tests that count tags; talk_to_tests on a loaded Pi (700 ms).
+COUNTER-CHECKS (take out, see red)
+ 1 end_open: take_back                          -> open_mode_off::every_end_of_the_switch_...
+ 2 end_auto: end_talks                          -> open_mode_off::a_no_ends_what_lets_...  ("closed")
+ 3 write_of_a_talk: each of its three looks     -> talk_to_tests; permit/isolation may stay green because `proven` looks
+                                                   as well: take both out together
+ 4 checked(): `asking = None` for None / Deny    -> talk_to_tests::a_call_beside_it_...
+ 5 try_open: is_whole                           -> open_mode_off::the_switch_is_on_with_all_of_it_...
+ 6 on_host::who: agent_installed by name         -> on_host_tests::a_shell_called_claude_is_no_agent
+ 7 on_host::who: reads_keys                     -> on_host_tests::what_the_host_does_not_say_...
+ 8 shell_line: is_open_pane always true         -> open_shell_line::only_in_an_open_pane
+ 9 shell_line: skip self.judge(tool)            -> maybe none: add a test (review, "Green with the guard taken out")
+
+BY HAND, BUILT PROGRAM (headless), instance of its own, never the user's data
+1 M5, tmux after a restart. Pane in tmux on this machine, Claude Code in it, switch on. a) write_text "eins\r": arrives,
+  submitted, no question. b) End Mimir, start it again on the same data, open the vault if there is one, switch on; type
+  NOTHING in the pane. c) write_text "zwei\r": expected submitted, no question. d) write_text "drei\nvier\r": either
+  submitted as ONE message (tmux told us the mode) or Mimir asks; never two messages, never an error. Note which.
+  e) The same with OpenCode (alternate screen) and Codex.
+2 TalkTo over a real sshd on 127.0.0.1 (tests/agent_ssh.rs has the tools), once with and once without tmux on the "host".
+  a) A copy of `head -c` at <home>/.local/share/claude/versions/1 behind `stty raw -echo; printf '\033[?2004h'`:
+  write_text "hello\r" writes ESC[200~hello ESC[201~ CR, no question, log pane_talking:host. b) cp /bin/bash ./claude;
+  ./claude: write_text "sudo true\r" asks or is a run_command, NEVER pane_talking:host. c) Ctrl+Z the agent: asks.
+  d) Cut the control connection (ssh -O exit) between two calls: asks. e) Close the pane within 700 ms after the text
+  is seen: no CR arrives. f) Time one call on a slow link (L8).
+3 The script RUNS_FILE under dash, bash and busybox sh, for a program, for `node /usr/bin/codex` and for a dead number.
+4 Claude Code with Mimir's hooks: its own "edit this file?" + send_enter passes; `rm x` + send_enter asks in Mimir's
+  window; `rm x` and `ls` in one message: still asks; after your own yes in the pane send_enter passes again.
+5 Off: a connected client is cut, access and levels 3/4 are off on the page; on again works with one yes. Then with
+  access switched on under "Details" first: off leaves access on.
+6 The page folded and the bar of the switch at 640 and 1200 px, German and English.
+
+QUESTION FOR THE OWNER
+Der Tresor sperrt sich nach einer Weile von selbst; damit geht jetzt auch der Zugang wieder aus, den "KI darf arbeiten"
+gab, und verbundene KIs werden getrennt. Ist das recht?

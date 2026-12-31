@@ -52,6 +52,11 @@ impl Gate {
         self.finish(self.begin_unticketed(UserChange::AutoMode { pane, site, on }))
     }
 
+    /// [`Gate::set_open`], also for switching it on.
+    pub fn set_open_unticketed(&self, on: bool) -> bool {
+        self.finish(self.begin_unticketed(UserChange::Open { on }))
+    }
+
     /// [`Gate::set_pane_level`], also for raising it.
     pub fn set_pane_level_unticketed(&self, pane: u64, highest: Level) -> bool {
         self.finish(self.begin_unticketed(UserChange::PaneLevel { pane, highest }))

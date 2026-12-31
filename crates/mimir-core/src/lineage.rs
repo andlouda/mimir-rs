@@ -18,6 +18,10 @@
 
 use std::io::Read;
 
+mod per_pane;
+
+pub(crate) use per_pane::bounded_in;
+
 /// How many processes an ancestry may have.
 pub(crate) const MAX_ANCESTRY: usize = 64;
 

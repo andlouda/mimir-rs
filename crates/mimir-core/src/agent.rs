@@ -235,7 +235,7 @@ pub(crate) fn with_hook_state(
 /// How long the whole question for the remote of a pane may take, over
 /// every process and Git. A host that does not answer in that time makes
 /// nothing known.
-const REMOTE_PATIENCE: Duration = Duration::from_secs(8);
+pub(crate) const REMOTE_PATIENCE: Duration = Duration::from_secs(8);
 
 /// Answers [`mimir_proto::Request::PaneRemote`] for a pane whose first
 /// process is `root`: the Git remote `origin` of the directory the pane

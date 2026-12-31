@@ -378,7 +378,9 @@ use mimir_proto::control::{
     MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::hidden::is_hidden;
-use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
+use mimir_proto::{
+    forward_problem, AgentState, InFront, PaneAgent, PortForward, FORWARD_DEFAULT_HOST,
+};
 use mimir_term::links::is_web_link;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -399,6 +401,7 @@ use crate::seal::beside::later_no::LaterNo;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
+use crate::talk_permit::TalkPermit;
 
 mod answer_way;
 mod apply_preset;
@@ -412,6 +415,7 @@ mod elsewhere;
 mod held_up;
 mod hops;
 mod kept_limits;
+mod level_since;
 mod levels;
 mod limits;
 mod local_mode;
@@ -445,9 +449,13 @@ pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub(crate) use auto_mode::hooks_may_leave_out;
 pub use auto_mode::{
-    names_from_pane, use_gate_for_hooks, AutoBirths, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS,
+    names_from_pane, use_gate_for_hooks, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS,
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
+};
+pub use level_since::LevelSince;
+pub use auto_mode::{
+    is_talk, read_talk_mark, TalkMark, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING,
 };
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
@@ -683,6 +691,8 @@ const PANE_LEVEL_LOW: &str = "The user lets AI clients use this pane only up to 
 /// For text that may go in only as pasted text where the window cannot
 /// paste it so.
 const NO_PASTE: &str = "Mimir could not write the text as pasted text, so it wrote nothing.";
+/// What a client is told where nothing can hand text to an agent.
+const NO_TALK: &str = "Mimir could not hand this to the agent in the pane, so it sent nothing.";
 const NOT_CONFIRMED: &str = "The user did not confirm the action.";
 const ENTER_NOT_CONFIRMED: &str = "The user did not confirm the action. Enter asks every time, in \
      auto mode too; send a command with run_command instead.";
@@ -1670,8 +1680,19 @@ pub trait Executor: Send + Sync + 'static {
     /// Whether the shell of the pane waits at its prompt, as its host says
     /// (`mimir_proto::Request::ShellWaits`). `None` if nobody can tell;
     /// the gate then refuses `Tool::RunCommand`. The default cannot tell.
+    ///
+    /// `Some(false)` is no proof of anything: a host that cannot tell says
+    /// it as well. Only `Some(true)` may let something through.
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
         Box::pin(async { None })
+    }
+
+    /// Which agent sits at the terminal of the pane, as the system of this
+    /// machine proves it or an SSH host says it now
+    /// (`mimir_proto::Request::AgentInFront`). Only `InFront::Agent` may let
+    /// something through. The default cannot tell.
+    fn agent_in_front(&self, _pane: u64) -> Reply<'_, InFront> {
+        Box::pin(async { InFront::Unknown })
     }
 
     /// The line at the cursor of the pane as its screen shows it, for the
@@ -1730,6 +1751,25 @@ pub trait Executor: Send + Sync + 'static {
         Box::pin(async { Err(fixed(RefusalCode::Busy, NO_PASTE)) })
     }
 
+    /// Sends text and, with `enter`, an Enter to the agent program that is
+    /// proven to sit at the terminal of the pane
+    /// (`mimir_proto::Request::TalkTo`): the core proves it where it writes,
+    /// sends the text as pasted text and the Enter alone, once the text was
+    /// read. Without text it is the Enter alone. The gate calls it in the
+    /// place of `carry_out` where it let the call through on that proof
+    /// (`auto_mode::talking`). `permit` ends where the user takes back what
+    /// the call rests on: whoever writes looks at it right before each write,
+    /// and nothing more goes in then. The default sends nothing and refuses.
+    fn talk_to(
+        &self,
+        _pane: u64,
+        _text: Option<String>,
+        _enter: bool,
+        _permit: TalkPermit,
+    ) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Err(fixed(RefusalCode::Busy, NO_TALK)) })
+    }
+
     /// Whether the forward of this profile on this port of this machine,
     /// as it stands now, is one a client opened (`add_forward`) and that
     /// nobody has ended or replaced since. The gate lets a client end
@@ -1751,14 +1791,29 @@ enum Unasked {
     /// A key that only moves or edits there
     /// ([`NamedKey::is_inert_at_a_prompt`]).
     Prompt,
+    /// Text, a key or Enter for an agent that is proven to read the
+    /// terminal of this pane, while the user lets AI clients work
+    /// (`auto_mode::talking`). The one of the three that also lets a call
+    /// of level 4 through.
+    Talking,
 }
 
 impl Unasked {
-    /// What the audit entry says of it. Both rest on the same proof; how
-    /// the text went in is no reason of its own.
+    /// What the audit entry says of it. The first two rest on the same
+    /// proof; how the text went in is no reason of its own.
     fn word(self) -> &'static str {
         match self {
             Unasked::Paste | Unasked::Prompt => SHELL_PROMPT,
+            Unasked::Talking => PANE_TALKING,
+        }
+    }
+
+    /// What a client is told where the proof no longer holds right before
+    /// the call is carried out.
+    fn gone(self) -> &'static str {
+        match self {
+            Unasked::Paste | Unasked::Prompt => PROMPT_GONE,
+            Unasked::Talking => auto_mode::TALKING_GONE,
         }
     }
 }
@@ -1768,6 +1823,8 @@ struct State {
     /// What this run has on. What of it is in force the register of what the
     /// user took away says as well: [`Gate::settings`], never this.
     settings: AccessSettings,
+    /// Since when each level is on (`level_since`), for the page "AI" alone.
+    levels_since: BTreeMap<Level, LevelSince>,
     /// How often each of it was taken when it went on (`machine`).
     noted: machine::Noted,
     /// What was taken on the machine and is not in the log yet
@@ -1976,6 +2033,10 @@ pub enum UserChange {
     /// where none has it yet and a yes still waits for its turn (finding M4
     /// of the review of `cee393bc`).
     AutoModeAllOff,
+    /// [`Gate::set_open`]: the user's one switch, "AI may work". With it
+    /// every pane that is not isolated is in auto mode
+    /// (`auto_mode::open`).
+    Open { on: bool },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
     /// One switch of the developer mode, as the page "AI" has it pressed.
@@ -2031,6 +2092,7 @@ impl UserChange {
             UserChange::SimpleCommands { on, .. }
             | UserChange::AutoMode { on, .. }
             | UserChange::PaneSet { on, .. } => !on,
+            UserChange::Open { on } => !on,
             UserChange::Developer(mode) => !mode.on || !mode.ssh || mode.off_at_start,
             // What `begin` makes of it is asked, never this.
             UserChange::DeveloperSwitch(switch, on) => {
@@ -2202,6 +2264,7 @@ impl Gate {
             clock: Arc::new(clock),
             state: Arc::new(Mutex::new(State {
                 settings: AccessSettings::default(),
+                levels_since: BTreeMap::new(),
                 noted: machine::Noted::default(),
                 unlogged: Vec::new(),
                 told_missing: Vec::new(),
@@ -2298,6 +2361,8 @@ impl Gate {
             let untold = {
                 let mut state = self.state();
                 state.settings.enabled = false;
+                // Without access nothing works, and the switch says so.
+                state.end_open(AutoEnd::User);
                 state.took_away()
             };
             self.tell(untold);
@@ -2445,12 +2510,22 @@ impl Gate {
             UserChange::AutoMode { pane, on, .. } => {
                 if !on {
                     state.end_auto(*pane, AutoEnd::User);
+                    // And the user's one switch does not take it again.
+                    state.declines_open(*pane);
                 }
                 None
             }
             // In one look, with what was to take it over.
             UserChange::AutoModeAllOff => {
                 state.end_all_auto();
+                None
+            }
+            // In memory alone as well: off is whole here, with every pane
+            // that was open by it.
+            UserChange::Open { on } => {
+                if !on {
+                    state.end_open(AutoEnd::User);
+                }
                 None
             }
             UserChange::Developer(mode) => (!mode.on || !mode.ssh).then(|| {
@@ -2596,6 +2671,8 @@ impl Gate {
                 *on && self.switch_auto_on(*pane, *site, begun.seen)
             }
             UserChange::AutoModeAllOff => true,
+            // Off is whole since the click; the log hears of it below.
+            UserChange::Open { on } => *on && self.switch_open_on(begun.seen),
             UserChange::SimpleCommands { pane, site, on } => {
                 if *on {
                     self.switch_simple_on(*pane, *site, begun.seen)
@@ -2658,8 +2735,13 @@ impl Gate {
                 true
             }
         };
-        // Whichever change ended auto mode of a pane, here its entry is made.
-        self.log_auto_ends();
+        // Whichever change ended auto mode of a pane, here its entry is made;
+        // and where it ended the user's one switch, a level is taken again
+        // that the user had taken before it.
+        match &begun.change {
+            UserChange::Open { .. } | UserChange::AutoModeAllOff => self.log_machine_takings(),
+            _ => self.log_auto_ends(),
+        }
         // What is written down now says it itself.
         if let Some(number) = begun.taken {
             self.state().taken.remove(&number);
@@ -4403,6 +4485,19 @@ impl Gate {
             }
         }
 
+        // Where the user lets AI clients work, one line with its Enter at the
+        // prompt of a shell is a command from here on (`auto_mode::shell_line`).
+        // The log keeps the name the client called it by.
+        let command = self.as_a_command(&tool).await;
+        let tool = match command {
+            Ok(command) => command.unwrap_or(tool),
+            Err(refusal) => {
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
+                return Err(refusal);
+            }
+        };
+
         // Step 4c: a command, a text or the line before Enter is judged
         // before anything is recorded as allowed or asked.
         let judged = match self.judge(&tool).await {
@@ -4432,6 +4527,10 @@ impl Gate {
         // without a question is named in its entries, and so is what let
         // text or a key through.
         let permission = self.permission_for(&record, &tool, judged.as_ref());
+        // What a permission lets through anyway does not hang on talking:
+        // it is carried out as it was before there was such a switch.
+        let unasked = unasked.filter(|way| *way != Unasked::Talking || permission.is_none());
+        let talks = unasked == Some(Unasked::Talking);
         // Or the user said yes to this very call, which did not wait for it
         // (`auto_mode::asked`): used up here, whatever becomes of the call.
         record.answered = match permission {
@@ -4452,7 +4551,13 @@ impl Gate {
         record.allowed_by = permission
             .clone()
             .or_else(|| answered.then(|| ANSWERED_BEFORE.to_owned()))
-            .or_else(|| unasked.map(|unasked| unasked.word().to_owned()))
+            .or_else(|| {
+                unasked.map(|way| match way {
+                    // With what named the agent there.
+                    Unasked::Talking => self.talk_word(&tool),
+                    way => way.word().to_owned(),
+                })
+            })
             .or_else(|| {
                 opening
                     .as_ref()
@@ -4462,7 +4567,7 @@ impl Gate {
         // Whether the user is asked: a call of level 4 that nothing covers,
         // an address on a host that is not allowed, and text or a key of
         // level 3 where the pane is not proven to wait for it.
-        let asks = (tool.level() == Level::Run && permission.is_none() && !answered)
+        let asks = (tool.level() == Level::Run && permission.is_none() && !answered && !talks)
             || opening.as_ref().is_some_and(|opening| opening.ask)
             || (types_into_pane(&tool) && unasked.is_none())
             || self.ends_a_forward_of_the_users(&record, &tool).await;
@@ -4532,6 +4637,9 @@ impl Gate {
         let client = (record.connection != 0).then(|| record.client_key());
         let opener = client.clone().filter(|_| opens_pane(&tool));
         let counted = Arc::clone(&self.state);
+        // Given in one look with what it rests on, and ended with it.
+        let talks_to = tool.pane().filter(|_| unasked == Some(Unasked::Talking));
+        let permit = talks_to.and_then(|pane| self.state().permit_to_talk(pane));
         Carrying::new(
             Box::pin(async move {
                 // From here on the window may have been told.
@@ -4541,6 +4649,27 @@ impl Gate {
                     // pasted text or not at all, never as keys.
                     (Tool::WriteText { pane, text }, Some(Unasked::Paste), _) => {
                         executor.write_as_paste(pane, text).await
+                    }
+                    // Let through because an agent is proven to read the
+                    // terminal: the core proves it again where it writes,
+                    // and never sends a text and its Enter in one piece.
+                    (Tool::WriteText { pane, text }, Some(Unasked::Talking), _) => {
+                        match (auto_mode::text_and_enter(&text), permit) {
+                            (Some((body, enter)), Some(permit)) => {
+                                let body = body.map(str::to_owned);
+                                executor.talk_to(pane, body, enter, permit).await
+                            }
+                            _ => Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE)),
+                        }
+                    }
+                    (Tool::SendEnter { pane, .. }, Some(Unasked::Talking), _) => match permit {
+                        Some(permit) => executor.talk_to(pane, None, true, permit).await,
+                        None => Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE)),
+                    },
+                    // A key goes the way of every key, but not on a permit
+                    // that is over.
+                    (_, Some(Unasked::Talking), _) if permit.is_none() => {
+                        Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE))
                     }
                     // Where the pane it comes from stands.
                     (tool, _, Some(directory)) => executor.open_in(tool, directory).await,
@@ -4983,6 +5112,11 @@ impl Gate {
             open.allowed_by_the_user(way);
             answered = Some((verdict, only_once, words, sets, isolations, clicked));
         }
+        // Where clients may talk to an agent one call types after the other,
+        // and everything below is looked at in its turn.
+        let turn = self
+            .turn_to_type(&tool, unasked == Some(Unasked::Talking))
+            .await;
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
@@ -5112,7 +5246,19 @@ impl Gate {
         // is told (finding L1 of the audit of 24 December 2026).
         if let Some(way) = unasked {
             if self.unasked(&tool).await != Some(way) {
-                return Err(fixed(RefusalCode::Invalid, PROMPT_GONE));
+                return Err(fixed(RefusalCode::Invalid, way.gone()));
+            }
+            // The host was asked for that, which may take seconds: access,
+            // the level and the client are looked at behind it (finding M6
+            // of the review of `w-auto5`).
+            self.check_call(record.connection, &tool).await?;
+            // Last, with nothing waited for behind it.
+            let is_in_doubt = tool
+                .pane()
+                .is_some_and(|pane| self.state().is_in_doubt(pane));
+            let still = way != Unasked::Talking || self.may_talk(&tool);
+            if is_in_doubt || !still {
+                return Err(fixed(RefusalCode::Invalid, way.gone()));
             }
         }
         // What the window says it changed is held against the call as the
@@ -5125,7 +5271,9 @@ impl Gate {
             auto_mode::Born::default()
         };
         self.goes_into_a_pane(&tool);
-        let carried = self.carry(record, tool, unasked, born, open).await?;
+        let carried = self.carry(record, tool, unasked, born, open).await;
+        self.has_typed(turn);
+        let carried = carried?;
         // What was read of a pane is held back below if the pane is isolated
         // by now, also in another window.
         if !matches!(expected, Expected::Done | Expected::Opened) {
@@ -5767,6 +5915,13 @@ impl Gate {
     /// on. A shell without that mode is asked for, and so is a key that
     /// does more at a prompt than move or edit.
     async fn unasked(&self, tool: &Tool) -> Option<Unasked> {
+        // The user lets clients talk to one agent in this pane, and that
+        // agent is proven to read the terminal: the one proof that also lets
+        // Enter and a text with line breaks through. It never holds together
+        // with the proof below, which needs the shell at its prompt.
+        if self.talking_lets(tool).await {
+            return Some(Unasked::Talking);
+        }
         if !types_into_pane(tool) {
             return None;
         }

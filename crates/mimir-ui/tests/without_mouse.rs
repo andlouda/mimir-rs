@@ -47,7 +47,7 @@ const ACTIONS: [(&str, Way); 2] = [
 ];
 
 /// The clicks and gestures.
-const CLICKS: [(&str, Way); 58] = [
+const CLICKS: [(&str, Way); 59] = [
     ("pointer:click-pane", Action("workspace::FocusLeft")),
     ("click:agent-tab", Action("agent_tabs::NextAgent")),
     ("click:agent-tabs.more-waiting", Action("sidebar::Activate")),
@@ -81,6 +81,7 @@ const CLICKS: [(&str, Way); 58] = [
     ("click:close-question.close", Keys),
     ("click:close-question.detach", Keys),
     ("click:close-question.cancel", Keys),
+    ("click:header.access", Action("workspace::ToggleIsolation")),
     (
         "click:header.agent-panel",
         Action("workspace::ToggleAgentPanel"),

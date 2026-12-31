@@ -218,14 +218,17 @@ impl Gate {
 
     /// Something of a client is about to go into a pane: no yes to another
     /// line waits in it any more. The yes this call itself came with is used
-    /// up already.
+    /// up already. And whoever may talk there unasked waits after it
+    /// ([`super::talking`]).
     pub(in crate::access) fn goes_into_a_pane(&self, tool: &Tool) {
         if let Tool::RunCommand { pane, .. }
         | Tool::WriteText { pane, .. }
         | Tool::SendEnter { pane, .. }
         | Tool::SendKey { pane, .. } = tool
         {
-            self.state().void_answers_in(*pane);
+            let mut state = self.state();
+            state.void_answers_in(*pane);
+            state.is_typed_into(tool);
         }
     }
 
