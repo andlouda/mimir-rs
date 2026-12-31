@@ -844,8 +844,6 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         auto_rests: false,
         auto_ended: Default::default(),
         auto_inherit: Vec::new(),
-        auto_offer: Vec::new(),
-        auto_barred: Vec::new(),
         developer_withheld: false,
         seals: None,
         // Levels that wait, and the one word why: no entry of the log.
@@ -893,6 +891,7 @@ fn the_parts_stand_in_the_order_they_are_read_in_a_readable_column(cx: &mut Test
         "ai-open-says",
         "ai-open",
         "ai-open-help",
+        "ai-open-read-only",
         "ai-access",
         "ai-level-1",
         "ai-level-2",

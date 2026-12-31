@@ -1,33 +1,23 @@
-//! Auto mode of a pane, switched by the user (docs/SPEC.md, "Automodus
+//! Auto mode of the panes as the window shows it (docs/SPEC.md, "Automodus
 //! eines Panes"): every command an AI client sends there with
 //! `run_command` runs without a question, all but the hard list.
 //!
-//! The switch lives in the core's gate, in memory, for this run. The
-//! window only asks for it, as the user, with
-//! [`WorkspaceEvent::AutoMode`]: with Ctrl+Shift+T for the active pane and
-//! from the menu of a pane. Switching it on never happens at one key press
-//! or click: the bar of `confirm_lift` asks first and says what it allows.
-//! Switching it off happens at once, whatever the vault says, and so does
-//! switching it off everywhere ([`WorkspaceEvent::AutoModeAllOff`]:
+//! It lives in the core's gate, in memory, for this run, and the user has
+//! one switch for it in every pane that is not isolated (`open_mode`). There
+//! is no question and no key for a single pane. Off everywhere happens at
+//! once, whatever the vault says ([`WorkspaceEvent::AutoModeAllOff`]:
 //! Ctrl+Shift+Alt+T, the menu, the page "AI"). What the gate says afterwards
 //! comes back in the state of AI access ([`AiState::auto_mode`]), and only
 //! that is shown: a mark in the header that never gives way, in the sidebar
 //! and on the overview, and a line at the bottom of the window when it
 //! changes, with the reason where it was not this key ([`AiState::auto_ended`]).
 //!
-//! The window does not ask where the gate would refuse anyway (an isolated
-//! pane, a vault that is there and not open, a pane on an SSH host while
-//! the developer mode with its switch SSH is off) and says why instead.
-//! The gate checks all of it itself all the same.
-//!
-//! A pane an AI client opened: the gate says which of them take auto mode
-//! over from the pane they come from ([`AiState::auto_inherit`]; the window
-//! only says "now", the gate decides and logs it), about which the user is
-//! asked once ([`AiState::auto_offer`]), and for which no yes could come to
-//! anything ([`AiState::auto_barred`]: a line says why, and no bar comes).
+//! Of the panes an AI client opened the gate says which take auto mode over
+//! from the pane they come from ([`AiState::auto_inherit`]; the window only
+//! says "now", the gate decides and logs it).
 
 use gpui::Context;
-use mimir_core::access::{AutoEnd, PaneSite, Widening};
+use mimir_core::access::{AutoEnd, PaneSite};
 use mimir_core::seal::SealState;
 use mimir_proto::{PaneId, Request, Response, VaultAutoLock, VaultLocking};
 use rust_i18n::t;
@@ -81,29 +71,6 @@ impl Workspace {
             .or_else(|| self.simple_commands_tag(pane))
     }
 
-    /// What the bar says before auto mode goes on: that a client opened the
-    /// pane, where one did; what it lets through and what it keeps; and when
-    /// the vault locks by itself, for auto mode of every pane ends with that
-    /// (finding M4 of the second review). Fixed words, a pane number and a
-    /// number of minutes: nothing a client wrote.
-    pub(super) fn auto_lift_words(&self, pane: PaneId) -> String {
-        let by_a_client = self
-            .auto_settled
-            .contains(&pane.0)
-            .then(|| t!("lift.auto_opened_by_client", pane = pane.0).into_owned());
-        let what = if self.is_local_pane(pane) {
-            t!("lift.auto_local", pane = pane.0)
-        } else {
-            t!("lift.auto_host", pane = pane.0)
-        };
-        let said = [
-            by_a_client,
-            Some(what.into_owned()),
-            vault_lock_words(self.vault_auto_lock, self.ai_state.seals),
-        ];
-        said.into_iter().flatten().collect::<Vec<_>>().join(" ")
-    }
-
     /// The core said how the vault locks itself: the bar and the page "AI"
     /// say it before the user relies on auto mode.
     pub(super) fn vault_locks_by_itself(&mut self, locking: &VaultLocking, cx: &mut Context<Self>) {
@@ -147,61 +114,6 @@ impl Workspace {
         }
     }
 
-    /// Asks the gate to switch auto mode of a pane the other way round from
-    /// what it said last. Where the gate would refuse, the window says why
-    /// and asks nothing.
-    pub(super) fn toggle_auto_mode_of(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        if !self.panes.contains_key(&pane) {
-            return;
-        }
-        let site = self.site_of(pane);
-        if self.in_auto_mode(pane) {
-            // A no: at once, without a question and before anything that
-            // could stand in its way is looked at.
-            cx.emit(WorkspaceEvent::AutoMode {
-                pane,
-                on: false,
-                site,
-            });
-            return;
-        }
-        if let Some(why) = self.no_auto_mode_for(pane) {
-            self.note = Some(why);
-            cx.notify();
-            return;
-        }
-        let auto = Widening::AutoMode { pane: pane.0 };
-        if !self.lift_is_confirmed(&auto) {
-            self.ask_to_lift(auto, None, cx);
-            return;
-        }
-        cx.emit(WorkspaceEvent::AutoMode {
-            pane,
-            on: true,
-            site,
-        });
-    }
-
-    /// Why the gate would not put this pane into auto mode now, in words;
-    /// `None` where nothing the window knows stands in the way.
-    fn no_auto_mode_for(&self, pane: PaneId) -> Option<String> {
-        if self.isolated.contains(&pane) {
-            return Some(t!("notice.auto_isolated", pane = pane.0).into_owned());
-        }
-        let waits = self
-            .ai_state
-            .seals
-            .is_some_and(mimir_core::seal::SealState::waits_for_vault);
-        if waits {
-            return Some(t!("notice.auto_needs_vault", pane = pane.0).into_owned());
-        }
-        // The user's one switch names the panes on SSH hosts itself.
-        let is_barred = self.site_of(pane) == PaneSite::Ssh
-            && !self.ai_state.developer.ssh_free()
-            && !self.ai_state.open;
-        is_barred.then(|| t!("notice.auto_needs_developer", pane = pane.0).into_owned())
-    }
-
     /// Ctrl+Shift+T: the user's one switch, "AI may work", for every pane
     /// that is not isolated (`open_mode`). There is no auto mode of a single
     /// pane to choose any more (the owner's word of 31 December 2026); the
@@ -233,27 +145,18 @@ impl Workspace {
             cx.notify();
         }
         // A bar that asks to switch it on goes with it.
-        let asks_for_it = matches!(self.lift_asked(), Some(Widening::AutoMode { .. }))
-            || self.lift_asks_to_open();
-        if asks_for_it {
+        if self.lift_asks_to_open() {
             self.drop_lift(cx);
         }
         cx.emit(WorkspaceEvent::AutoModeAllOff);
     }
 
-    /// The user said yes to the bar about auto mode of a pane.
-    pub(super) fn auto_mode_confirmed(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        if !self.in_auto_mode(pane) {
-            self.toggle_auto_mode_of(pane, cx);
-        }
-    }
-
     /// What changed about auto mode between the state the window had and
     /// the one the gate says now: the line at the bottom of the window says
     /// it for the panes that are still there. Then the panes clients opened:
-    /// those the gate lets take auto mode over are told to it once, and
-    /// about each of the others the user is asked once, or told once why
-    /// not. `true` if a mark changed.
+    /// those the gate lets take auto mode over are told to it once. About no
+    /// pane the user is asked (`docs/SPEC.md`, "Keine eigene Frage je Pane
+    /// mehr"). `true` if a mark changed.
     pub(super) fn auto_mode_changed(
         &mut self,
         before: &AiState,
@@ -270,40 +173,6 @@ impl Workspace {
                 cx.emit(WorkspaceEvent::AutoInherit {
                     pane: PaneId(*pane),
                 });
-            }
-        }
-        for pane in &now.auto_barred {
-            if self.panes.contains_key(&PaneId(*pane)) && self.auto_settled.insert(*pane) {
-                cx.emit(WorkspaceEvent::AutoOfferSettled {
-                    pane: PaneId(*pane),
-                });
-                self.note = Some(t!("notice.auto_opened_barred", pane = *pane).into_owned());
-                cx.notify();
-            }
-        }
-        // One question at a time: the next pane is asked about when this
-        // state comes again.
-        // While the user's one switch is on, a pane on this machine needs no
-        // question of its own: it is told to the gate like every other
-        // (`open_mode`). One on an SSH host that a client opened is still
-        // asked about once.
-        let offered = now.auto_offer.iter().copied().find(|pane| {
-            let is_open_anyway = now.open && self.is_local_pane(PaneId(*pane));
-            !is_open_anyway && !self.auto_settled.contains(pane)
-        });
-        let is_free = self.lifting.is_none() && self.preset_asked.is_none();
-        if let Some(pane) = offered.filter(|_| is_free) {
-            if self.panes.contains_key(&PaneId(pane)) {
-                self.auto_settled.insert(pane);
-                cx.emit(WorkspaceEvent::AutoOfferSettled { pane: PaneId(pane) });
-                // Never a bar whose yes could only come to nothing.
-                match self.no_auto_mode_for(PaneId(pane)) {
-                    Some(why) => {
-                        self.note = Some(why);
-                        cx.notify();
-                    }
-                    None => self.ask_to_lift(Widening::AutoMode { pane }, None, cx),
-                }
             }
         }
         changed

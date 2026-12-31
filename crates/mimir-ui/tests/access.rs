@@ -599,8 +599,6 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         auto_rests: _,
         auto_ended: _,
         auto_inherit: _,
-        auto_offer: _,
-        auto_barred: _,
         // What holds, and the settings presets by id and name: no entry of
         // the log.
         presets: _,

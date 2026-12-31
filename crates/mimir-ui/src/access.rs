@@ -24,6 +24,7 @@ use mimir_core::audit::ReadOutcome;
 use mimir_core::between_programs::BetweenPrograms;
 use mimir_core::limits::MachineItem;
 use mimir_core::security_log::SecurityLogState;
+use mimir_core::talk_permit::TalkPermit;
 use mimir_proto::control::{Change, Level, Levels, PaneInfo, RefusalCode, Tool};
 use mimir_proto::{InFront, PaneId, PaneRuntime, Request, Response};
 use rust_i18n::t;
@@ -213,13 +214,16 @@ impl Executor for WindowExecutor {
 
     /// Asked of the core itself, as the proof is: between the proof the
     /// core makes and the bytes it writes lies no window and no queue of
-    /// the window's (finding M1 of the review of `w-auto6`). The answer says
-    /// how much went in, never what.
+    /// the window's (finding M1 of the review of `w-auto6`). The core holds
+    /// the call to `permit` until its last byte. The answer says how much went
+    /// in, never what; and the window is told that something did, for the
+    /// user to see as for every other way in.
     fn talk_to(
         &self,
         pane: u64,
         text: Option<String>,
         enter: bool,
+        permit: TalkPermit,
     ) -> Reply<'_, Result<Carried, Refusal>> {
         Box::pin(async move {
             let Some(core) = self.core.as_ref() else {
@@ -235,13 +239,13 @@ impl Executor for WindowExecutor {
                 },
                 None => Change::Entered { pane },
             };
-            let asked = Request::TalkTo {
-                pane: PaneId(pane),
-                text,
-                enter,
-            };
-            match core.request(asked).await {
-                Response::Done => Ok(Carried::Changed(change)),
+            let wrote = text.is_some();
+            match core.talk_to(PaneId(pane), text, enter, permit).await {
+                Response::Done => {
+                    // A window that is gone has nobody to tell.
+                    let _ = self.asks.send(Ask::Talked { pane, wrote }).await;
+                    Ok(Carried::Changed(change))
+                }
                 // Fixed words of the core: nothing of the text or the pane.
                 Response::Error { code, message } => Err(Refusal {
                     code: match code {
@@ -597,6 +601,15 @@ impl Access {
         self.server(AccessServer::disconnect_all);
     }
 
+    /// The same where access is off by now: the user's one switch had given
+    /// it, and took it back with its end (`docs/SPEC.md`, "Aus nimmt alles
+    /// zurück"). What ended it was the no.
+    pub fn disconnect_if_off(&self) {
+        if !self.gate.settings().enabled {
+            self.server(AccessServer::disconnect_all);
+        }
+    }
+
     /// Ends the server and removes its socket. For the end of the program:
     /// nothing is left where clients knock.
     pub async fn close(&self) {
@@ -834,6 +847,8 @@ impl GateWork {
         if !widens {
             gate.set_settings(settings(gate.settings()));
             after();
+            // The end of the user's one switch may be among it.
+            self.log_what_is_owed(gate);
             return;
         }
         let clicked = gate.clicked();
@@ -986,6 +1001,10 @@ pub fn ai_state(
             }
         }
     };
+    // First what may end something: the look at the user's one switch and
+    // at auto mode. The end of the switch takes access and levels back.
+    let open = access.gate.open_mode();
+    let auto_inherit = access.gate.auto_heirs();
     let settings = access.gate.settings();
     // The switches as the user left them; whether the mode holds is said
     // beside them.
@@ -1000,8 +1019,6 @@ pub fn ai_state(
             since: connected.since,
         })
         .collect();
-    // Which panes clients opened take auto mode over, and which are offered.
-    let births = access.gate.auto_births();
     AiState {
         unavailable: None,
         enabled: settings.enabled,
@@ -1040,14 +1057,12 @@ pub fn ai_state(
         // Every pane it is switched on in, after the look above ended it
         // where it had to end: what is on can be switched off.
         auto_mode: access.gate.auto_switched().into_iter().collect(),
-        open: access.gate.open_mode(),
+        open,
         levels_since: access.gate.levels_since(),
         agents_talked_to: access.gate.agents_talked_to(),
         auto_rests: !access.gate.standing_counts(),
         auto_ended: access.gate.auto_ended(),
-        auto_inherit: births.inherit,
-        auto_offer: births.offer,
-        auto_barred: births.barred,
+        auto_inherit,
         pane_permissions: access.gate.pane_permissions(),
         pane_levels: access.gate.pane_levels(),
         sets: access.gate.sets(),

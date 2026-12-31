@@ -198,6 +198,10 @@ pub enum Ask {
     /// The user answered a question with more than "once", and no more came of
     /// it: said at the bottom, with why.
     NoMoreThanOnce(Void),
+    /// The core handed text of a client (`wrote`), or an Enter alone, to the
+    /// agent in this pane: said at the bottom like every other way in, never
+    /// what it was.
+    Talked { pane: u64, wrote: bool },
 }
 
 /// A question that waits for the user.
@@ -598,6 +602,15 @@ impl Workspace {
             Ask::NoMoreThanOnce(why) => {
                 let said = crate::void_texts::once_only(&why);
                 self.say_void(said, why.reason.is_the_log(), cx);
+            }
+            Ask::Talked { pane, wrote } => {
+                let said = if wrote {
+                    t!("notice.ai_wrote", pane = pane)
+                } else {
+                    t!("notice.ai_entered", pane = pane)
+                };
+                self.note = Some(said.into_owned());
+                cx.notify();
             }
             Ask::Withdraw { id } => {
                 // Dropping the question tells whoever asked that it is gone.

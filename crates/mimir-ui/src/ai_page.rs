@@ -345,11 +345,8 @@ pub struct AiState {
     /// How auto mode ended last in a pane (`Gate::auto_ended`).
     pub auto_ended: std::collections::BTreeMap<u64, mimir_core::access::AutoEnd>,
     /// The panes an AI client opened that take auto mode over from the pane
-    /// they come from, those the user is asked about once, and those for
-    /// which a yes could come to nothing (`Gate::auto_births`).
+    /// they come from (`Gate::auto_heirs`).
     pub auto_inherit: Vec<u64>,
-    pub auto_offer: Vec<u64>,
-    pub auto_barred: Vec<u64>,
     /// The settings presets and what holds on this machine, for the page
     /// "Settings". `None` until the owner said it.
     pub presets: Option<crate::preset_view::PresetsState>,
@@ -2543,8 +2540,12 @@ impl AiPage {
         cx: &mut Context<Self>,
     ) {
         let on = self.state.open;
+        // Off means nobody gets in, unless the user let clients in otherwise:
+        // then it says what those may do.
         let says = if on {
             t!("ai.open_on")
+        } else if self.state.enabled {
+            t!("ai.open_off_access")
         } else {
             t!("ai.open_off")
         };
@@ -2558,6 +2559,13 @@ impl AiPage {
             let why = prose(t!("ai.open_needs_vault").into_owned())
                 .debug_selector(|| "ai-open-waits".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(why));
+        }
+        // What waits for the user is said while it is folded in as well.
+        let count = self.state.unconfirmed.len();
+        if !self.details && count > 0 {
+            let waiting = prose(t!("ai.open_waiting", count = count).into_owned())
+                .debug_selector(|| "ai-open-waiting".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(waiting));
         }
         let mut actions = Vec::new();
         if self.switchable() {
@@ -2599,6 +2607,10 @@ impl AiPage {
         self.push(blocks, row);
         let help = prose(t!("ai.open_help").into_owned()).debug_selector(|| "ai-open-help".into());
         self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
+        // The way for an AI that only reads: there is no switch for it here.
+        let reads = prose(t!("ai.open_read_only").into_owned())
+            .debug_selector(|| "ai-open-read-only".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(reads));
     }
 
     /// That some levels cannot be switched on right now, why, and the way to

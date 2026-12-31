@@ -1964,6 +1964,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 setup: &request_setup,
                             };
                             change_presets(owners, request, &emitter, shows_it(), cx);
+                            access.disconnect_if_off();
                         }
                     }
                     WorkspaceEvent::PresetAsked { ticket, what } => {
@@ -1991,23 +1992,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
-                    // The same for auto mode of a pane.
-                    WorkspaceEvent::AutoMode { pane, on, site } => {
-                        if let Some(access) = &access {
-                            let change = UserChange::AutoMode {
-                                pane: pane.0,
-                                site: *site,
-                                on: *on,
-                            };
-                            gate_work.change(&access.gate, change, shows_it());
-                        }
-                    }
                     // The user's one switch, "AI may work": on only with
-                    // the ticket the user confirmed, off at once.
+                    // the ticket the user confirmed, off at once, with
+                    // access if the switch had given it.
                     WorkspaceEvent::OpenMode { on } => {
                         if let Some(access) = &access {
                             let change = UserChange::Open { on: *on };
                             gate_work.change(&access.gate, change, shows_it());
+                            if !on {
+                                access.disconnect_if_off();
+                            }
                         }
                     }
                     // A pane that is there and not isolated while that
@@ -2037,11 +2031,6 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             });
                         }
                     }
-                    WorkspaceEvent::AutoOfferSettled { pane } => {
-                        if let Some(access) = &access {
-                            access.gate.auto_offer_settled(pane.0);
-                        }
-                    }
                     // Off in each pane it is on in, at once, and a yes that
                     // still waits is void: one change, whatever the window
                     // last heard.
@@ -2049,6 +2038,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         if let Some(access) = &access {
                             let change = UserChange::AutoModeAllOff;
                             gate_work.change(&access.gate, change, shows_it());
+                            access.disconnect_if_off();
                         }
                     }
                     // The bar lists of the checking hook. A rule that is
@@ -2118,6 +2108,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 }
                                 AiPageEvent::LevelsOff => {
                                     gate_work.levels_off(&access.gate, shows_it());
+                                    // It ends the one switch, and with it
+                                    // access where that had given it.
+                                    access.disconnect_if_off();
                                 }
                                 AiPageEvent::DisconnectRequested => access.disconnect_all(),
                                 // A rule the user removed holds no longer
@@ -2473,6 +2466,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         if let Some(access) = &access {
                             if access.gate.rights_wait_for_vault() {
                                 access.gate.vault_was_locked();
+                                access.disconnect_if_off();
                             }
                             let gate = Arc::clone(&access.gate);
                             gate_work.push(move || gate.log_auto_ends());

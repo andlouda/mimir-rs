@@ -418,7 +418,6 @@ impl Workspace {
             (Widening::IsolationLifted { pane }, None) => {
                 self.isolate_by_user(PaneId(*pane), false, cx)
             }
-            (Widening::AutoMode { pane }, None) => self.auto_mode_confirmed(PaneId(*pane), cx),
             // Only the page asks for the others.
             (_, None) => {}
         }
@@ -503,14 +502,10 @@ impl Workspace {
                 t!("lift.simple", pane = *pane).into_owned(),
                 t!("lift.simple_yes").into_owned(),
             ),
-            // Where the pane runs is said by the window from what it knows
-            // itself; nothing a program or a client wrote stands in it.
-            Widening::AutoMode { pane } => (
-                self.auto_lift_words(PaneId(*pane)),
-                t!("lift.auto_yes").into_owned(),
-            ),
-            // As a line of its list; alone it is never asked.
-            Widening::Open => (
+            // As a line of its list; alone it is never asked. Of a single
+            // pane the window never asks at all: whoever has it ask so all
+            // the same is told the most it can mean.
+            Widening::Open | Widening::AutoMode { .. } => (
                 t!("lift.open_entry").into_owned(),
                 t!("lift.open_yes").into_owned(),
             ),

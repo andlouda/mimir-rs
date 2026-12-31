@@ -426,6 +426,23 @@ fn the_control_and_its_key_have_words_in_both_languages() {
     );
 }
 
+/// Finding L6 of the review of `w-open`: text and Enter for an agent do not
+/// go through the window, and nothing in it said that a client had written.
+/// Fails if the window drops what it is told of it.
+#[gpui::test]
+fn text_of_a_client_for_an_agent_is_said_like_every_other(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    for (wrote, key) in [(true, "notice.ai_wrote"), (false, "notice.ai_entered")] {
+        setup
+            .workspace
+            .update_in(setup.cx, |workspace, window, cx| {
+                workspace.handle_ask(Ask::Talked { pane: 2, wrote }, window, cx);
+            });
+        let said = notice_of(&mut setup).expect("something is said");
+        assert_eq!(said, mimir_ui::text(key, "en").replace("%{pane}", "2"));
+    }
+}
+
 /// An answer to the question of a client that said more than "once" and came
 /// to nothing beyond that is said, with the reason of the gate and what to do.
 /// Fails if the window drops what the gate tells it.

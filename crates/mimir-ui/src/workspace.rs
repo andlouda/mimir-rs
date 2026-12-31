@@ -494,21 +494,10 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
-    /// The user wants a pane in auto mode (`on`, after the bar that asks),
-    /// or out of it. Only the gate decides, and says so in the next state
-    /// of AI access.
-    AutoMode {
-        pane: PaneId,
-        on: bool,
-        site: mimir_core::access::PaneSite,
-    },
     /// The gate said that this pane, which an AI client opened, takes auto
     /// mode over from the pane it was opened beside: now is the moment. The
     /// gate decides again and logs it.
     AutoInherit { pane: PaneId },
-    /// The window asks the user about auto mode of this pane, which an AI
-    /// client opened: the gate offers it no more.
-    AutoOfferSettled { pane: PaneId },
     /// The user ends auto mode of every pane, at once.
     AutoModeAllOff,
     /// The user's one switch, "AI may work": on (after the bar that asks) or
@@ -1028,8 +1017,8 @@ pub struct Workspace {
     /// What the user has just confirmed there, for the moment in which the
     /// window does it.
     lift_confirmed: Option<mimir_core::access::Widening>,
-    /// The panes an AI client opened about whose auto mode the window has
-    /// told the gate or asked the user: each once; see `auto_mode`.
+    /// The panes an AI client opened of whose auto mode the window has told
+    /// the gate: each once; see `auto_mode`.
     auto_settled: std::collections::BTreeSet<u64>,
     /// The panes the window has told the gate of since the user's one switch
     /// went on, each once per state it was in; see `open_mode`.
