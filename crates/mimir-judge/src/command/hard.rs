@@ -13,10 +13,11 @@
 //! - what runs text that is not on the line ([`recalled`]): the history, a
 //!   file read into the shell, a line filled in first and read afterwards;
 //! - what [`programs`] finds: more programs for disks, other users, jobs
-//!   that go on ([`lasting`]), containers with a part of the machine, trees
-//!   and files changed outside the directory or at a place nobody can name,
-//!   files that run later ([`writes`], [`written`]), processes that are ended
-//!   without their number ([`processes`]);
+//!   that go on ([`lasting`]), containers with a part of the machine, what is
+//!   deleted outside the directory, files written at a place nobody can name
+//!   or at one whose files run later or give access ([`places`], [`writes`],
+//!   [`written`]), processes that are ended without their number
+//!   ([`processes`]);
 //! - every line a program is handed in an option, a setting or a variable, if
 //!   that line would ask or is not there to read ([`carriers`]);
 //! - a line that is not at its end ([`unfinished`]).
@@ -45,6 +46,7 @@ mod documents;
 mod git;
 mod ground;
 mod lasting;
+mod places;
 mod processes;
 mod programs;
 mod remove;
@@ -81,7 +83,7 @@ pub enum HardLimit {
     Container,
     /// A directory of the system is changed.
     SystemPath,
-    /// A file every later shell or login runs is changed.
+    /// A file that runs later or gives access is changed (`places`).
     StartupFile,
     /// It overwrites, moves or deletes something at a place outside, or at
     /// one that is not written out.
@@ -146,8 +148,8 @@ impl HardLimit {
             HardLimit::Lasts => "it changes what later commands do",
             HardLimit::Container => "a container with a part of this machine",
             HardLimit::SystemPath => "it writes into the system",
-            HardLimit::StartupFile => "it writes a file that runs later",
-            HardLimit::Overwrites => "it writes or deletes outside the pane's directory",
+            HardLimit::StartupFile => "it writes a file that runs later or gives access",
+            HardLimit::Overwrites => "it deletes outside, or writes to a place not written out",
             HardLimit::WalksTree => "it walks a tree nobody can name",
             HardLimit::OwnNames => "it may name Mimir's own files",
             HardLimit::Processes => "it ends processes it does not name",

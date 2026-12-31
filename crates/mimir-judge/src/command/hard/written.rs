@@ -2,12 +2,16 @@
 //! takes away, read from its words (finding M3 of the review of
 //! `cee393bc`): the targets of `cp`, `scp`, `rsync`, `tar`, `zip`, of `-o` and
 //! the like. Whether one of them is asked about is said in one place for all
-//! of them ([`writing`], [`writing_into`], [`taking`]).
+//! of them. Writing outside the directory is not, but for the places of
+//! [`super::places`] ([`writing`], [`writing_into`]). Moving something away
+//! from there is ([`taking`]), and deleting goes by the rule of `rm`
+//! ([`rm_is_wide`]).
 
 use super::super::segment::SCP_VALUE_OPTIONS;
 use super::super::{base_name, is_short_cluster};
 use super::carriers::option_values;
 use super::programs::{Look, CONTAINERS};
+use super::remove::rm_is_wide;
 use super::writes::{taking, writing, writing_into, Sorted};
 use super::{git, ssh, HardLimit};
 
@@ -141,7 +145,27 @@ impl Look<'_> {
         }
     }
 
-    /// Each of these is taken away from where it is.
+    /// The same for what may be a directory (`--out-dir`).
+    fn writes_into(&mut self, places: &[&str], here: Option<&str>) {
+        for place in places {
+            self.found(writing_into(place, here, self.homes));
+        }
+    }
+
+    /// Each of these is deleted, by a program that is no `rm`: by the rule of
+    /// `rm`, whose targets lie written out below the floor or ask. `whole`:
+    /// with everything in it.
+    fn deletes(&mut self, targets: &[&str], whole: bool, here: Option<&str>) {
+        for target in targets {
+            let option = if whole { "-r" } else { "-f" };
+            let words = [option, "--", *target].map(str::to_owned);
+            if rm_is_wide(&words, here, self.homes) {
+                self.hard.push(HardLimit::Overwrites);
+            }
+        }
+    }
+
+    /// Each of these is moved away from where it is.
     fn takes(&mut self, files: &[&str], here: Option<&str>) {
         for file in files {
             self.found(taking(file, false, here, self.homes));
@@ -152,7 +176,7 @@ impl Look<'_> {
     /// programs with no arm of their own.
     pub(super) fn outputs(&mut self, program: &str, arguments: &[&str], here: Option<&str>) {
         if compiles(program) {
-            self.writes(&outputs(arguments, true), here);
+            self.writes_into(&outputs(arguments, true), here);
         } else if program == "sort" {
             // Also at the end of a cluster: `sort -uo x x`.
             for (_, file) in option_values(arguments, "o", "kStTo", &["--output"]) {
@@ -163,12 +187,12 @@ impl Look<'_> {
             // taken for a file.
             let mut files = outputs(arguments, false);
             files.retain(|file| file.contains(['/', '~', '$', '`']));
-            self.writes(&files, here);
+            self.writes_into(&files, here);
         }
         if program == "git" {
-            self.writes(&git::writes(arguments), here);
+            self.writes_into(&git::writes(arguments), here);
             if let Some(tree) = git::removes(arguments) {
-                self.takes(&[tree], here);
+                self.deletes(&[tree], true, here);
             }
         }
         if ssh::is_ssh(program) || matches!(program, "scp" | "sftp") {
@@ -244,7 +268,6 @@ impl Look<'_> {
             None => None,
         };
         let target = target.unwrap_or(".");
-        self.writes(&into, here);
         self.found(writing(target, here, self.homes));
         // Where the target is a directory each source keeps its name there:
         // `cp .bashrc ~` writes `~/.bashrc`. Of a whole tree, and of a name
@@ -286,7 +309,7 @@ impl Look<'_> {
                 if let Some((archive, sources)) = sorted.plain.split_first() {
                     self.writes(&[*archive], outer);
                     if sorted.has(&["m", "--move"]) {
-                        self.takes(sources, outer);
+                        self.deletes(sources, true, outer);
                     }
                 }
             }
@@ -311,7 +334,7 @@ impl Look<'_> {
                     self.writes(plain.next().map_or(&[][..], std::slice::from_ref), outer);
                     if arguments.contains(&"-sdel") {
                         let sources: Vec<&str> = plain.copied().collect();
-                        self.takes(&sources, outer);
+                        self.deletes(&sources, true, outer);
                     }
                 }
             }
@@ -338,7 +361,7 @@ impl Look<'_> {
         if arguments.iter().any(|word| word.starts_with("--rem")) {
             // Its sources lie below the directory it is told, if it is.
             let here = if directories.is_empty() { outer } else { None };
-            self.takes(&sorted.plain, here);
+            self.deletes(&sorted.plain, true, here);
             if sorted.plain.is_empty() {
                 self.hard.push(HardLimit::Overwrites);
             }
@@ -380,7 +403,7 @@ impl Look<'_> {
         if program == "patch" {
             let long = ["--output", "--directory", "--input", "--reject-file"];
             let sorted = Sorted::of(arguments, "BDdFgiopVYz", &long);
-            self.writes(
+            self.writes_into(
                 &sorted.values_of(&["o", "--output", "d", "--directory", "--reject-file"]),
                 here,
             );
@@ -410,18 +433,21 @@ impl Look<'_> {
             // These two keep it unless they are told.
             let removes = !matches!(program, "zstd" | "unzstd" | "lz4") || sorted.has(&["--rm"]);
             if removes && !sorted.has(&keeps) {
-                self.takes(&sorted.plain, here);
+                self.deletes(&sorted.plain, sorted.has(&["r", "--recursive"]), here);
             }
             return;
         }
         let named = match program {
-            // The first word says how the names change.
-            "rename" | "prename" | "file-rename" => sorted.plain.get(1..).unwrap_or_default(),
+            // The first word says how the names change; it moves, as `mv`.
+            "rename" | "prename" | "file-rename" => {
+                self.takes(sorted.plain.get(1..).unwrap_or_default(), here);
+                return;
+            }
             // `gio trash x`
             "gio" if sorted.plain.first() != Some(&"trash") => return,
             "gio" => sorted.plain.get(1..).unwrap_or_default(),
             _ => sorted.plain.as_slice(),
         };
-        self.takes(named, here);
+        self.deletes(named, program != "rmdir", here);
     }
 }

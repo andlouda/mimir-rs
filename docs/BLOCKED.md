@@ -5829,9 +5829,9 @@ Regeln in `docs/SPEC.md`, "Ohne Maus", "Warum es nur Einmal gibt", "Die letzte A
 
 ## Automodus nach der Prüfung von `cee393bc` (Zweig `w-auto4`, 31. Dezember 2026; ohne Compiler geschrieben)
 
-Regeln in `docs/SPEC.md`, "Automodus eines Panes". Jede Entscheidung ist die strengere; der Eigentümer kann jede zurücknehmen.
+Regeln in `docs/SPEC.md`, "Automodus eines Panes". Außer der ersten ist jede Entscheidung die strengere; der Eigentümer kann jede zurücknehmen.
 
-- **Frage:** Fragt Überschreiben außerhalb des Verzeichnisses ohne `rm`? **Entscheidung (geändert):** ja, mit jedem Programm; frei bleiben das Verzeichnis, was darunter liegt, `/tmp` und `/var/tmp`. Bis dahin liefen `cp a.txt ~/notes` und `echo x >> ~/notes.txt` ohne Frage. **Folge:** Ein Agent, der in ein zweites Projekt schreibt, fragt dafür jedes Mal.
+- **Frage:** Fragt Überschreiben außerhalb des Verzeichnisses ohne `rm`? **Antwort nach der Vorgabe des Eigentümers** ("Alles außer harten Grenzen"; sie nennt `rm`, nicht das Überschreiben): nein, wie bisher. Gefragt wird mit jedem Programm bei Orten, die später laufen oder Zugang geben (eine Liste, `crates/mimir-judge/src/command/hard/places.rs`), und beim Löschen außerhalb, nach der Regel von `rm`. Neu auf der Liste sind Zugangsdaten (`~/.aws`, `~/.kube`, `~/.netrc` …), die Einstellungen der Agenten (`~/.claude`, `.mcp.json` …) und weitere Verzeichnisse des Suchpfads.
 - **Frage:** Darf `pkill node` ohne Frage laufen? **Entscheidung (geändert):** nein. Ohne Frage endet nur, was mit seiner Nummer auf der Zeile steht. Auch `kill $!` fragt.
 - **Frage:** Was gilt für eine Befehlszeile, die ein Programm in einer Option oder Variablen bekommt? **Entscheidung:** Sie wird wie jede andere beurteilt; nur was dann fragen würde oder nicht zu lesen ist, fragt. Unbekannte Schlüssel hinter `git -c` und unbekannte Optionen hinter `ssh -o` fragen (etwa `git -c safe.directory=…`).
 - **Frage:** Gilt das auch für den prüfenden Hook und Panes ohne Automodus? **Entscheidung:** nein; dort bliebe es bei "nicht einfach". Dafür müssten die Listen der Skripte auf den Hosts mitwachsen (dieselbe offene Frage wie oben, "Sollen die neuen Formen der festen Liste auch ohne Automodus gelten?").

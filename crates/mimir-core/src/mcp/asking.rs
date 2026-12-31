@@ -21,7 +21,8 @@ pub(super) const ALWAYS_ASKS: &str = "In auto mode a command still asks if it: h
      in; runs what is not on the line (!!, fc, source, eval or sh -c with a variable in it, \
      an open quote, a here-document other than cat > file <<'EOF' below that directory); \
      uses sudo, disks, tmux, a container with part of this machine, systemctl or crontab; writes \
-     or deletes outside that directory and /tmp, or to .git/hooks; writes by a relative path \
+     into the system, startup files, ~/.local/bin, ~/.gitconfig, .git/hooks, ~/.claude or \
+     credentials; deletes outside that directory; writes by a relative path \
      behind a cd that is not cd ./x or cd with the whole path; ends processes but by number \
      (kill 1234); or hands another program a command that would ask (git -c, ssh -o, git \
      rebase -x, PAGER=). Such a command does \

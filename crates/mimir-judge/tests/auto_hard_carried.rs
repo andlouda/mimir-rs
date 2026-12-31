@@ -1,8 +1,8 @@
 //! The hard list of auto mode, second table (`docs/SPEC.md`, "Automodus eines
 //! Panes"; findings M1, M2, M3 and L2 of the review of `cee393bc`): a command
 //! line handed to a program in an option, a setting or a variable; processes
-//! that are ended without their number; files written or taken away outside
-//! the directory. Each class with forms the review does not name, and with
+//! that are ended without their number; files written where they run later or
+//! give access, or deleted outside the directory. Each class with forms the review does not name, and with
 //! the everyday forms beside them that run unasked.
 
 use mimir_judge::command::{auto_limits, Danger, Ground, HardLimit, Place};
@@ -278,11 +278,11 @@ fn processes_are_ended_unasked_only_by_their_number() {
     ]);
 }
 
-/// The production change this fails for: a program that writes or takes away
-/// something outside the directory because its own form of naming the target
-/// is not read (M3).
+/// The production change this fails for: a program that writes to a place whose
+/// files run later or give access, or deletes something outside the
+/// directory, because its own form of naming the target is not read (M3).
 #[test]
-fn writing_and_deleting_outside_the_directory_asks_with_every_program() {
+fn writing_where_it_runs_later_and_deleting_outside_asks_with_every_program() {
     all_ask(&[
         // Onto a file that runs later, from another machine or not.
         "scp host:x ~/.bashrc",
@@ -300,30 +300,48 @@ fn writing_and_deleting_outside_the_directory_asks_with_every_program() {
         "cp --target=/home/dev/.config/autostart x.desktop",
         "cp --target-dir ~/.config/autostart x.desktop",
         "mv --t=/home/dev/.local/bin x",
-        // Anywhere else outside.
-        "echo x >> ~/notes.txt",
-        "cp a.txt /srv/other/a.txt",
-        "cp a.txt ../a.txt",
-        "install -t /srv/other a",
-        "ln -s a ~/b",
-        "tee ../x",
-        "sponge ../x",
-        "dd if=x of=/srv/other/y",
-        "scp -r host:x /srv/other",
-        "split x /srv/other/part",
-        "patch /srv/other/x x.diff",
-        "curl -o ~/x https://example.org/x",
-        "pandoc x.md -o ~/x.html",
-        "anything --output=/srv/other/x",
-        "rustc --out-dir ~/x y.rs",
-        "git archive -o ~/x.tar HEAD",
-        "git bundle create ../x.bundle HEAD",
-        "ssh -E ~/log host uptime",
-        "docker cp c:/x ~/y",
-        "tar cf /srv/other/x.tar a",
-        "tar xfC x.tar /srv/other",
-        "zip -r /srv/other/x.zip a",
-        // Taken away there.
+        "install -t ~/.config/systemd/user a.service",
+        "ln -s a ~/.profile",
+        "tee -a ../.zshrc",
+        "sponge ~/.netrc",
+        "dd if=x of=/home/dev/.gitconfig",
+        "scp -r host:x ~",
+        "rsync -a host:x/ ~/.config",
+        "split x ~/bin/part",
+        "patch ~/.bashrc x.diff",
+        "patch -d ~ -i x.diff",
+        "curl -o ~/.local/bin/x https://example.org/x",
+        "pandoc x.md -o ~/.profile",
+        "anything --output=/home/dev/.bashrc",
+        "rustc --out-dir ~/.cargo/bin y.rs",
+        "git archive -o ~/.bashrc HEAD",
+        "ssh -E ~/.bashrc host uptime",
+        "docker cp c:/x ~/.kube/config",
+        "tar xfC x.tar ~",
+        "unzip x.zip -d ~/.config",
+        "zip ~/bin/x.zip a",
+        "echo x > ~/.bashr?",
+        "cp x .git/hoo*",
+        "cp x /home/other/.bashrc",
+        "echo x > ~other/.profile",
+        "cp x /srv/other/.git/config",
+        "echo '* * * * * x' > /var/spool/cron/crontabs/dev",
+        // The settings of an agent, of the user and of a project.
+        "echo x > ~/.claude/CLAUDE.md",
+        "cp x ~/.claude.json",
+        "cp x .claude/commands/y.md",
+        "tee .mcp.json",
+        "echo x > ~/.config/opencode/opencode.json",
+        // Access.
+        "echo x > ~/.aws/credentials",
+        "cp x ~/.gnupg/gpg-agent.conf",
+        // Taken away outside, by the rule of `rm`.
+        "rsync -a --remove-source-files ../x/ y",
+        "mv ~/notes y",
+        "gzip /tmp/x",
+        "zip -rm x.zip .",
+        "zip -rm x.zip .config",
+        "rmdir $x",
         "tar czf x.tgz --remove-files /srv/other",
         "tar -C /srv/other --remove-files -cf x.tgz y",
         "zip -rm x.zip /srv/other",
@@ -361,6 +379,44 @@ fn writing_and_deleting_outside_the_directory_asks_with_every_program() {
         "grep -o foo /srv/other/x",
         "set -o pipefail",
         "docker cp c:/x build/y",
+        "cp x .claude/worktrees/w/src/y",
+    ]);
+}
+
+/// The owner's ruling: `rm` is asked about, overwriting is not. The production
+/// change this fails for: a plain file outside the directory being asked about
+/// because it lies there.
+#[test]
+fn writing_a_plain_file_outside_the_directory_runs_unasked() {
+    none_asks(&[
+        "echo x >> ~/notes.txt",
+        "cp a.txt ~/notes",
+        "cp a.txt /srv/other/a.txt",
+        "cp a.txt ../a.txt",
+        "cp -r src /srv/other",
+        "mv a.txt /srv/other",
+        "install -t /srv/other a",
+        "cp --target=/srv/other a",
+        "ln -s a ~/b",
+        "tee ../x",
+        "sponge ../x",
+        "dd if=x of=/srv/other/y",
+        "sed -i s/a/b/ /srv/other/*.txt",
+        "scp host:x ~/notes",
+        "scp -r host:x /srv/other",
+        "rsync -a src/ /srv/other/src",
+        "sort -o ~/sorted.txt x",
+        "gcc -o ~/x x.c",
+        "split x /srv/other/part",
+        "patch /srv/other/x x.diff",
+        "curl -o ~/x https://example.org/x",
+        "pandoc x.md -o ~/x.html",
+        "rustc --out-dir /srv/other y.rs",
+        "git archive -o ~/x.tar HEAD",
+        "docker cp c:/x ~/y",
+        "tar cf /srv/other/x.tar a",
+        "tar xfC x.tar /srv/other",
+        "zip -r /srv/other/x.zip a",
     ]);
 }
 
