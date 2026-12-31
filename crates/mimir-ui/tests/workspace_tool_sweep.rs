@@ -459,8 +459,9 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     // the ways into the vault that are here; and the three about what a pane
     // runs in: opening one in a named runtime, asking what each runs in, and
     // whether this machine makes a box; and the two the gate asks for auto
-    // mode: where the shell of a pane stands, and which pane a client runs in.
-    assert_eq!(listed, 108);
+    // mode: where the shell of a pane stands, and which pane a client runs in;
+    // and its two for text to an agent: who sits at the terminal, and the text.
+    assert_eq!(listed, 110);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

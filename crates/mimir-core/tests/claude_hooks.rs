@@ -1052,12 +1052,22 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
             // call, and it only ever holds more back.
             let of_the_isolation = ["isolated_panes", "record_clock"].contains(&named.as_str())
                 && source.name == "mimir-core/src/access/elsewhere.rs";
+            // What lets a text go to an agent until the user takes it back: a
+            // flag and nothing else. The gate gives it and ends it.
+            let of_the_talk = named == "talk_permit"
+                && [
+                    "mimir-core/src/access.rs",
+                    "mimir-core/src/access/auto_mode.rs",
+                    "mimir-core/src/access/auto_mode/talking.rs",
+                ]
+                .contains(&&*source.name);
             assert!(
                 of_the_bars
                     || of_the_place
                     || of_the_peer
                     || of_the_arrival
                     || of_the_isolation
+                    || of_the_talk
                     || MODULES_OF_THE_GATE.contains(&named.as_str()),
                 "{} names crate::{named}, which is not among the modules the control \
                  interface may use (a group `crate::{{…}}` is to be written out)",

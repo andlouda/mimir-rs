@@ -2632,9 +2632,10 @@ fn a_pane_offers_its_highest_level_and_a_click_says_which(cx: &mut TestAppContex
                 }
             }
         }
-        // Below level 4 no command runs: that switch would do nothing.
-        assert!(shown(cx, "ai-pane-1-simple"));
-        assert!(!shown(cx, "ai-pane-2-simple"));
+        // Where simple commands still run unasked from before, the way to
+        // end that stands at every highest level, and nowhere else.
+        assert!(!shown(cx, "ai-pane-1-simple"));
+        assert!(shown(cx, "ai-pane-2-simple"));
     }
 
     cx.simulate_resize(size(px(USUAL), px(14000.)));

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use mimir_proto::control::Level;
+use mimir_proto::control::{Level, Levels};
 
 use super::Gate;
 
@@ -18,6 +18,16 @@ pub struct LevelSince {
     /// The user switched it on in this run, with a yes to a bar; else it is
     /// on as the run began with it.
     pub by_the_user: bool,
+}
+
+/// The levels a run begins with: on since `at`, and not by the user's word.
+pub(super) fn from_the_start(levels: Levels, at: u64) -> BTreeMap<Level, LevelSince> {
+    let since = LevelSince {
+        at,
+        by_the_user: false,
+    };
+    let on = Level::ALL.into_iter().filter(|level| levels.allows(*level));
+    on.map(|level| (level, since)).collect()
 }
 
 impl Gate {

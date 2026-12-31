@@ -2256,13 +2256,15 @@ impl Gate {
         audit: Arc<dyn AuditSink>,
         clock: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> Self {
+        let settings = AccessSettings::default();
+        let levels_since = level_since::from_the_start(settings.levels, clock());
         Self {
             executor,
             audit,
             clock: Arc::new(clock),
             state: Arc::new(Mutex::new(State {
-                settings: AccessSettings::default(),
-                levels_since: BTreeMap::new(),
+                settings,
+                levels_since,
                 noted: machine::Noted::default(),
                 unlogged: Vec::new(),
                 told_missing: Vec::new(),

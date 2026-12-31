@@ -5,8 +5,10 @@
 //! wait, asks as before.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use mimir_core::access::{PaneSite, PANE_AUTO};
+use mimir_core::access::{PaneSite, ANSWERED_BEFORE, PANE_AUTO, QUESTION_ALLOWED};
+use mimir_core::audit::AuditOutcome;
 use mimir_proto::control::{RefusalCode, ServerMessage, Tool};
 use mimir_proto::InFront;
 
@@ -94,6 +96,84 @@ async fn the_log_names_the_call_the_client_made_and_not_the_line() {
         assert_eq!(entry.allowed_by.as_deref(), Some(PANE_AUTO));
         assert!(!format!("{entry:?}").contains("marker-7f3a"));
     }
+}
+
+/// A line of the hard list that came as text over a connection is put aside
+/// like the command it is. The production change this fails for: the call
+/// waiting for the user, the line going in before the yes or as keys, the yes
+/// not found again because the client calls it text, a second run on the same
+/// yes, or the log naming a tool the client never called.
+#[tokio::test]
+async fn a_line_of_the_hard_list_is_asked_aside_and_its_yes_is_for_one_run() {
+    const CLIENT: u64 = 7;
+    let line = || text(PANE, "sudo true\r");
+    let swept = at_a_shell();
+    let call = async |tool| {
+        // Never a call that waits for the user.
+        tokio::time::timeout(Duration::from_secs(10), swept.call_on(CLIENT, tool))
+            .await
+            .expect("answered at once")
+    };
+    let is_asked = |answer: &ServerMessage| {
+        matches!(
+            answer,
+            ServerMessage::Refused {
+                code: RefusalCode::Asked,
+                ..
+            }
+        )
+    };
+    let first = call(line()).await;
+    assert!(is_asked(&first), "{first:?}");
+    assert_eq!(carried(&swept), 0, "nothing ran");
+    // The answer of the user is heard on a task of its own.
+    let heard = async |times: usize| {
+        for _ in 0..400 {
+            let there = {
+                let log = swept.log.0.lock().unwrap();
+                log.iter().filter(|e| e.tool == QUESTION_ALLOWED).count()
+            };
+            if there >= times {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the yes was not heard {times} times");
+    };
+    heard(1).await;
+    assert_eq!(carried(&swept), 0, "the yes alone runs nothing");
+
+    let second = call(line()).await;
+    assert!(matches!(second, ServerMessage::Done { .. }), "{second:?}");
+    let ran = swept.window.carried.lock().unwrap().clone();
+    assert_eq!(ran, [run("sudo true")], "as the command that was judged");
+    assert_eq!(questions(&swept), 1);
+    {
+        let log = swept.log.0.lock().unwrap();
+        assert!(log.iter().all(|entry| entry.tool != "run_command"));
+        let called: Vec<_> = log
+            .iter()
+            .filter(|entry| entry.tool == "write_text")
+            .map(|entry| (entry.outcome, entry.allowed_by.as_deref()))
+            .collect();
+        let before = Some(ANSWERED_BEFORE);
+        assert_eq!(
+            called,
+            [
+                (AuditOutcome::Allowed, None),
+                (AuditOutcome::Refused(RefusalCode::Asked), None),
+                (AuditOutcome::Allowed, before),
+                (AuditOutcome::Done, before),
+            ]
+        );
+    }
+
+    // Used up: the third call asks anew and runs nothing.
+    let third = call(line()).await;
+    assert!(is_asked(&third), "{third:?}");
+    heard(2).await;
+    assert_eq!((carried(&swept), questions(&swept)), (1, 2));
 }
 
 /// The production change this fails for: more than one line, or a character
