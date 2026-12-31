@@ -72,6 +72,9 @@ pub enum Widening {
     /// The pane goes into auto mode: every command of AI clients runs
     /// there without a question, all but the judge's hard list.
     AutoMode { pane: u64 },
+    /// AI clients talk to the program of the pane: text, keys and Enter go
+    /// to it without a question (`auto_mode::talking`).
+    Talking { pane: u64 },
     /// Access for AI clients is switched on.
     AccessOn,
     /// A level is switched on.
@@ -108,6 +111,7 @@ impl Widening {
             Widening::IsolationLifted { pane }
             | Widening::SimpleCommandsUnasked { pane }
             | Widening::AutoMode { pane }
+            | Widening::Talking { pane }
             | Widening::PaneLevelRaised { pane, .. }
             | Widening::PaneSetOn { pane, .. } => Some(*pane),
             Widening::AccessOn
@@ -131,6 +135,7 @@ impl Widening {
             Widening::IsolationLifted { .. } => "isolation_lifted",
             Widening::SimpleCommandsUnasked { .. } => "simple_commands_confirmed",
             Widening::AutoMode { .. } => "auto_mode_confirmed",
+            Widening::Talking { .. } => "auto_talking_confirmed",
             Widening::PaneLevelRaised { .. } => "pane_level_confirmed",
             Widening::PaneSetOn { .. } => "pane_set_confirmed",
             Widening::AccessOn => "access_confirmed",
@@ -561,6 +566,10 @@ impl Gate {
             // By what is switched, not by what counts at the moment.
             UserChange::AutoMode { pane, on: true, .. } => {
                 (!self.state().has_auto(*pane)).then_some(Widening::AutoMode { pane: *pane })
+            }
+            // The same: by the switch, whatever counts at the moment.
+            UserChange::Talking { pane, on: true } => {
+                (!self.state().has_talking(*pane)).then_some(Widening::Talking { pane: *pane })
             }
             UserChange::PaneLevel { pane, highest } => {
                 let now = self.pane_levels().get(pane).copied().unwrap_or(Level::Run);

@@ -264,7 +264,11 @@ const AGENT_NOTE: &str = "kind is Mimir's own word. directory comes from the age
 /// Said by `send_enter` and `write_text`, and when the user did not
 /// confirm an Enter: the tool for running a command is another one.
 const RUN_POINTER: &str = "To run a command, use run_command: it is judged and can be allowed by \
-    a rule; send_enter always asks. Auto mode of a pane covers run_command, never Enter.";
+    a rule; send_enter always asks. Auto mode of a pane covers run_command, never Enter. To \
+    send a message to a program that is no shell and submit it, call write_text with a \
+    carriage return at its end: one question, not two. Where the user lets clients talk to \
+    the program of a pane (a second switch only the user has), text, keys and Enter go to that \
+    program without a question while it stands in the foreground.";
 
 const WAITED_NOTE: &str = "met is false if the time ran out first. Without agent no coding \
     agent was found in the pane. A state is unknown wherever the hooks of the agent on this machine \
@@ -1869,7 +1873,8 @@ fn description(tool: &Tool) -> String {
             "Shows a pane across the whole window, or ends that if it is shown so already"
         }
         Tool::WriteText { .. } => {
-            "Puts text into the input of the program in a pane without sending Enter"
+            "Puts text into the input of the program in a pane without sending Enter; a text \
+             that ends with a carriage return is sent with its Enter in one call and asked once"
         }
         Tool::SendEnter { .. } => {
             "Sends Enter to the program in a pane, which runs what stands in its input"

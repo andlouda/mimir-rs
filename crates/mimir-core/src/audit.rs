@@ -210,7 +210,7 @@ pub const PANE_OPENED: [&str; 2] = ["pane_opened_box", "pane_opened_plain"];
 /// of approvals switched on or off in the pane; `allowed_by` says which. And
 /// the two the core writes for every pane it opens: whether its program runs
 /// in a box ([`PANE_OPENED`]).
-pub const PANE_ACTIONS: [&str; 20] = [
+pub const PANE_ACTIONS: [&str; 23] = [
     PANE_OPENED[0],
     PANE_OPENED[1],
     "simple_commands_on",
@@ -226,6 +226,11 @@ pub const PANE_ACTIONS: [&str; 20] = [
     // `allowed_by` says how it came.
     "auto_question_allowed",
     "auto_question_refused",
+    // Talking to the program of a pane in auto mode
+    // (`crate::access::Gate::set_talking`): on and off. Its end with the
+    // end of auto mode is said by `auto_mode_off`.
+    "auto_talking_on",
+    "auto_talking_off",
     "pane_level_read",
     "pane_level_navigate",
     "pane_level_write",
@@ -238,6 +243,7 @@ pub const PANE_ACTIONS: [&str; 20] = [
     "isolation_lifted",
     "simple_commands_confirmed",
     "auto_mode_confirmed",
+    "auto_talking_confirmed",
     "pane_level_confirmed",
     "pane_set_confirmed",
 ];
@@ -2284,6 +2290,7 @@ fn is_allowed_by(by: &str) -> bool {
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || by == crate::access::PANE_AUTO
+        || by == crate::access::PANE_TALKING
         || by == crate::access::ANSWERED_BEFORE
         || crate::access::AUTO_ENDS.contains(&by)
         || YES_WAYS.contains(&by)

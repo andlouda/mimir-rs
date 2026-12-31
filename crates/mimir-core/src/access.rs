@@ -449,6 +449,7 @@ pub use auto_mode::{
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
+pub use auto_mode::{is_talk, PANE_TALKING, TALKING_OFF, TALKING_ON};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
@@ -1751,14 +1752,29 @@ enum Unasked {
     /// A key that only moves or edits there
     /// ([`NamedKey::is_inert_at_a_prompt`]).
     Prompt,
+    /// Text, a key or Enter for the program in a pane the user lets clients
+    /// talk to (`auto_mode::talking`): a program stands in the foreground
+    /// there, not the shell at its prompt. The one of the three that also
+    /// lets a call of level 4 through.
+    Talking,
 }
 
 impl Unasked {
-    /// What the audit entry says of it. Both rest on the same proof; how
-    /// the text went in is no reason of its own.
+    /// What the audit entry says of it. The first two rest on the same
+    /// proof; how the text went in is no reason of its own.
     fn word(self) -> &'static str {
         match self {
             Unasked::Paste | Unasked::Prompt => SHELL_PROMPT,
+            Unasked::Talking => PANE_TALKING,
+        }
+    }
+
+    /// What a client is told where the proof no longer holds right before
+    /// the call is carried out.
+    fn gone(self) -> &'static str {
+        match self {
+            Unasked::Paste | Unasked::Prompt => PROMPT_GONE,
+            Unasked::Talking => auto_mode::TALKING_GONE,
         }
     }
 }
@@ -1976,6 +1992,9 @@ pub enum UserChange {
     /// where none has it yet and a yes still waits for its turn (finding M4
     /// of the review of `cee393bc`).
     AutoModeAllOff,
+    /// [`Gate::set_talking`]: clients may talk to the program of a pane in
+    /// auto mode, or may no longer.
+    Talking { pane: u64, on: bool },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
     /// One switch of the developer mode, as the page "AI" has it pressed.
@@ -2030,6 +2049,7 @@ impl UserChange {
             UserChange::Isolated { isolated, .. } => *isolated,
             UserChange::SimpleCommands { on, .. }
             | UserChange::AutoMode { on, .. }
+            | UserChange::Talking { on, .. }
             | UserChange::PaneSet { on, .. } => !on,
             UserChange::Developer(mode) => !mode.on || !mode.ssh || mode.off_at_start,
             // What `begin` makes of it is asked, never this.
@@ -2453,6 +2473,14 @@ impl Gate {
                 state.end_all_auto();
                 None
             }
+            // In memory alone as well: off is whole here, and auto mode of
+            // the pane stays.
+            UserChange::Talking { pane, on } => {
+                if !on {
+                    state.end_talking(*pane);
+                }
+                None
+            }
             UserChange::Developer(mode) => (!mode.on || !mode.ssh).then(|| {
                 state.end_ssh_auto();
                 Taken::Developer {
@@ -2596,6 +2624,8 @@ impl Gate {
                 *on && self.switch_auto_on(*pane, *site, begun.seen)
             }
             UserChange::AutoModeAllOff => true,
+            // Off is whole since the click; the log hears of it below.
+            UserChange::Talking { pane, on } => *on && self.switch_talking_on(*pane, begun.seen),
             UserChange::SimpleCommands { pane, site, on } => {
                 if *on {
                     self.switch_simple_on(*pane, *site, begun.seen)
@@ -4432,6 +4462,10 @@ impl Gate {
         // without a question is named in its entries, and so is what let
         // text or a key through.
         let permission = self.permission_for(&record, &tool, judged.as_ref());
+        // What a permission lets through anyway does not hang on talking:
+        // it is carried out as it was before there was such a switch.
+        let unasked = unasked.filter(|way| *way != Unasked::Talking || permission.is_none());
+        let talks = unasked == Some(Unasked::Talking);
         // Or the user said yes to this very call, which did not wait for it
         // (`auto_mode::asked`): used up here, whatever becomes of the call.
         record.answered = match permission {
@@ -4462,7 +4496,7 @@ impl Gate {
         // Whether the user is asked: a call of level 4 that nothing covers,
         // an address on a host that is not allowed, and text or a key of
         // level 3 where the pane is not proven to wait for it.
-        let asks = (tool.level() == Level::Run && permission.is_none() && !answered)
+        let asks = (tool.level() == Level::Run && permission.is_none() && !answered && !talks)
             || opening.as_ref().is_some_and(|opening| opening.ask)
             || (types_into_pane(&tool) && unasked.is_none())
             || self.ends_a_forward_of_the_users(&record, &tool).await;
@@ -5112,7 +5146,7 @@ impl Gate {
         // is told (finding L1 of the audit of 24 December 2026).
         if let Some(way) = unasked {
             if self.unasked(&tool).await != Some(way) {
-                return Err(fixed(RefusalCode::Invalid, PROMPT_GONE));
+                return Err(fixed(RefusalCode::Invalid, way.gone()));
             }
         }
         // What the window says it changed is held against the call as the
@@ -5767,6 +5801,14 @@ impl Gate {
     /// on. A shell without that mode is asked for, and so is a key that
     /// does more at a prompt than move or edit.
     async fn unasked(&self, tool: &Tool) -> Option<Unasked> {
+        // The user lets clients talk to the program of this pane, and a
+        // program stands in the foreground there: the one proof that also
+        // lets Enter and a text with line breaks through. It never holds
+        // together with the proof below, which needs the shell at its
+        // prompt.
+        if self.talking_lets(tool).await {
+            return Some(Unasked::Talking);
+        }
         if !types_into_pane(tool) {
             return None;
         }

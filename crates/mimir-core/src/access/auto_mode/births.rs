@@ -220,6 +220,9 @@ impl Gate {
             site: PaneSite::Local,
             from: Some(from),
             start,
+            // Never taken over: the user chose it for a program they had
+            // before them, and a new pane has none yet.
+            talking: false,
         };
         let set = self.gives(seen, |_| {
             self.auto_births().inherit.contains(&pane)
