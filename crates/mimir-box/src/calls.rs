@@ -22,7 +22,7 @@ use rustix::fs::OFlags;
 
 use crate::binds::Stand;
 use crate::files::address_through;
-use crate::hand::{Hand, Handed, Job};
+use crate::hand::{Hand, Handed, Job, A_TURN};
 use crate::members::said_in;
 use crate::message::{address_at, errno, Sent, MESSAGE};
 use crate::reach::{self, About, Around, Place, Verdict};
@@ -120,6 +120,8 @@ enum Sending {
     NoRoom,
     /// There is more, and others wait.
     More,
+    /// Others stand before it at the hand of the box.
+    NoTurn,
     Gone,
 }
 
@@ -330,6 +332,7 @@ impl Call {
                 Sending::Over(answer) => Outcome::Done(answer),
                 Sending::Gone => Outcome::Gone,
                 Sending::More => Outcome::Waits(Box::new(self), Reason::Time(Duration::ZERO)),
+                Sending::NoTurn => Outcome::Waits(Box::new(self), Reason::Time(A_TURN)),
                 Sending::NoRoom => {
                     // A receiver that is full says nothing through the socket
                     // of whoever sends to its address.
@@ -437,6 +440,11 @@ impl Call {
     /// (`crate::hand`). It gets what this process would have sent with: the
     /// same descriptor, the same address, the bytes that were just read.
     /// Where it does not take a message, this process sends it as ever.
+    ///
+    /// A message with which descriptors travel is this process's own to send
+    /// and to close: closing one can hang where no signal ends it, and a
+    /// process of the box that hangs so keeps the box alive (finding H1 of
+    /// the review of `w-box8`). A thread that hangs here does not.
     fn send(
         &mut self,
         instead: Option<&[u8]>,
@@ -444,7 +452,8 @@ impl Call {
         hand: Option<&Hand>,
     ) -> Sending {
         let is_a_stream = self.about.kind == libc::SOCK_STREAM;
-        let hand = hand.filter(|_| self.about.domain == libc::AF_UNIX);
+        let carries = matches!(&self.what, What::Send(sent) if sent.carries);
+        let hand = hand.filter(|_| self.about.domain == libc::AF_UNIX && !carries);
         // Who sends, by its number in the box. Asked before the first look
         // below at whether the call still waits: so it is the number of who
         // asked, and stays that for as long as the call waits.
@@ -485,7 +494,6 @@ impl Call {
                     bytes: &bytes,
                     flags,
                     to: address,
-                    carried: &sent.carried,
                     sender,
                     still_asked: &|| sys::still_asked(listener, id),
                 }),
@@ -497,6 +505,11 @@ impl Call {
                     sys::send(self.socket.as_fd(), &bytes, flags, address, &sent.beside)
                 }
                 Handed::Gone => return Sending::Gone,
+                Handed::Busy => return Sending::NoTurn,
+                // It may have gone. An error, also where a part of a stream
+                // went before: told how much, the program would send the
+                // rest, and this piece perhaps a second time.
+                Handed::Unknown => return Sending::Over(Err(libc::ETIMEDOUT)),
             };
             match went {
                 Ok(went) => {

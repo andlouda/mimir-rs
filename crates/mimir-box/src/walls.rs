@@ -736,10 +736,6 @@ fn open_terminal() -> io::Result<(OwnedFd, OwnedFd)> {
 /// processes of this box. From here on it gains no right, and it goes when
 /// the outer process goes.
 ///
-/// Of the rights it has over the box it keeps one over the `exec` that
-/// follows ([`keep_one_right`]), for its hand. Every other one ends there, as
-/// before.
-///
 /// Runs between `fork` and `exec`: system calls only. A failure says which
 /// step it was.
 pub(crate) fn enter() -> Result<(), (u8, Errno)> {
@@ -752,16 +748,22 @@ pub(crate) fn enter() -> Result<(), (u8, Errno)> {
     mount(c"proc", c"/proc", c"proc", INERT, None::<&CStr>).map_err(at(Step::Proc))?;
     // Away from the terminal of the pane.
     rustix::process::setsid().map_err(at(Step::Start))?;
-    rustix::thread::set_no_new_privs(true).map_err(at(Step::Start))?;
-    keep_one_right().map_err(at(Step::Guard))
+    rustix::thread::set_no_new_privs(true).map_err(at(Step::Start))
+}
+
+/// What the hand of the box does before it becomes one (`crate::hand`): it
+/// comes to stand where the first process inside stands, and keeps one right
+/// over the `exec` that follows. Every other one ends there.
+///
+/// As [`enter`]: system calls only.
+pub(crate) fn enter_as_hand() -> Result<(), (u8, Errno)> {
+    enter()?;
+    keep_one_right().map_err(|error| (Step::Guard.number(), error))
 }
 
 /// Keeps the right to name who sent a message (`CAP_SYS_ADMIN` over the
-/// namespaces of the box, `unix(7)`) over the `exec` that follows: only what
-/// a process hands on by itself outlasts one (`capabilities(7)`, the ambient
-/// set). The first process inside leaves it to one thread, its hand, and
-/// gives it up in the thread that starts the program before anything is
-/// started (`crate::hand::begin_inside`).
+/// namespaces of the box, `unix(7)`) over an `exec`: only what a process
+/// hands on by itself outlasts one (`capabilities(7)`, the ambient set).
 ///
 /// System calls only.
 fn keep_one_right() -> Result<(), Errno> {

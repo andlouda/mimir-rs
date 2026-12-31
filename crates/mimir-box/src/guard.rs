@@ -200,6 +200,14 @@ impl Stem {
             })?;
         Ok(Self(give))
     }
+
+    /// Has the thread do this. Gives it back where the thread is gone.
+    pub(crate) fn give(
+        self,
+        work: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), Box<dyn FnOnce() + Send>> {
+        self.0.send(work).map_err(|back| back.0)
+    }
 }
 
 /// The guard while its box runs.
@@ -259,7 +267,7 @@ impl Taken {
             sys::reach(first.as_fd(), libc::SIGKILL);
         });
         let gone = || io::Error::other("the thread of the guard is gone");
-        stem.0.send(work).map_err(|_| gone())?;
+        stem.give(work).map_err(|_| gone())?;
         told.recv().map_err(|_| gone())??;
         std::fs::File::from(self.go).write_all(&[1])?;
         Ok(watch)
@@ -745,7 +753,7 @@ impl Guard {
     }
 }
 
-fn timespec(time: Duration) -> Timespec {
+pub(crate) fn timespec(time: Duration) -> Timespec {
     Timespec {
         tv_sec: i64::try_from(time.as_secs()).unwrap_or(i64::MAX),
         tv_nsec: i64::from(time.subsec_nanos()),

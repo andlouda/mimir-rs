@@ -108,18 +108,20 @@ fn start_with(
 
 /// Starts the first process inside the box. `enter` is done in it before it
 /// becomes the program: there it still has the rights over the new
-/// namespaces, and afterwards only the one `enter` keeps for its hand
-/// (`crate::walls::enter`, `crate::hand`).
+/// namespaces, and afterwards no more.
 ///
 /// `kept` stay open in it under their numbers: the two ends through which it
-/// hands the guard over (`crate::guard`), and the end through which its hand
-/// hears the outer process (`crate::hand`). Everything else this process has
+/// hands the guard over (`crate::guard`). Everything else this process has
 /// open is closed there.
-pub(crate) fn start_first(
+///
+/// The hand of the box is started in the same way after it (`crate::hand`):
+/// its `enter` leaves it one right, and the one end it hears this process
+/// through stays open.
+pub(crate) fn start_first<const N: usize>(
     command: &mut Command,
     enter: fn() -> Result<(), (u8, Errno)>,
     told: OwnedFd,
-    kept: Vec<OwnedFd>,
+    kept: [OwnedFd; N],
 ) -> io::Result<Child> {
     start_with(command, move || {
         for one in &kept {
@@ -229,37 +231,12 @@ fn set_of(which: &[Signal]) -> libc::sigset_t {
 fn hold_back(which: &[Signal], how: libc::c_int) -> io::Result<()> {
     let set = set_of(which);
     // SAFETY: `set` is whole and lives through the call; the old set is not
-    // asked for. The outer process has one thread here, for which
-    // `sigprocmask` is defined. The first process inside has its hand beside
-    // the thread that calls (`crate::hand`): there the call changes the
-    // calling thread alone, as on every Linux (`sigprocmask(2)`, "C
-    // library/kernel differences"), and the hand holds every signal back
-    // itself.
+    // asked for. This process has one thread, for which `sigprocmask` is
+    // defined.
     if unsafe { libc::sigprocmask(how, &set, std::ptr::null_mut()) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
-    }
-}
-
-/// Holds every signal back for the thread that calls, and for no other: the
-/// hand of a box (`crate::hand`) takes none, so that each one is read by the
-/// first thread of its process.
-pub(crate) fn hold_back_everything() -> io::Result<()> {
-    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
-    // SAFETY: `sigfillset` writes the whole set and cannot fail with a valid
-    // pointer; the set is whole by the second call and lives through it, and
-    // the old one is not asked for. `pthread_sigmask` changes the calling
-    // thread alone.
-    let failed = unsafe {
-        libc::sigfillset(set.as_mut_ptr());
-        libc::pthread_sigmask(libc::SIG_SETMASK, set.as_ptr(), std::ptr::null_mut())
-    };
-    if failed == 0 {
-        Ok(())
-    } else {
-        // It returns the number of the error, and sets none.
-        Err(io::Error::from_raw_os_error(failed))
     }
 }
 
@@ -358,9 +335,24 @@ fn owned(number: libc::c_long) -> io::Result<OwnedFd> {
 /// [`crate::walls::enter`] has done. A kernel before 5.19 refuses: it could
 /// not keep a call from being asked about twice (`WAIT_KILLABLE_RECV`).
 pub(crate) fn put_filter(rules: &[Rule]) -> io::Result<OwnedFd> {
-    const SET_FILTER: libc::c_uint = 1;
     const NEW_LISTENER: libc::c_ulong = 1 << 3;
     const WAIT_KILLABLE_RECV: libc::c_ulong = 1 << 5;
+    owned(set_filter(rules, NEW_LISTENER | WAIT_KILLABLE_RECV)?)
+}
+
+/// Puts this filter over the thread that calls, for good, with nobody to
+/// ask: what it does not let through it ends by itself. The hand of a box
+/// closes itself off with one (`crate::hand`). The same bound as above holds
+/// for the thread.
+pub(crate) fn close_off(rules: &[Rule]) -> io::Result<()> {
+    set_filter(rules, 0)?;
+    Ok(())
+}
+
+/// Hands a filter to the kernel. What comes back is a new descriptor where
+/// the flags ask for one, and 0 otherwise.
+fn set_filter(rules: &[Rule], flags: libc::c_ulong) -> io::Result<libc::c_long> {
+    const SET_FILTER: libc::c_uint = 1;
     let count = libc::c_ushort::try_from(rules.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let program = Rules {
         count,
@@ -369,15 +361,14 @@ pub(crate) fn put_filter(rules: &[Rule]) -> io::Result<OwnedFd> {
     // SAFETY: `program` and the rules it points to live through the call, and
     // the kernel copies them. `Rule` has the layout of `struct sock_filter`
     // and `Rules` that of `struct sock_fprog` (`repr(C)`).
-    let listener = unsafe {
+    checked(unsafe {
         libc::syscall(
             libc::SYS_seccomp,
             SET_FILTER,
-            NEW_LISTENER | WAIT_KILLABLE_RECV,
+            flags,
             std::ptr::addr_of!(program),
         )
-    };
-    owned(checked(listener)?)
+    })
 }
 
 /// The descriptor this process was started with under this number. Asked

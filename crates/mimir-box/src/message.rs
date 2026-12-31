@@ -26,7 +26,7 @@ const MOST_IN_ONE_CALL: usize = 0x7fff_f000;
 /// The most a call carries beside its bytes.
 const MOST_BESIDE: usize = 64 << 10;
 /// The most descriptors that go with a message, as the kernel has it.
-pub(crate) const MOST_CARRIED: usize = 253;
+const MOST_CARRIED: usize = 253;
 /// The most parts one message is made of, as the kernel has it.
 const MOST_PARTS: usize = 1024;
 /// The longest address there is.
@@ -89,6 +89,9 @@ pub(crate) struct Sent {
     pub(crate) beside: Vec<u8>,
     /// The descriptors that go with the message, until it is sent.
     pub(crate) carried: Vec<OwnedFd>,
+    /// Whether any do, also once they have gone: then this process makes the
+    /// whole call itself (`crate::hand`).
+    pub(crate) carries: bool,
     /// Where the number of bytes is written for a call that sends several
     /// messages; it then answers with the number of messages.
     pub(crate) counted_at: Option<u64>,
@@ -249,6 +252,7 @@ impl Sent {
                         let ours = sys::descriptor_of(handle, theirs).map_err(errno)?;
                         self.beside[one..one + 4].copy_from_slice(&ours.as_raw_fd().to_ne_bytes());
                         self.carried.push(ours);
+                        self.carries = true;
                         one += 4;
                     }
                 }
@@ -275,7 +279,7 @@ impl Sent {
 ///
 /// Where the hand of the box makes the call (`crate::hand`), this record is
 /// not handed on at all: the hand writes one of its own, with the number the
-/// kernel has for who asked. The check here holds for both.
+/// kernel has for who asked. The check here comes before both.
 fn as_the_kernel_says(said: &[u8], own_number: Option<u32>) -> Result<[u8; 12], i32> {
     let number = number_at(said, 0).filter(|_| said.len() == 12);
     let number = number.ok_or(libc::EINVAL)?;
