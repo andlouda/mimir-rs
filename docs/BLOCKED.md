@@ -5723,7 +5723,7 @@ Regel in `docs/SPEC.md`, "Sidebar", "Breite".
 - **Frage:** Die kleinste Breite steigt damit von 96 auf 122 Pixel (Schriftgröße 14). **Entscheidung:** ja, damit ein Kennzeichen immer in eine Zeile passt. Eine früher schmaler gezogene Breite bleibt beim Start, wie sie war; dort bricht ein Kennzeichen in sich um.
 - **Gefunden:** "Tresor zu" bekam in der Sidebar Platz, wurde aber nie gezeichnet. **Entscheidung:** Es steht jetzt da, wie die anderen.
 
-## Fensterleiste und Tabs der Agenten (30. Dezember 2026, Zweig `w-tabs`; geschrieben, nicht gebaut)
+## Fensterleiste und Tabs der Agenten (30. Dezember 2026, Zweig `w-tabs`; gebaut und gemessen am 31. Dezember)
 
 Regel in `docs/SPEC.md`, "Fensterleiste und Tabs der Agenten". Entwurf mit Skizzen: `target/m2/design-w-tabs.md`.
 
@@ -5824,3 +5824,5 @@ Regeln in `docs/SPEC.md`, "Ohne Maus", "Warum es nur Einmal gibt", "Die letzte A
 - **Frage:** Zählt das Enter eines Clients als Anfang einer letzten Ausgabe, auch für "Ausgabe des letzten Befehls" im Menü des Nutzers? **Entscheidung:** ja. Es ist die letzte Ausgabe im Pane, gleich wer sie auslöste.
 - **Gemessen am 31. Dezember 2026, im gebauten Programm:** Chromium startet in einer Box nicht (`GPU process launch failed`, sein eigener Helfer liest `/proc/0`), mit und ohne `--no-sandbox`; im Pane ohne Box startet es beide Male. Vermutete Ursache ist die Prozessnummer 0 aus Punkt 12 der zweiten Prüfung der Wache, belegt ist sie nicht. Die naheliegende Abkürzung, Nachrichten auf verbundenen Sockets dem Kernel zu überlassen, ist keine: Ein anderer Thread kann den Deskriptor nach dem Blick austauschen. **Entscheidung:** sagen (Einstellungen, Antwort an den Client), nicht umgehen. **Folge für den Eigentümer:** Panes, die ein KI-Client öffnet, laufen auch bei ausgeschalteter Vorgabe in einer Box; Browser-Tests gehören in ein Pane, das er selbst öffnet. Das ist gegenüber dem Stand davor (ohne Wache) ein Verlust.
 - **Offen:** Trägt die Umgebung `TMUX_TMPDIR`, scheitert ein eigenes tmux in der Box, weil das Verzeichnis dort nur lesbar ist; ohne die Variable liegt sein Socket im eigenen `/tmp` und es geht.
+- **Gemessen am 31. Dezember 2026:** Mimirs eigene Fensterleiste verfehlt auf dem Pi in einem Fenster über Full HD das Ziel der Eingabe (73 statt 38 ms unter Last). **Entscheidung:** Die Vorgabe lässt dort die Leiste des Systems stehen. **Frage an den Eigentümer:** Reicht das, oder ist ihm die Leiste das langsamere Tippen wert? Er schaltet sie in den Einstellungen selbst ein, sofort und ohne Neustart.
+- **Gesehen, offen:** Zeigt ein KI-Client auf ein schmales Pane und hat "KI zeigt hierher" im Kopf keinen Platz, fallen auch alle Kennzeichen dahinter weg ("Box", "tx", der Agent), weil die Reihe am ersten endet, das nicht passt (`tags::fitting`). Älter als dieser Stapel.
