@@ -66,12 +66,15 @@ pub trait Recognised: Sync {
     /// nothing (`cli.js`).
     fn packages(&self) -> &'static [&'static str];
 
-    /// The directories its own installer keeps its programs in, where the
-    /// file is named by its version and not by the agent. Each is the end
-    /// of a path, name by name.
-    fn directories_of_versions(&self) -> &'static [&'static [&'static str]] {
-        &[]
-    }
+    /// The paths its program, or the script that is it, is installed at
+    /// ([`crate::front`]). One that begins with `/` is the whole path; any
+    /// other is the end of one, from the directory on that is the agent's
+    /// own. `#` stands for a name that is a version, and a `*` at the end
+    /// of a name for whatever follows there.
+    ///
+    /// Only what was seen or what the packages are known to hold: at a path
+    /// that is missing here the agent is not recognised, and Mimir asks.
+    fn installed_as(&self) -> &'static [&'static str];
 }
 
 /// One agent.

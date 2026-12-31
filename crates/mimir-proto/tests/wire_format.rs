@@ -2129,7 +2129,7 @@ fn the_question_whether_the_shell_of_a_pane_waits_and_its_answer() {
 /// process.
 #[test]
 fn the_question_which_agent_sits_at_the_terminal_and_its_three_answers() {
-    use mimir_proto::{AgentInFront, AgentProgram, InFront};
+    use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront};
 
     let asked = Request::AgentInFront { pane: PaneId(3) };
     assert_eq!(as_json(&asked), json!({"type": "agent_in_front", "pane": 3}));
@@ -2139,11 +2139,27 @@ fn the_question_which_agent_sits_at_the_terminal_and_its_three_answers() {
         program: AgentProgram::Codex,
         process: 41,
         started: 9,
+        evidence: AgentEvidence::Proof,
+        path: Some("/usr/bin/codex".to_owned()),
+    });
+    // What a host says is another word, and names no path.
+    let on_a_host = InFront::Agent(AgentInFront {
+        program: AgentProgram::ClaudeCode,
+        process: 41,
+        started: 0,
+        evidence: AgentEvidence::HostSays,
+        path: None,
     });
     for (front, written) in [
         (
             agent,
-            json!({"agent": {"program": "codex", "process": 41, "started": 9}}),
+            json!({"agent": {"program": "codex", "process": 41, "started": 9,
+                "evidence": "proof", "path": "/usr/bin/codex"}}),
+        ),
+        (
+            on_a_host,
+            json!({"agent": {"program": "claude_code", "process": 41, "started": 0,
+                "evidence": "host_says"}}),
         ),
         (InFront::Other, json!("other")),
         (InFront::Unknown, json!("unknown")),

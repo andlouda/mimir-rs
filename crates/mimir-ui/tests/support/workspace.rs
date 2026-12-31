@@ -194,7 +194,7 @@ struct FakeCore {
     /// its prompt; without a word it says nothing that is an answer.
     shell_waits: Cell<Option<Option<bool>>>,
     /// Who sits at the terminal of every pane, as the core says it.
-    in_front: Cell<mimir_proto::InFront>,
+    in_front: RefCell<mimir_proto::InFront>,
     /// Why the core does not let a pane go, if it does not.
     detach_fails: RefCell<Option<String>>,
     /// Whether the core refuses to close a pane.
@@ -903,7 +903,7 @@ impl CoreClient for FakeCore {
                 }
             }
             Request::AgentInFront { .. } => Response::AgentInFront {
-                front: self.in_front.get(),
+                front: self.in_front.borrow().clone(),
             },
             Request::PaneRemote { .. } => Response::PaneRemote {
                 remote: self.remote.borrow().clone(),

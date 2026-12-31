@@ -24,6 +24,18 @@ impl Recognised for OpenCode {
     fn packages(&self) -> &'static [&'static str] {
         &["opencode", "opencode-ai"]
     }
+
+    /// Its own installer, its npm packages (one with the start script, one
+    /// with the program for each system), and a package of the distribution.
+    fn installed_as(&self) -> &'static [&'static str] {
+        &[
+            ".opencode/bin/opencode",
+            "node_modules/opencode-ai/bin/opencode",
+            "node_modules/opencode-*/bin/opencode",
+            "/usr/bin/opencode",
+            "/usr/local/bin/opencode",
+        ]
+    }
 }
 
 impl Adapter for OpenCode {

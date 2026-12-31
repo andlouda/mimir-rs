@@ -207,9 +207,17 @@ impl Recognised for ClaudeCode {
 
     /// Seen on 31 December 2026: `~/.local/bin/claude` leads to
     /// `~/.local/share/claude/versions/2.1.358`, and that file is what the
-    /// system names as the program of the process.
-    fn directories_of_versions(&self) -> &'static [&'static [&'static str]] {
-        &[&["claude", "versions"]]
+    /// system names as the program of the process. The others: its npm
+    /// package, as a script and with a program for each system, and what a
+    /// package of the distribution puts in place.
+    fn installed_as(&self) -> &'static [&'static str] {
+        &[
+            "share/claude/versions/#",
+            "node_modules/@anthropic-ai/claude-code/cli.js",
+            "node_modules/@anthropic-ai/claude-code-*/claude",
+            "/usr/bin/claude",
+            "/usr/local/bin/claude",
+        ]
     }
 }
 

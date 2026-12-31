@@ -36,7 +36,8 @@ pub use host_truth::{
     PartStanding, StaysWhy,
 };
 pub use in_front::{
-    is_text_for_an_agent, AgentInFront, AgentProgram, InFront, MOST_TEXT_FOR_AN_AGENT,
+    is_text_for_an_agent, AgentEvidence, AgentInFront, AgentProgram, InFront,
+    MOST_TEXT_FOR_AN_AGENT,
 };
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use past::{
@@ -2253,9 +2254,11 @@ pub enum Request {
     /// process of the pane is a shell and nothing it started holds the
     /// terminal. Asked of the pane's host; a host that cannot tell says no.
     ShellWaits { pane: PaneId },
-    /// Asks which agent program sits at the terminal of the pane, alone and
-    /// reading keys, as the system of this machine proves it. A pane on an
-    /// SSH host is never proven. No tool of the control interface leads
+    /// Asks which agent program sits at the terminal of the pane: alone and
+    /// reading keys, as the system of this machine proves it, or in the
+    /// foreground there as an SSH host says it now ([`AgentEvidence`] tells
+    /// the two apart). None is named while its hooks say that it waits for
+    /// an answer of the user's. No tool of the control interface leads
     /// here. Answer: `Response::AgentInFront`.
     AgentInFront { pane: PaneId },
     /// Text and, with `enter`, an Enter for the agent program that is proven

@@ -25,15 +25,34 @@ impl AgentProgram {
     pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::OpenCode, Self::Codex];
 }
 
+/// What says that the agent is there (`docs/SPEC.md`, "Text und Enter an
+/// einen Agenten"): the log names it with everything that went in on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentEvidence {
+    /// The system of this machine proves it: the file it executes, that it
+    /// has the terminal alone, and that it reads keys.
+    Proof,
+    /// A host over SSH says it, asked just now: weaker, for the host and
+    /// the programs there say of themselves what they like.
+    HostSays,
+}
+
 /// One running agent program. The number of a process is given again after
 /// its end, so it counts only together with the start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentInFront {
     pub program: AgentProgram,
     pub process: u32,
-    /// Clock ticks since the start of the machine.
+    /// Clock ticks since the start of the machine; 0 where a host does not
+    /// say it.
     pub started: u64,
+    pub evidence: AgentEvidence,
+    /// The path it is installed at, for the user to see. Only with a proof:
+    /// what a host names is not passed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// The longest text that goes to an agent without a question: what a
@@ -62,10 +81,11 @@ pub fn is_text_for_an_agent(text: &str) -> bool {
 }
 
 /// What sits at the terminal of a pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InFront {
-    /// This agent, alone, and it reads keys: every part of the proof holds.
+    /// This agent. How certain that is says its evidence: on this machine
+    /// every part of the proof holds.
     Agent(AgentInFront),
     /// Another program or a shell leads the foreground there.
     Other,
