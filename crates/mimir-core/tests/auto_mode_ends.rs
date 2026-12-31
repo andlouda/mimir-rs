@@ -173,19 +173,25 @@ fn on_a_host_auto_mode_needs_the_switch_ssh_and_ends_with_it() {
 #[test]
 fn auto_mode_is_in_no_store_and_ends_with_the_run() {
     let swept = swept();
-    // A gate that opens a store notes which rights in it carry no seal: that
-    // is told apart from what auto mode writes.
-    let first_look = Gate::new(swept.window.clone(), swept.log.clone());
-    first_look.use_seals(swept.seals.clone());
-    first_look.use_store(swept.store.clone(), swept.directory.path().to_owned());
     let before = swept.protected();
     auto(&swept, PANE);
     let second = Gate::new(swept.window.clone(), swept.log.clone());
     second.use_seals(swept.seals.clone());
     second.use_store(swept.store.clone(), swept.directory.path().to_owned());
     assert!(second.auto_mode_panes().is_empty());
+    // Every yes proves first that a later no could be written, and leaves the
+    // mark of it in the store (`LaterNo`): it takes a right away or none, and
+    // is no word about auto mode.
+    let marks = swept.directory.path().join("awaits_confirmation");
+    for file in std::fs::read_dir(marks).unwrap() {
+        let kept = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept["value"]["kind"], "later_no", "{kept}");
+    }
+    let mut changed = swept_gate::changed(&before, &swept.protected());
+    changed.retain(|one| !one.starts_with("the file awaits_confirmation/"));
     assert_eq!(
-        swept_gate::changed(&before, &swept.protected()),
+        changed,
         ["the panes in auto mode"],
         "nothing was written that could bring it back"
     );
@@ -293,10 +299,27 @@ async fn an_heir_begins_in_the_directory_of_its_origin_and_has_its_floor() {
         stands_in(&swept, directory.clone());
         swept.gate.clone().auto_for_hooks(OPENED, Some(directory))
     };
+    // First where it must not: an heir that takes the first place it is seen in
+    // would be let off there.
+    assert!(!may(text(place.path())).await, "above it");
     assert!(may(text(&project)).await, "where the origin began");
     assert!(may(text(&project.join("src"))).await);
-    assert!(!may(text(place.path())).await, "above it");
     assert!(!may("/home/dev".to_owned()).await, "the home");
+}
+
+/// The production change this fails for: an heir of a pane nobody could look at
+/// taking the first directory it is seen in itself for its floor.
+#[tokio::test]
+async fn an_heir_of_a_pane_nobody_could_look_at_has_no_floor() {
+    let place = tempfile::tempdir().unwrap();
+    let there = place.path().to_str().unwrap().to_owned();
+    let swept = swept();
+    *swept.window.stands.lock().unwrap() = None;
+    auto(&swept, PANE);
+    assert!(heir(&swept, PANE).await);
+    *swept.window.stands.lock().unwrap() = Some(there.clone());
+    let gate = swept.gate.clone();
+    assert!(!gate.auto_for_hooks(OPENED, Some(there)).await);
 }
 
 /// The production change this fails for: a pane beside another one beginning
