@@ -379,8 +379,7 @@ use mimir_proto::control::{
 };
 use mimir_proto::hidden::is_hidden;
 use mimir_proto::{
-    forward_problem, AgentInFront, AgentState, InFront, PaneAgent, PortForward,
-    FORWARD_DEFAULT_HOST,
+    forward_problem, AgentState, InFront, PaneAgent, PortForward, FORWARD_DEFAULT_HOST,
 };
 use mimir_term::links::is_web_link;
 use serde::{Deserialize, Serialize};
@@ -452,7 +451,7 @@ pub use auto_mode::{
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
-pub use auto_mode::{is_talk, AGENT_LEFT, PANE_TALKING, TALKING_OFF, TALKING_ON};
+pub use auto_mode::{is_talk, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
@@ -687,6 +686,8 @@ const PANE_LEVEL_LOW: &str = "The user lets AI clients use this pane only up to 
 /// For text that may go in only as pasted text where the window cannot
 /// paste it so.
 const NO_PASTE: &str = "Mimir could not write the text as pasted text, so it wrote nothing.";
+/// What a client is told where nothing can hand text to an agent.
+const NO_TALK: &str = "Mimir could not hand this to the agent in the pane, so it sent nothing.";
 const NOT_CONFIRMED: &str = "The user did not confirm the action.";
 const ENTER_NOT_CONFIRMED: &str = "The user did not confirm the action. Enter asks every time, in \
      auto mode too; send a command with run_command instead.";
@@ -1745,6 +1746,22 @@ pub trait Executor: Send + Sync + 'static {
         Box::pin(async { Err(fixed(RefusalCode::Busy, NO_PASTE)) })
     }
 
+    /// Sends text and, with `enter`, an Enter to the agent program that is
+    /// proven to sit at the terminal of the pane
+    /// (`mimir_proto::Request::TalkTo`): the core proves it where it writes,
+    /// sends the text as pasted text and the Enter alone, once the text was
+    /// read. Without text it is the Enter alone. The gate calls it in the
+    /// place of `carry_out` where it let the call through on that proof
+    /// (`auto_mode::talking`). The default sends nothing and refuses.
+    fn talk_to(
+        &self,
+        _pane: u64,
+        _text: Option<String>,
+        _enter: bool,
+    ) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Err(fixed(RefusalCode::Busy, NO_TALK)) })
+    }
+
     /// Whether the forward of this profile on this port of this machine,
     /// as it stands now, is one a client opened (`add_forward`) and that
     /// nobody has ended or replaced since. The gate lets a client end
@@ -1766,10 +1783,10 @@ enum Unasked {
     /// A key that only moves or edits there
     /// ([`NamedKey::is_inert_at_a_prompt`]).
     Prompt,
-    /// Text, a key or Enter for the agent the user lets clients talk to in
-    /// this pane (`auto_mode::talking`), which is proven to read its
-    /// terminal. The one of the three that also lets a call of level 4
-    /// through.
+    /// Text, a key or Enter for an agent that is proven to read the
+    /// terminal of this pane, while the user lets AI clients work
+    /// (`auto_mode::talking`). The one of the three that also lets a call
+    /// of level 4 through.
     Talking,
 }
 
@@ -2006,12 +2023,10 @@ pub enum UserChange {
     /// where none has it yet and a yes still waits for its turn (finding M4
     /// of the review of `cee393bc`).
     AutoModeAllOff,
-    /// [`Gate::set_talking`]: clients may talk to this agent in a pane in
-    /// auto mode, or to no one any longer.
-    Talking {
-        pane: u64,
-        with: Option<AgentInFront>,
-    },
+    /// [`Gate::set_open`]: the user's one switch, "AI may work". With it
+    /// every pane that is not isolated is in auto mode
+    /// (`auto_mode::open`).
+    Open { on: bool },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
     /// One switch of the developer mode, as the page "AI" has it pressed.
@@ -2067,7 +2082,7 @@ impl UserChange {
             UserChange::SimpleCommands { on, .. }
             | UserChange::AutoMode { on, .. }
             | UserChange::PaneSet { on, .. } => !on,
-            UserChange::Talking { with, .. } => with.is_none(),
+            UserChange::Open { on } => !on,
             UserChange::Developer(mode) => !mode.on || !mode.ssh || mode.off_at_start,
             // What `begin` makes of it is asked, never this.
             UserChange::DeveloperSwitch(switch, on) => {
@@ -2482,6 +2497,8 @@ impl Gate {
             UserChange::AutoMode { pane, on, .. } => {
                 if !on {
                     state.end_auto(*pane, AutoEnd::User);
+                    // And the user's one switch does not take it again.
+                    state.declines_open(*pane);
                 }
                 None
             }
@@ -2490,11 +2507,11 @@ impl Gate {
                 state.end_all_auto();
                 None
             }
-            // In memory alone as well: off is whole here, and auto mode of
-            // the pane stays.
-            UserChange::Talking { pane, with } => {
-                if with.is_none() {
-                    state.end_talking(*pane);
+            // In memory alone as well: off is whole here, with every pane
+            // that was open by it.
+            UserChange::Open { on } => {
+                if !on {
+                    state.end_open(AutoEnd::User);
                 }
                 None
             }
@@ -2642,9 +2659,7 @@ impl Gate {
             }
             UserChange::AutoModeAllOff => true,
             // Off is whole since the click; the log hears of it below.
-            UserChange::Talking { pane, with } => {
-                with.is_some_and(|with| self.switch_talking_on(*pane, with, begun.seen))
-            }
+            UserChange::Open { on } => *on && self.switch_open_on(begun.seen),
             UserChange::SimpleCommands { pane, site, on } => {
                 if *on {
                     self.switch_simple_on(*pane, *site, begun.seen)
@@ -4595,6 +4610,21 @@ impl Gate {
                     (Tool::WriteText { pane, text }, Some(Unasked::Paste), _) => {
                         executor.write_as_paste(pane, text).await
                     }
+                    // Let through because an agent is proven to read the
+                    // terminal: the core proves it again where it writes,
+                    // and never sends a text and its Enter in one piece.
+                    (Tool::WriteText { pane, text }, Some(Unasked::Talking), _) => {
+                        match auto_mode::text_and_enter(&text) {
+                            Some((body, enter)) => {
+                                let body = body.map(str::to_owned);
+                                executor.talk_to(pane, body, enter).await
+                            }
+                            None => Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE)),
+                        }
+                    }
+                    (Tool::SendEnter { pane, .. }, Some(Unasked::Talking), _) => {
+                        executor.talk_to(pane, None, true).await
+                    }
                     // Where the pane it comes from stands.
                     (tool, _, Some(directory)) => executor.open_in(tool, directory).await,
                     (tool, _, None) => executor.carry_out(tool).await,
@@ -5180,7 +5210,7 @@ impl Gate {
             let is_in_doubt = tool
                 .pane()
                 .is_some_and(|pane| self.state().is_in_doubt(pane));
-            let still = way != Unasked::Talking || self.may_talk(&tool).is_some();
+            let still = way != Unasked::Talking || self.may_talk(&tool);
             if is_in_doubt || !still {
                 return Err(fixed(RefusalCode::Invalid, way.gone()));
             }

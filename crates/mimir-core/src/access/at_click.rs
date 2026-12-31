@@ -285,7 +285,7 @@ impl Gate {
             // is marked.
             UserChange::AutoMode { .. }
             | UserChange::AutoModeAllOff
-            | UserChange::Talking { .. }
+            | UserChange::Open { .. }
             | UserChange::DeveloperSwitch(..)
             | UserChange::ClientUnpinned(_)
             | UserChange::PanePlace { .. }

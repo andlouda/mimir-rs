@@ -43,7 +43,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_proto::control::Level;
-use mimir_proto::AgentInFront;
 
 use super::at_click::Seen;
 use super::why_void::{Void, VoidReason};
@@ -73,10 +72,11 @@ pub enum Widening {
     /// The pane goes into auto mode: every command of AI clients runs
     /// there without a question, all but the judge's hard list.
     AutoMode { pane: u64 },
-    /// AI clients talk to this agent in the pane: text and Enter go to it
-    /// without a question (`auto_mode::talking`). To this process and no
-    /// other: it is what the user is shown and says yes to.
-    Talking { pane: u64, with: AgentInFront },
+    /// The user's one switch, "AI may work": every pane that is not isolated
+    /// goes into auto mode, those that are there and those that come, on
+    /// this machine and on SSH hosts, and text and Enter go to an agent that
+    /// is proven to read the terminal (`auto_mode::open`).
+    Open,
     /// Access for AI clients is switched on.
     AccessOn,
     /// A level is switched on.
@@ -113,10 +113,10 @@ impl Widening {
             Widening::IsolationLifted { pane }
             | Widening::SimpleCommandsUnasked { pane }
             | Widening::AutoMode { pane }
-            | Widening::Talking { pane, .. }
             | Widening::PaneLevelRaised { pane, .. }
             | Widening::PaneSetOn { pane, .. } => Some(*pane),
             Widening::AccessOn
+            | Widening::Open
             | Widening::LevelOn(_)
             | Widening::DeveloperOn
             | Widening::DeveloperSshOn
@@ -137,7 +137,7 @@ impl Widening {
             Widening::IsolationLifted { .. } => "isolation_lifted",
             Widening::SimpleCommandsUnasked { .. } => "simple_commands_confirmed",
             Widening::AutoMode { .. } => "auto_mode_confirmed",
-            Widening::Talking { .. } => "auto_talking_confirmed",
+            Widening::Open => "open_mode_confirmed",
             Widening::PaneLevelRaised { .. } => "pane_level_confirmed",
             Widening::PaneSetOn { .. } => "pane_set_confirmed",
             Widening::AccessOn => "access_confirmed",
@@ -569,15 +569,8 @@ impl Gate {
             UserChange::AutoMode { pane, on: true, .. } => {
                 (!self.state().has_auto(*pane)).then_some(Widening::AutoMode { pane: *pane })
             }
-            // The same: by the switch, whatever counts at the moment. A yes
-            // to one agent is none to another.
-            UserChange::Talking {
-                pane,
-                with: Some(with),
-            } => (self.state().talks_with(*pane) != Some(*with)).then_some(Widening::Talking {
-                pane: *pane,
-                with: *with,
-            }),
+            // The same: by the switch, whatever counts at the moment.
+            UserChange::Open { on: true } => (!self.state().is_open()).then_some(Widening::Open),
             UserChange::PaneLevel { pane, highest } => {
                 let now = self.pane_levels().get(pane).copied().unwrap_or(Level::Run);
                 (*highest > now).then_some(Widening::PaneLevelRaised {

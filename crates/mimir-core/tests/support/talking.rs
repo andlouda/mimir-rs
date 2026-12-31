@@ -1,5 +1,6 @@
-// What the tests of talking to an agent share (`docs/SPEC.md`, "Mit dem
-// Programm im Pane sprechen"). Shared by `#[path]` beside
+// What the tests of the user's one switch and of text for an agent share
+// (`docs/SPEC.md`, "Zwei Arten von Panes: offen und geschlossen", "Text und
+// Enter an einen Agenten"). Shared by `#[path]` beside
 // `support/swept_gate.rs`; not every program uses every item.
 #![allow(dead_code)]
 
@@ -15,16 +16,11 @@ pub const PANE: u64 = 1;
 pub const OTHER: u64 = 2;
 pub const PROJECT: &str = "/home/dev/project";
 
-/// The agent the user says yes to.
+/// An agent at the terminal.
 pub const CODEX: AgentInFront = AgentInFront {
     program: AgentProgram::Codex,
     process: 41,
     started: 9,
-};
-/// Another process that got its number.
-pub const LATER: AgentInFront = AgentInFront {
-    started: 10,
-    ..CODEX
 };
 
 pub fn questions(swept: &Swept) -> usize {
@@ -63,7 +59,8 @@ pub fn at_the_prompt(swept: &Swept) {
     swept.window.shell_is_busy.store(false, Ordering::SeqCst);
 }
 
-/// The pane of the tests in auto mode, the agent at its terminal.
+/// The pane of the tests in auto mode by its own switch, the agent at its
+/// terminal: the user's one switch is off.
 pub fn auto(swept: &Swept) {
     *swept.window.stands.lock().unwrap() = Some(PROJECT.to_owned());
     assert!(swept
@@ -72,11 +69,14 @@ pub fn auto(swept: &Swept) {
     in_front(swept, InFront::Agent(CODEX));
 }
 
-/// The same, and the user lets clients talk to the agent there.
-pub fn talking(swept: &Swept) {
-    auto(swept);
-    assert!(swept.gate.set_talking_unticketed(PANE, Some(CODEX)));
-    assert_eq!(swept.gate.talking(PANE), Some(CODEX));
+/// The user's one switch is on, the pane of the tests is an open one by it,
+/// and an agent sits at its terminal.
+pub fn open(swept: &Swept) {
+    *swept.window.stands.lock().unwrap() = Some(PROJECT.to_owned());
+    assert!(swept.gate.set_open_unticketed(true));
+    assert!(swept.gate.open_takes(PANE, PaneSite::Local));
+    assert!(swept.gate.auto_mode(PANE));
+    in_front(swept, InFront::Agent(CODEX));
 }
 
 /// The call is put to the user, once.

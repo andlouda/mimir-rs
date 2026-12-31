@@ -85,6 +85,9 @@ pub struct YesWindow {
     pub shell_is_busy: AtomicBool,
     /// Who sits at the terminal of every pane, as the core proves it.
     pub in_front: Mutex<InFront>,
+    /// What the core was handed for an agent: the pane, the text without
+    /// its Enter, and whether an Enter follows.
+    pub talked: Mutex<Vec<(u64, Option<String>, bool)>>,
     /// What happens while the core is asked who sits there: called once,
     /// when it has been asked so many times more.
     pub while_asked_who: Mutex<Option<(usize, Happens)>>,
@@ -136,6 +139,35 @@ impl Executor for YesWindow {
             })
             .collect();
         Box::pin(async move { Ok(panes) })
+    }
+
+    /// As the core answers it: how much went in, never what. Kept as the
+    /// call it stands for, and as what the core was handed.
+    fn talk_to(
+        &self,
+        pane: u64,
+        text: Option<String>,
+        enter: bool,
+    ) -> Reply<'_, Result<Carried, Refusal>> {
+        let (tool, change) = match &text {
+            Some(text) => (
+                Tool::WriteText {
+                    pane,
+                    text: text.clone(),
+                },
+                mimir_proto::control::Change::TextWritten {
+                    pane,
+                    bytes: u64::try_from(text.len() + usize::from(enter)).unwrap_or(u64::MAX),
+                },
+            ),
+            None => (
+                Tool::SendEnter { pane },
+                mimir_proto::control::Change::Entered { pane },
+            ),
+        };
+        self.carried.lock().unwrap().push(tool);
+        self.talked.lock().unwrap().push((pane, text, enter));
+        Box::pin(async move { Ok(Carried::Changed(change)) })
     }
 
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {

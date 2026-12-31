@@ -150,7 +150,7 @@ impl Gate {
             | UserChange::SimpleCommands { .. }
             | UserChange::AutoMode { .. }
             | UserChange::AutoModeAllOff
-            | UserChange::Talking { .. } => return step(None),
+            | UserChange::Open { .. } => return step(None),
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::PaneSet { .. } | UserChange::BarRuleAdded { .. } => true,
             // Its choice of sets is made empty.

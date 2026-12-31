@@ -34,6 +34,11 @@ impl Born {
     pub(super) fn gives_up(&mut self, pane: u64) {
         self.from = self.from.filter(|from| *from != pane);
     }
+
+    /// Whether it runs on this machine.
+    pub(super) fn is_local(&self) -> bool {
+        self.local
+    }
 }
 
 /// What the window does about the panes clients opened
@@ -160,7 +165,9 @@ impl Gate {
             let is_local = of_session.map_or(born.local, |site| site == PaneSite::Local);
             if is_local && born.from.is_some_and(|from| on.contains(&from)) {
                 births.inherit.push(*pane);
-            } else if is_local || ssh_free {
+            // While the user's one switch is on a yes to a pane on an SSH
+            // host comes to something without the developer mode.
+            } else if is_local || ssh_free || state.auto.open {
                 births.offer.push(*pane);
             } else {
                 births.barred.push(*pane);
@@ -204,7 +211,7 @@ impl Gate {
         let Some(from) = from else {
             return false;
         };
-        if !self.may_have_auto(pane, PaneSite::Local, None) {
+        if !self.may_have_auto(pane, PaneSite::Local, false, None) {
             return false;
         }
         let entry = AuditEntry {
@@ -220,13 +227,13 @@ impl Gate {
             site: PaneSite::Local,
             from: Some(from),
             start,
-            // Never taken over: the user chose it for one agent they had
-            // before them, and a new pane has none yet.
-            talking: None,
+            // Taken over from a pane, with its floor: it ends with that
+            // pane, whatever the user's one switch says.
+            open: false,
         };
         let set = self.gives(seen, |_| {
             self.auto_births().inherit.contains(&pane)
-                && self.may_have_auto(pane, PaneSite::Local, Some(auto))
+                && self.may_have_auto(pane, PaneSite::Local, false, Some(auto))
         });
         // And once more behind it: an end that came in between did not find
         // this pane among those that took it over.

@@ -155,7 +155,13 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 18] = [
+pub const USER_ACTIONS: [&str; 21] = [
+    // The user's one switch, "AI may work" (`crate::access::Gate::set_open`):
+    // on, off (`allowed_by` says why where it was not the user), and the
+    // user's yes before it went on.
+    "open_mode_on",
+    "open_mode_off",
+    "open_mode_confirmed",
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -210,7 +216,7 @@ pub const PANE_OPENED: [&str; 2] = ["pane_opened_box", "pane_opened_plain"];
 /// of approvals switched on or off in the pane; `allowed_by` says which. And
 /// the two the core writes for every pane it opens: whether its program runs
 /// in a box ([`PANE_OPENED`]).
-pub const PANE_ACTIONS: [&str; 23] = [
+pub const PANE_ACTIONS: [&str; 20] = [
     PANE_OPENED[0],
     PANE_OPENED[1],
     "simple_commands_on",
@@ -226,11 +232,6 @@ pub const PANE_ACTIONS: [&str; 23] = [
     // `allowed_by` says how it came.
     "auto_question_allowed",
     "auto_question_refused",
-    // Talking to the program of a pane in auto mode
-    // (`crate::access::Gate::set_talking`): on and off. Its end with the
-    // end of auto mode is said by `auto_mode_off`.
-    "auto_talking_on",
-    "auto_talking_off",
     "pane_level_read",
     "pane_level_navigate",
     "pane_level_write",
@@ -243,7 +244,6 @@ pub const PANE_ACTIONS: [&str; 23] = [
     "isolation_lifted",
     "simple_commands_confirmed",
     "auto_mode_confirmed",
-    "auto_talking_confirmed",
     "pane_level_confirmed",
     "pane_set_confirmed",
 ];
@@ -2284,16 +2284,16 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// (`client:<id>`, `crate::client_keys`), the word for a pane in auto mode,
 /// that for a yes to this very call from before it was made
 /// (`crate::access::ANSWERED_BEFORE`), the pane that was taken over from (`from_pane:<n>`) and why it ended
-/// (`crate::access::AUTO_ENDS`), the words for talking to an agent and for
-/// its end with that agent (`crate::access::PANE_TALKING`,
-/// `crate::access::AGENT_LEFT`), or the id of a rule.
+/// (`crate::access::AUTO_ENDS`), the word for text or Enter that went to an
+/// agent (`crate::access::PANE_TALKING`), that for a pane that is open by
+/// the user's one switch (`crate::access::BY_OPEN`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || by == crate::access::PANE_AUTO
         || by == crate::access::PANE_TALKING
-        || by == crate::access::AGENT_LEFT
+        || by == crate::access::BY_OPEN
         || by == crate::access::ANSWERED_BEFORE
         || crate::access::AUTO_ENDS.contains(&by)
         || YES_WAYS.contains(&by)
