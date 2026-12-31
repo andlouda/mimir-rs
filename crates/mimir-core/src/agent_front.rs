@@ -8,8 +8,9 @@
 //! prompt" says nothing about who will read (findings H1 to H3 of the review
 //! of `w-auto5`). [`InFront::Agent`] is said only if all of this was seen:
 //!
-//! - the leader of the foreground group of the terminal executes the file of
-//!   an agent (`mimir_agents::front`), and has the terminal open;
+//! - the leader of the foreground group of the terminal executes a file at a
+//!   path an agent is installed at (`mimir_agents::front`), and has the
+//!   terminal open;
 //! - no other program of that group has the terminal open. One that nobody
 //!   may look into (`sudo`, `ssh`) counts as one that has;
 //! - the terminal hands on keys as they come: no lines, no echo, no signals
@@ -20,18 +21,22 @@
 //!
 //! Everything else is [`InFront::Unknown`], but for one: where the leader is
 //! seen for certain and is no agent, it is [`InFront::Other`]. Neither lets
-//! anything through; the second also ends what the user allowed for the
-//! agent that was there before.
+//! anything through.
+//!
+//! Of a pane on an SSH host none of this can be seen; what the host says
+//! there instead is in [`on_host`], and is named as that.
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
-use mimir_agents::front::agent_executed;
-use mimir_proto::{AgentInFront, AgentProgram, InFront, Response};
+use mimir_agents::front::{agent_installed, script_of};
+use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront, Response};
 use tokio::time::timeout;
 
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
 use crate::host::{pts_number, stat_fields, terminal_modes, Host, StatFields, TerminalModes};
 use crate::lineage::{seen_in_proc, DELETED};
+
+pub(crate) mod on_host;
 
 /// How many words of a command line are looked at: the interpreter and its
 /// script are the first two.
@@ -59,13 +64,16 @@ pub(crate) struct Member {
     pub(crate) started: u64,
     /// The file it executes; `None` where that cannot be read.
     pub(crate) executable: Option<String>,
-    pub(crate) words: Vec<String>,
+    /// The script it runs, with its links followed; `None` where it is no
+    /// interpreter, or where nobody can say which file that is.
+    pub(crate) script: Option<String>,
     pub(crate) holds: Holds,
 }
 
 impl Member {
-    fn agent(&self) -> Option<AgentProgram> {
-        agent_executed(self.executable.as_deref()?, &self.words)
+    /// The agent it is, and the path that says so.
+    fn agent(&self) -> Option<(AgentProgram, &str)> {
+        agent_installed(self.executable.as_deref()?, self.script.as_deref())
     }
 }
 
@@ -90,19 +98,20 @@ pub(crate) fn who(seen: &Seen) -> InFront {
     if leader.executable.is_none() {
         return InFront::Unknown;
     }
-    let Some(program) = leader.agent() else {
+    let Some((program, path)) = leader.agent() else {
         return InFront::Other;
     };
-    // A file of that name in a place every program may write to is not taken
-    // for the agent (finding M3 of the review of `w-auto6`): asked instead.
+    // What lies in a place every program may write to is not taken for the
+    // agent, however it is installed there (finding M3 of the review of
+    // `w-auto6`): asked instead.
     let in_scratch = |member: &Member| member.executable.as_deref().is_some_and(is_scratch);
-    if seen.members.iter().any(in_scratch) {
+    if is_scratch(path) || seen.members.iter().any(in_scratch) {
         return InFront::Unknown;
     }
     let alone = seen.members.iter().all(|member| match member.holds {
         Holds::No => true,
         // A start script and the program it runs are one agent.
-        Holds::Yes => member.agent() == Some(program),
+        Holds::Yes => member.agent().is_some_and(|(other, _)| other == program),
         Holds::Unreadable => false,
     });
     let keys = seen
@@ -115,6 +124,8 @@ pub(crate) fn who(seen: &Seen) -> InFront {
         program,
         process: leader.number,
         started: leader.started,
+        evidence: AgentEvidence::Proof,
+        path: Some(path.to_owned()),
     })
 }
 
@@ -182,7 +193,7 @@ pub(crate) fn look(process: u32, terminals: &str) -> Option<InFront> {
     let after = fields_of(process)?;
     let same_front =
         after.terminal_group == before.terminal_group && after.terminal == before.terminal;
-    let same_agent = match found {
+    let same_agent = match &found {
         InFront::Agent(agent) => {
             seen_in_proc(agent.process).is_some_and(|seen| seen.started == agent.started)
         }
@@ -228,11 +239,15 @@ fn member(number: u32, group: i64, terminal: u32) -> Looked {
     let Some(seen) = seen_in_proc(number) else {
         return unless_gone();
     };
+    let executable = executable_of(number);
+    let script = executable
+        .as_deref()
+        .and_then(|executable| script_file(executable, &words_of(number)));
     let member = Member {
         number,
         started: seen.started,
-        executable: executable_of(number),
-        words: words_of(number),
+        executable,
+        script,
         holds: holds(number, terminal),
     };
     // What could not be read of one that has just ended says nothing.
@@ -260,6 +275,14 @@ fn executable_of(number: u32) -> Option<String> {
     let path = std::fs::read_link(format!("/proc/{number}/exe")).ok()?;
     let path = path.to_str()?;
     Some(path.strip_suffix(DELETED).unwrap_or(path).to_owned())
+}
+
+/// The file of the script an interpreter runs: `/usr/bin/codex` is a link
+/// into the package, and only where it leads says whose it is.
+fn script_file(executable: &str, words: &[String]) -> Option<String> {
+    let script = script_of(executable, words)?;
+    let file = std::fs::canonicalize(script).ok()?;
+    Some(file.to_str()?.to_owned())
 }
 
 /// The first words of its command line; none where it cannot be read.

@@ -20,6 +20,10 @@
 //!    proof is made anew, and it has to name the very same process. Only
 //!    then a carriage return is written.
 //!
+//! In a pane on an SSH host the same steps rest on what the host says
+//! ([`crate::agent_front::on_host`]), and in the place of the third look a
+//! fixed time passes: no host says whether its terminal was read empty.
+//!
 //! What is left: the agent ends in the moment between the last look and the
 //! carriage return. The shell behind it gets an empty line then; the text
 //! was read by the agent before.
@@ -33,7 +37,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::{
-    is_text_for_an_agent, AgentInFront, ErrorCode, InFront, PaneId, Request, Response,
+    is_text_for_an_agent, AgentEvidence, AgentInFront, ErrorCode, InFront, PaneId, Request,
+    Response,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
@@ -48,6 +53,9 @@ const READ_PATIENCE: Duration = Duration::from_millis(1500);
 /// How long the text has to get from the core's queues into the terminal
 /// before the first look at what waits there.
 const SETTLE: Duration = Duration::from_millis(120);
+/// The same over SSH, in the place of every look at what waits there: time
+/// for the way to the host and for the agent to read.
+const SETTLE_ON_A_HOST: Duration = Duration::from_millis(700);
 /// The pause between two looks at the input of the terminal.
 const STEP: Duration = Duration::from_millis(40);
 /// So many looks in a row have to find the input empty.
@@ -214,8 +222,14 @@ pub(super) async fn carry_out(asked: Asked, _turn: Talk) -> Response {
     if !enter {
         return Response::Done;
     }
-    if !was_read(host.as_ref(), &root).await {
-        return error(ErrorCode::Unavailable, NOT_READ);
+    match agent.evidence {
+        AgentEvidence::Proof => {
+            if !was_read(host.as_ref(), &root).await {
+                return error(ErrorCode::Unavailable, NOT_READ);
+            }
+        }
+        // No host says what its terminal still holds.
+        AgentEvidence::HostSays => sleep(SETTLE_ON_A_HOST).await,
     }
     // The very process the text went to, and nobody else.
     if proven(&back, pane).await != Some(agent) {

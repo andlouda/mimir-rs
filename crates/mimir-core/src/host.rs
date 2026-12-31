@@ -48,7 +48,11 @@ use crate::spawn;
 use crate::shell_history::before_shell;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
+mod front;
 mod one_below;
+
+pub(crate) use front::front_in;
+pub use front::Front;
 
 #[cfg(test)]
 use one_below::newest_first;
@@ -639,10 +643,17 @@ pub trait Host: Send + Sync + 'static {
     /// Which agent program sits at the terminal of the process, alone and
     /// reading keys ([`crate::agent_front`]). A proof and no guess:
     /// whatever cannot be seen is `InFront::Unknown`. Only this machine
-    /// can say it; a host over SSH does not (`docs/SPEC.md`, "Mit dem
-    /// Programm im Pane sprechen").
+    /// can say it; what a host over SSH says instead is [`Host::in_front`]
+    /// (`docs/SPEC.md`, "Text und Enter an einen Agenten").
     fn agent_in_front(&self, _process: u32) -> Answer<'_, Result<InFront, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("say which agent is in front")) })
+    }
+
+    /// Who is in the foreground of the terminal of the process, and whether
+    /// that terminal reads lines, by the word of a host over SSH; `None`
+    /// where it cannot say it for certain.
+    fn in_front(&self, _process: u32) -> Answer<'_, Result<Option<Front>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say who is in front")) })
     }
 
     /// How many bytes wait unread in the input of the terminal of the pane

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use mimir_proto::{AgentInFront, AgentProgram, InFront, Response};
+use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront, Response};
 
 use crate::agent::Root;
 use crate::agent_front::{answer, who, Holds, Member, Seen};
@@ -25,7 +25,7 @@ fn member(number: u32, executable: &str, holds: Holds) -> Member {
         number,
         started: 9,
         executable: Some(executable.to_owned()),
-        words: Vec::new(),
+        script: None,
         holds,
     }
 }
@@ -40,10 +40,20 @@ fn seen(members: Vec<Member>) -> InFront {
 }
 
 fn agent(program: AgentProgram) -> InFront {
+    let path = match program {
+        AgentProgram::ClaudeCode => CLAUDE,
+        _ => CODEX,
+    };
+    agent_at(program, path)
+}
+
+fn agent_at(program: AgentProgram, path: &str) -> InFront {
     InFront::Agent(AgentInFront {
         program,
         process: 40,
         started: 9,
+        evidence: AgentEvidence::Proof,
+        path: Some(path.to_owned()),
     })
 }
 
@@ -62,10 +72,11 @@ fn an_agent_alone_at_a_terminal_that_hands_on_keys_is_proven() {
     assert_eq!(seen(with_servers), agent(AgentProgram::ClaudeCode));
     // A start script and the program it runs are one.
     let mut script = member(40, "/usr/bin/node", Holds::Yes);
-    script.words = vec!["node".to_owned(), "/usr/bin/codex".to_owned()];
+    let package = "/usr/lib/node_modules/@openai/codex/bin/codex.js";
+    script.script = Some(package.to_owned());
     assert_eq!(
         seen(vec![script, member(41, CODEX, Holds::Yes)]),
-        agent(AgentProgram::Codex)
+        agent_at(AgentProgram::Codex, package)
     );
 }
 
@@ -222,7 +233,7 @@ impl Host for Says {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
             }
             match &self.front {
-                Some(Ok(front)) => Ok(*front),
+                Some(Ok(front)) => Ok(front.clone()),
                 Some(Err(_)) => Err(HostError::Spawn("no".to_owned())),
                 None => Err(HostError::NotConnected),
             }
@@ -267,23 +278,23 @@ fn told(front: InFront) -> Response {
 // of them is told as anything but "unknown".
 #[tokio::test(start_paused = true)]
 async fn a_host_that_fails_is_slow_or_cannot_tell_says_unknown() {
-    let proven = agent(AgentProgram::Codex);
+    let proven = || agent(AgentProgram::Codex);
     let good = Says {
         first: Ok(Some(40)),
-        front: Some(Ok(proven)),
+        front: Some(Ok(proven())),
         slow: false,
     };
-    assert_eq!(answer(&good, session()).await, told(proven));
+    assert_eq!(answer(&good, session()).await, told(proven()));
     for host in [
         // tmux does not say what runs in the session, or there is none.
         Says {
             first: Err(()),
-            front: Some(Ok(proven)),
+            front: Some(Ok(proven())),
             slow: false,
         },
         Says {
             first: Ok(None),
-            front: Some(Ok(proven)),
+            front: Some(Ok(proven())),
             slow: false,
         },
         Says {
@@ -298,7 +309,7 @@ async fn a_host_that_fails_is_slow_or_cannot_tell_says_unknown() {
         },
         Says {
             first: Ok(Some(40)),
-            front: Some(Ok(proven)),
+            front: Some(Ok(proven())),
             slow: true,
         },
     ] {

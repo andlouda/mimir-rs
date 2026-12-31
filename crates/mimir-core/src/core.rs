@@ -4370,8 +4370,13 @@ impl State {
                 let asked = self
                     .agent_root(pane)
                     .filter(|_| !self.agent_asks_the_user(pane));
+                let is_on_a_host = self.pane_hosts.contains_key(&pane);
+                let hooks = self.hook_states.get(&pane).map(|kept| kept.agent);
                 tokio::spawn(async move {
                     let response = match asked {
+                        Some((host, root)) if is_on_a_host => {
+                            agent_front::on_host::answer(host.as_ref(), root, hooks).await
+                        }
                         Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
                         None => Response::AgentInFront {
                             front: InFront::Unknown,

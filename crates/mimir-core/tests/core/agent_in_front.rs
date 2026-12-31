@@ -1,40 +1,58 @@
 //! Which agent program sits at the terminal of a pane, asked of the core
 //! over real processes (`docs/SPEC.md`, "Mit dem Programm im Pane
-//! sprechen"). The agents here are other programs under the name of one:
-//! what is tested is what is seen, not the agent.
+//! sprechen"). The agents here are other programs at a path one is installed
+//! at: what is tested is what is seen, not the agent.
 
-use mimir_proto::{AgentProgram, InFront};
+use mimir_proto::{AgentEvidence, AgentProgram, InFront};
 
 use super::*;
 
 /// The terminal as an agent leaves it while it reads keys.
 pub(super) const KEYS: &str = "stty raw -echo";
 
+/// Where the installer of Codex puts its program, below a home.
+const INSTALLED: &str = ".codex/packages/standalone/releases/0.180.0/bin/codex";
+
 /// A program under the name of an agent, in a directory of its own.
 pub(super) struct Named {
     place: tempfile::TempDir,
+    file: &'static str,
 }
 
 impl Named {
-    /// Below the build directory: a program in a place every program may
-    /// write to is never taken for an agent.
+    /// Where the agent is installed, below the build directory: a program in
+    /// a place every program may write to is never taken for an agent.
     pub(super) fn codex(from: &str) -> Self {
-        Self::copied(from, tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap())
+        Self::copied(from, Self::below_the_build(), INSTALLED)
     }
 
-    /// The same in the directory for temporary files of the system.
+    /// The name alone, in a directory of a project.
+    fn in_a_project(from: &str) -> Self {
+        Self::copied(from, Self::below_the_build(), "codex")
+    }
+
+    /// Installed as the agent is, in the directory for temporary files of
+    /// the system.
     fn in_scratch(from: &str) -> Self {
-        Self::copied(from, tempfile::tempdir_in("/tmp").unwrap())
+        Self::copied(from, tempfile::tempdir_in("/tmp").unwrap(), INSTALLED)
     }
 
-    fn copied(from: &str, place: tempfile::TempDir) -> Self {
+    fn below_the_build() -> tempfile::TempDir {
+        tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+    }
+
+    fn copied(from: &str, place: tempfile::TempDir, file: &'static str) -> Self {
+        let to = place.path().join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).expect("its directory");
         // Copied with its rights: it can be executed.
-        std::fs::copy(from, place.path().join("codex")).expect("a copy of the program");
-        Self { place }
+        std::fs::copy(from, to).expect("a copy of the program");
+        Self { place, file }
     }
 
     pub(super) fn path(&self) -> String {
-        self.place.path().join("codex").display().to_string()
+        // Without links, as the system names it.
+        let place = self.place.path().canonicalize().expect("its directory");
+        place.join(self.file).display().to_string()
     }
 
     /// A file beside the program, for what a test has it write down.
@@ -55,7 +73,7 @@ pub(super) async fn front_becomes(core: &Core, pane: PaneId, fits: impl Fn(InFro
     let mut last = InFront::Unknown;
     for _ in 0..100 {
         last = front(core, pane).await;
-        if fits(last) {
+        if fits(last.clone()) {
             return last;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -83,6 +101,9 @@ async fn an_agent_that_reads_keys_is_named_with_its_process_and_gone_with_it() {
     };
     assert_eq!(found.program, AgentProgram::Codex);
     assert!(found.started > 0);
+    // Proven here, and by which file, for the user to see.
+    assert_eq!(found.evidence, AgentEvidence::Proof);
+    assert_eq!(found.path, Some(agent.path()));
     // The same process says the same again.
     assert_eq!(front(&core, pane).await, InFront::Agent(found));
 
@@ -150,11 +171,15 @@ async fn a_second_program_with_the_terminal_ends_the_proof_and_one_without_does_
 /// Finding M3 of the review of `w-auto6`. The production change this fails
 /// for: taking a file for an agent by its name alone, wherever it lies.
 #[tokio::test]
-async fn a_program_named_like_an_agent_in_a_place_for_temporary_files_is_none() {
+async fn a_program_named_like_an_agent_in_a_project_or_for_temporary_files_is_none() {
     let (core, mut events) = start();
-    let copy = Named::in_scratch("/bin/sleep");
-    let pane = open(&core, &format!("{KEYS}; exec {} 30", copy.path())).await;
-    never_an_agent(&core, pane, "a copy below /tmp").await;
+    for copy in [
+        Named::in_a_project("/bin/sleep"),
+        Named::in_scratch("/bin/sleep"),
+    ] {
+        let pane = open(&core, &format!("{KEYS}; exec {} 30", copy.path())).await;
+        never_an_agent(&core, pane, &copy.path()).await;
+    }
     drop(events.try_recv());
     core.stop().await;
 }
