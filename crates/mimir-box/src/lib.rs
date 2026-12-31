@@ -302,6 +302,10 @@ fn start_inside(
     for name in &job.forget {
         command.env_remove(name);
     }
+    // The thread the guard stands on is there before the numbers are left:
+    // afterwards this one can begin no other (`sys::leave_the_numbers`).
+    let stem = guard::Stem::begin().map_err(at_guard)?;
+    sys::leave_the_numbers().map_err(|error| Refused::at(Step::Namespaces, error))?;
     let started = sys::start_first(&mut command, walls::enter, tells, kept);
     // With the command go this process's copies of the terminal inside, so
     // that its end is heard, and of the pipe.
@@ -318,7 +322,7 @@ fn start_inside(
     // first one inside waits for it. Without it there is no box.
     let guarded = hand_over.take(child.id()).and_then(|taken| {
         let by_name = job.plan.by_name.clone();
-        taken.go_on(reach::Around::of(child.id(), laid, by_name)?)
+        taken.go_on(reach::Around::of(child.id(), laid, by_name)?, stem)
     });
     match guarded {
         Ok(watch) => Ok((child, watch)),
@@ -328,6 +332,15 @@ fn start_inside(
             Err(at_guard(error))
         }
     }
+}
+
+/// What the first process does inside of a box that is only tried
+/// ([`try_out`]): it hands its guard over like every first process, and ends.
+/// So a machine on which the guard does not come about is known before a pane
+/// is to open in a box.
+pub fn end_inside() -> Result<u8, Refused> {
+    guard::raise().map_err(|error| Refused::at(Step::Guard, error))?;
+    Ok(0)
 }
 
 /// What the first process inside does: it starts the program in

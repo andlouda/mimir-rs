@@ -21,19 +21,30 @@ use rustix::io::{Errno, FdFlags};
 use rustix::process::Signal;
 use rustix::thread::UnshareFlags;
 
-/// Leaves the user, mount, process and IPC namespace of whoever started this
-/// process. The process itself keeps its number outside; its next child is
-/// the first process of the new process namespace. System V shared memory,
-/// semaphores and message queues are the box's own from here on.
+/// Leaves the user, mount and IPC namespace of whoever started this process.
+/// System V shared memory, semaphores and message queues are the box's own from
+/// here on. The process namespace is left later ([`leave_the_numbers`]).
 ///
 /// The kernel refuses it (`EINVAL`) to a process with more than one thread.
 pub(crate) fn leave_the_namespaces() -> io::Result<()> {
-    let flags =
-        UnshareFlags::NEWUSER | UnshareFlags::NEWNS | UnshareFlags::NEWPID | UnshareFlags::NEWIPC;
+    let flags = UnshareFlags::NEWUSER | UnshareFlags::NEWNS | UnshareFlags::NEWIPC;
     // SAFETY: the function is `unsafe` because of `UnshareFlags::FILES`,
     // which would give one thread a table of descriptors of its own. That
     // flag is not among these.
     unsafe { rustix::thread::unshare_unsafe(flags) }?;
+    Ok(())
+}
+
+/// Leaves the process namespace: this process keeps its number outside, and the
+/// next child of this thread is the first process of the new one.
+///
+/// It holds for the thread that calls, and that thread can begin no other one
+/// afterwards: the kernel refuses a thread whose children would belong to
+/// another process namespace than itself (`EINVAL`, `clone(2)`). So a thread
+/// that is to begin more of them (`crate::guard::Stem`) is there before this.
+pub(crate) fn leave_the_numbers() -> io::Result<()> {
+    // SAFETY: as above: `UnshareFlags::FILES` is not among the flags.
+    unsafe { rustix::thread::unshare_unsafe(UnshareFlags::NEWPID) }?;
     Ok(())
 }
 
@@ -82,18 +93,15 @@ pub(crate) fn hand_on_no_descriptor() -> io::Result<()> {
 /// the program.
 ///
 /// `before` may make system calls and nothing else: no lock, no allocation.
-/// Both callers are in this crate, and both run in a process with one
-/// thread, where a child of `fork` could do more; it is kept to that all the
-/// same.
+/// Both callers are in this crate. The outer process has a second thread by
+/// then, which waits for something to do (`crate::guard::Stem`).
 fn start_with(
     command: &mut Command,
     before: impl FnMut() -> io::Result<()> + Send + Sync + 'static,
 ) -> io::Result<Child> {
     // SAFETY: between `fork` and `exec` only what is safe in a signal
-    // handler may run if other threads could hold a lock. There is no other
-    // thread in this process (`leave_the_namespaces` would have failed, and
-    // the first process inside starts none), and `before` only makes system
-    // calls. It owns or copies what it uses, so nothing it refers to is gone.
+    // handler may run where other threads could hold a lock, and `before`
+    // makes system calls and nothing else. It owns or copies what it uses, so nothing it refers to is gone.
     unsafe { command.pre_exec(before) };
     command.spawn()
 }

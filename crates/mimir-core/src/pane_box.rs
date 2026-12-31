@@ -113,7 +113,7 @@ pub fn run_if_asked() -> Option<Ended> {
         Some(Asked::First { directory, program }) => {
             ended(mimir_box::first_inside(directory, &program))
         }
-        Some(Asked::End) => Ended::Code(0),
+        Some(Asked::End) => ended(mimir_box::end_inside()),
         None => Ended::Usage,
     })
 }

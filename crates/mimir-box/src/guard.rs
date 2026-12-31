@@ -42,7 +42,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::event::{eventfd, poll, EventfdFlags, PollFd, PollFlags, Timespec};
@@ -181,6 +181,27 @@ impl HandOver {
     }
 }
 
+/// The thread the guard will stand on, from before the box has numbers of its
+/// own. It does nothing until it is given something to do, and ends without it
+/// where nobody can any more. The threads that judge begin from it and from
+/// each other: the first thread of the process can begin none by then
+/// ([`sys::leave_the_numbers`]).
+pub(crate) struct Stem(mpsc::Sender<Box<dyn FnOnce() + Send>>);
+
+impl Stem {
+    pub(crate) fn begin() -> io::Result<Self> {
+        let (give, given) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::Builder::new()
+            .name("guard".to_owned())
+            .spawn(move || {
+                if let Ok(work) = given.recv() {
+                    work();
+                }
+            })?;
+        Ok(Self(give))
+    }
+}
+
 /// The guard while its box runs.
 pub(crate) struct Watch(Arc<Mutex<Option<io::Error>>>);
 
@@ -195,7 +216,7 @@ impl Taken {
     /// Starts to answer, and lets the first process inside go on. `around`
     /// was asked while it stood still: so it says how things were before any
     /// program of the box ran.
-    pub(crate) fn go_on(self, around: Around) -> io::Result<Watch> {
+    pub(crate) fn go_on(self, around: Around, stem: Stem) -> io::Result<Watch> {
         let as_many_as_allowed = getrlimit(Resource::Nofile);
         // A call that waits holds descriptors. What cannot be raised stays:
         // then a call fails with the error the system has for it. The box has
@@ -214,25 +235,32 @@ impl Taken {
             desk: Mutex::default(),
             work: Condvar::new(),
         });
-        // One is there from the start and stays: when a program has used up
-        // the threads its user may have, there would be none to begin.
-        guard.desk().judges += 1;
-        guard.start_a_judge()?;
         let failed = Arc::new(Mutex::new(None));
         let watch = Watch(Arc::clone(&failed));
         let first = self.first;
-        std::thread::Builder::new()
-            .name("guard".to_owned())
-            .spawn(move || {
-                let ended = catch_unwind(AssertUnwindSafe(|| guard.stand()))
-                    .unwrap_or_else(|_| Err(io::Error::other("the guard broke off")));
-                if let Err(error) = ended {
-                    *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
-                }
-                // No box without its guard. Where nobody is left in the box
-                // this does nothing.
-                sys::reach(first.as_fd(), libc::SIGKILL);
-            })?;
+        let (tell, told) = mpsc::channel();
+        let work = Box::new(move || {
+            // One is there from the start and stays: when a program has
+            // used up the threads its user may have, there would be none to
+            // begin.
+            guard.desk().judges += 1;
+            let begun = guard.start_a_judge();
+            let has_begun = begun.is_ok();
+            if tell.send(begun).is_err() || !has_begun {
+                return;
+            }
+            let ended = catch_unwind(AssertUnwindSafe(|| guard.stand()))
+                .unwrap_or_else(|_| Err(io::Error::other("the guard broke off")));
+            if let Err(error) = ended {
+                *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+            }
+            // No box without its guard. Where nobody is left in the box
+            // this does nothing.
+            sys::reach(first.as_fd(), libc::SIGKILL);
+        });
+        let gone = || io::Error::other("the thread of the guard is gone");
+        stem.0.send(work).map_err(|_| gone())?;
+        told.recv().map_err(|_| gone())??;
         std::fs::File::from(self.go).write_all(&[1])?;
         Ok(watch)
     }
