@@ -487,12 +487,12 @@ pub enum WorkspaceEvent {
         ticket: u64,
         way: mimir_core::access::AnswerWay,
     },
-    /// The user wants simple AI commands to run unasked in a pane (`on`),
-    /// or asked again. Only the gate of the core decides, and says so in
-    /// the next state of AI access; `site` is where the pane runs.
-    SimpleCommands {
+    /// The user wants simple AI commands of a pane asked about again. The
+    /// gate of the core says so in the next state of AI access; `site` is
+    /// where the pane runs. Nothing in the window switches them on, so
+    /// there is no word for it here.
+    SimpleCommandsOff {
         pane: PaneId,
-        on: bool,
         site: mimir_core::access::PaneSite,
     },
     /// The gate said that this pane, which an AI client opened, takes auto

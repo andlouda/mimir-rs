@@ -132,7 +132,7 @@ impl Gate {
         let heirs = births.filter(|(pane, born)| {
             // A session that is known says itself where it runs.
             let of_session = state.sessions.get(*pane).map(PaneSession::site);
-            !hidden.contains(*pane)
+            !hidden.contains(pane)
                 && of_session.is_none_or(|site| site == PaneSite::Local)
                 && born.from.is_some_and(|from| on.contains(&from))
         });

@@ -73,7 +73,7 @@ impl Workspace {
             .filter(|level| !self.ai_state.levels.allows(*level));
         list.extend(off.map(Widening::LevelOn));
         list.push(Widening::Open);
-        self.ask_to_open(list, cx);
+        self.ask_to_let_work(list, cx);
     }
 
     /// Why the gate would not switch it on now, in words; `None` where

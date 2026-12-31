@@ -572,9 +572,6 @@ pub enum AiPageEvent {
     Closed,
     /// The user switched the access on or off.
     AccessToggled(bool),
-    /// The user switched one level on or off. No control of the page asks
-    /// for it any more: the window uses it for a list of one.
-    LevelToggled(Level, bool),
     /// The user wants these levels on, all of them with one yes, never
     /// empty (`docs/SPEC.md`, "Alle Stufen mit einem Ja"). The window sends
     /// it after the yes to the one switch, for the levels its bar named.

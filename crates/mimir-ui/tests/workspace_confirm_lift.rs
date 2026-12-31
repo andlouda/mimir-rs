@@ -257,7 +257,7 @@ fn nothing_in_the_window_lets_simple_commands_run_unasked(cx: &mut TestAppContex
     assert_eq!(lift_asked(&mut setup), None);
     assert_eq!(
         *events.borrow(),
-        [simple_commands_asked(2, false, PaneSite::Local)]
+        [simple_commands_ended(2, PaneSite::Local)]
     );
 }
 
@@ -354,7 +354,7 @@ fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppCon
         .expect("the page is shown");
 
     page.update(setup.cx, |_, cx| {
-        cx.emit(AiPageEvent::LevelToggled(Level::Run, true))
+        cx.emit(AiPageEvent::LevelsOn(vec![Level::Run]))
     });
     setup.cx.run_until_parked();
     assert_eq!(decided(&events), []);
@@ -364,21 +364,16 @@ fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppCon
         decided(&events),
         [
             confirmed_by_click(Widening::LevelOn(Level::Run)),
-            WorkspaceEvent::Ai(AiPageEvent::LevelToggled(Level::Run, true)),
+            WorkspaceEvent::Ai(AiPageEvent::LevelsOn(vec![Level::Run])),
         ]
     );
 
-    page.update(setup.cx, |_, cx| {
-        cx.emit(AiPageEvent::LevelToggled(Level::Run, false))
-    });
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOff));
     setup.cx.run_until_parked();
     assert_eq!(lift_asked(&mut setup), None);
     assert_eq!(
         decided(&events).last(),
-        Some(&WorkspaceEvent::Ai(AiPageEvent::LevelToggled(
-            Level::Run,
-            false
-        )))
+        Some(&WorkspaceEvent::Ai(AiPageEvent::LevelsOff))
     );
 }
 
@@ -426,7 +421,7 @@ fn a_level_that_waits_for_the_vault_is_not_asked_about(cx: &mut TestAppContext) 
         .expect("the page is shown");
     let toggle = |setup: &mut Setup, level| {
         page.update(setup.cx, |_, cx| {
-            cx.emit(AiPageEvent::LevelToggled(level, true))
+            cx.emit(AiPageEvent::LevelsOn(vec![level]))
         });
         setup.cx.run_until_parked();
     };
@@ -654,7 +649,7 @@ fn the_last_level_that_is_off_is_asked_about_as_by_its_switch(cx: &mut TestAppCo
         decided(&events),
         [
             confirmed_by_click(what),
-            WorkspaceEvent::Ai(AiPageEvent::LevelToggled(Level::Run, true)),
+            WorkspaceEvent::Ai(AiPageEvent::LevelsOn(vec![Level::Run])),
         ]
     );
 }

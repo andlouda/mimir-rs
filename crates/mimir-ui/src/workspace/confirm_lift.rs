@@ -130,7 +130,7 @@ impl Workspace {
     /// for the switch and for access and every level that is off, each on a
     /// line of its own. The window does what follows itself
     /// ([`Workspace::open_confirmed`]); no page asked for it.
-    pub(super) fn ask_to_open(&mut self, list: Vec<Widening>, cx: &mut Context<Self>) {
+    pub(super) fn ask_to_let_work(&mut self, list: Vec<Widening>, cx: &mut Context<Self>) {
         let mut list = list.into_iter();
         if let Some(first) = list.next() {
             self.put_lift(first, list.collect(), true, None, cx);
@@ -244,15 +244,6 @@ impl Workspace {
     /// A level the gate cannot switch on right now is not asked about: a yes to
     /// it would come to nothing. The user hears why, and what helps.
     pub(super) fn page_asks(&mut self, event: &AiPageEvent, cx: &mut Context<Self>) {
-        if let (AiPageEvent::LevelToggled(level, true), Some(wait)) =
-            (event, self.ai_state.levels_wait)
-        {
-            if wait.levels.allows(*level) {
-                let said = crate::void_texts::level_waits(*level, wait.why);
-                self.say_void(said, false, cx);
-                return;
-            }
-        }
         if let AiPageEvent::LevelsOn(levels) = event {
             self.page_asks_for_levels(levels, cx);
             return;
@@ -274,16 +265,9 @@ impl Workspace {
             .into_iter()
             .filter(|level| levels.contains(level) && !self.ai_state.levels.allows(*level))
             .collect();
-        match off.as_slice() {
-            [] => {
-                self.levels_are_on_already(cx);
-                return;
-            }
-            [level] => {
-                self.page_asks(&AiPageEvent::LevelToggled(*level, true), cx);
-                return;
-            }
-            _ => {}
+        if off.is_empty() {
+            self.levels_are_on_already(cx);
+            return;
         }
         let waits = self.ai_state.levels_wait;
         let waiting = waits.and_then(|wait| {
@@ -293,6 +277,11 @@ impl Workspace {
         if let Some((level, why)) = waiting {
             let said = crate::void_texts::level_waits(level, why);
             self.say_void(said, false, cx);
+            return;
+        }
+        if let [level] = off.as_slice() {
+            let what = Widening::LevelOn(*level);
+            self.ask_to_lift(what, Some(AiPageEvent::LevelsOn(off)), cx);
             return;
         }
         let list = off.iter().copied().map(Widening::LevelOn).collect();
@@ -315,7 +304,6 @@ impl Workspace {
     fn widening_of_page(&self, event: &AiPageEvent) -> Option<Widening> {
         match event {
             AiPageEvent::AccessToggled(true) => Some(Widening::AccessOn),
-            AiPageEvent::LevelToggled(level, true) => Some(Widening::LevelOn(*level)),
             AiPageEvent::PaneLevelChosen(pane, highest) => {
                 let now = self
                     .ai_state

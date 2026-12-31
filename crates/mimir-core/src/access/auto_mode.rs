@@ -73,7 +73,7 @@ pub use open::{BY_OPEN, OPEN_OFF, OPEN_ON};
 pub use talk_mark::{read_talk_mark, TalkMark, PANE_TALKING};
 pub use talking::is_talk;
 use talking::Typing;
-pub(super) use talking::{text_and_enter, Turn, TALKING_GONE};
+pub(super) use talking::{text_and_enter, TALKING_GONE};
 
 /// What the audit entry says of a command that ran without a question
 /// because its pane is in auto mode.

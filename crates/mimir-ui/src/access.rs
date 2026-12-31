@@ -887,13 +887,9 @@ impl GateWork {
         self.switch(gate, widens, settings, after);
     }
 
-    /// The user switched a level off: off for this machine from this moment
+    /// The user switched all levels off: off for this machine from this moment
     /// on (`Gate::take_on_machine`), and in the log once the thread gets to it.
-    pub fn level_off(&self, gate: &Arc<Gate>, level: Level, after: impl FnOnce() + Send + 'static) {
-        self.take_levels(gate, &[level], after);
-    }
-
-    /// The same for all levels at once. Every one there is, whatever this
+    /// All at once, every one there is, whatever this
     /// window has on or its page shows: another window may have them on, and
     /// the register is where it hears of it.
     pub fn levels_off(&self, gate: &Arc<Gate>, after: impl FnOnce() + Send + 'static) {

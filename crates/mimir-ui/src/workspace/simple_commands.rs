@@ -33,11 +33,7 @@ impl Workspace {
     pub(super) fn ask_again_in(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         if self.panes.contains_key(&pane) && self.simple_commands_unasked(pane) {
             let site = self.site_of(pane);
-            cx.emit(WorkspaceEvent::SimpleCommands {
-                pane,
-                on: false,
-                site,
-            });
+            cx.emit(WorkspaceEvent::SimpleCommandsOff { pane, site });
         }
     }
 

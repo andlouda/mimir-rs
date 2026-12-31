@@ -51,10 +51,10 @@ fn there_is_one_scale_of_room_and_its_steps_have_names() {
 /// the owner asked for, or below a row of the terminal.
 #[test]
 fn the_least_room_of_a_control_is_on_the_scale() {
-    assert!(HIT_MIN >= ROW_HEIGHT, "{HIT_MIN}");
-    assert!(BUTTON_PAD >= SPACE_ROOMY, "{BUTTON_PAD}");
-    assert!(CONTROL_GAP >= SPACE_NEAR, "{CONTROL_GAP}");
-    assert!(CONTROL_CLEAR >= SPACE_NEAR, "{CONTROL_CLEAR}");
+    const { assert!(HIT_MIN >= ROW_HEIGHT) };
+    const { assert!(BUTTON_PAD >= SPACE_ROOMY) };
+    const { assert!(CONTROL_GAP >= SPACE_NEAR) };
+    const { assert!(CONTROL_CLEAR >= SPACE_NEAR) };
     // The frame of a button, as the pages count it for a column of actions.
     assert_eq!(page::BUTTON_FRAME, 2. * (BUTTON_PAD + 1.));
 }

@@ -4560,7 +4560,7 @@ fn the_page_about_ai_lists_the_panes_and_its_switches_do_what_the_keys_do(cx: &m
                 pane: PaneId(1),
                 isolated: true,
             },
-            simple_commands_asked(2, false, PaneSite::Local),
+            simple_commands_ended(2, PaneSite::Local),
         ]
     );
     assert!(pane_rows_of(&mut setup)[1].2, "until the gate says it");

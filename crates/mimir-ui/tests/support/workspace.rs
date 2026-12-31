@@ -3598,14 +3598,9 @@ fn gate_says(setup: &mut Setup, unasked: &[u64], developer: mimir_core::access::
     setup.cx.run_until_parked();
 }
 
-fn simple_commands_asked(
-    pane: u64,
-    on: bool,
-    site: mimir_core::access::PaneSite,
-) -> WorkspaceEvent {
-    WorkspaceEvent::SimpleCommands {
+fn simple_commands_ended(pane: u64, site: mimir_core::access::PaneSite) -> WorkspaceEvent {
+    WorkspaceEvent::SimpleCommandsOff {
         pane: PaneId(pane),
-        on,
         site,
     }
 }

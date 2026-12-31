@@ -1866,7 +1866,7 @@ fn the_keyboard_never_comes_back_to_a_switch_by_itself(cx: &mut TestAppContext) 
         events.borrow_mut().clear();
         click(cx, switch);
         assert!(outlined(cx, switch));
-        assert_eq!(*events.borrow(), [wanted.clone()]);
+        assert_eq!(*events.borrow(), std::slice::from_ref(&wanted));
 
         // The keyboard comes to the page anew, as when its owner shows it
         // again. It does not go back to the switch: Space and Enter switch

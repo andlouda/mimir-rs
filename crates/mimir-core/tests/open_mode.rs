@@ -186,9 +186,13 @@ async fn a_no_for_one_pane_holds_until_the_switch_is_switched_anew() {
     assert!(swept.gate.open_takes(PANE, PaneSite::Local));
 }
 
+/// What the core is handed for a call: the text without its Enter, and
+/// whether an Enter follows. `None` for a call that goes the way of a key.
+type HandedOver = Option<(Option<&'static str>, bool)>;
+
 /// The calls a client talks to an agent with, and what the core is handed
-/// for each: the text without its Enter, and whether an Enter follows.
-fn all_talk() -> Vec<(Tool, Option<(Option<&'static str>, bool)>)> {
+/// for each.
+fn all_talk() -> Vec<(Tool, HandedOver)> {
     vec![
         (
             text(PANE, "please run the tests and fix what fails"),

@@ -1117,7 +1117,6 @@ const ALL: &[Trigger] = &[
     entry("click:ai-page.controls", RIGHTS),
     entry("event:AiPageEvent.Closed", LEAVE_PAGE),
     entry("event:AiPageEvent.AccessToggled", RIGHTS),
-    entry("event:AiPageEvent.LevelToggled", RIGHTS),
     entry("event:AiPageEvent.LevelsOn", RIGHTS),
     entry("event:AiPageEvent.LevelsOff", RIGHTS),
     entry("event:AiPageEvent.DisconnectRequested", RIGHTS),
@@ -1736,7 +1735,6 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
     match event {
         AiPageEvent::Closed => on_list!("event:AiPageEvent.Closed"),
         AiPageEvent::AccessToggled(_) => on_list!("event:AiPageEvent.AccessToggled"),
-        AiPageEvent::LevelToggled(..) => on_list!("event:AiPageEvent.LevelToggled"),
         AiPageEvent::LevelsOn(_) => on_list!("event:AiPageEvent.LevelsOn"),
         AiPageEvent::LevelsOff => on_list!("event:AiPageEvent.LevelsOff"),
         AiPageEvent::DisconnectRequested => on_list!("event:AiPageEvent.DisconnectRequested"),

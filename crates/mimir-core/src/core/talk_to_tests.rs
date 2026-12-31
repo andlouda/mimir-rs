@@ -112,7 +112,7 @@ impl Setup {
         );
         let opened = core
             .request(Request::OpenPane {
-                command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+                command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
                 directory: None,
                 session: None,
                 columns: 80,

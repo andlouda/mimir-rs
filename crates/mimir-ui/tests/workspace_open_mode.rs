@@ -10,7 +10,7 @@
 include!("support/workspace.rs");
 
 use mimir_core::access::{PaneSite, Widening};
-use mimir_proto::control::{Level, Levels};
+use mimir_proto::control::Level;
 use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::workspace::{EndAllAutoMode, ToggleAutoMode};
 

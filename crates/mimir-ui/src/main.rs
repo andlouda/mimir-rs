@@ -1982,15 +1982,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             open_preset(&gate_work, &access.gate, yes, &emitter, shows_it(), cx);
                         }
                     }
-                    // The user switched simple AI commands of a pane: the
-                    // gate decides and logs it; the refresh below shows
-                    // what it decided.
-                    WorkspaceEvent::SimpleCommands { pane, on, site } => {
+                    // The user has simple AI commands of a pane asked about
+                    // again: the gate logs it; the refresh below shows it.
+                    // Nothing in the window switches them on.
+                    WorkspaceEvent::SimpleCommandsOff { pane, site } => {
                         if let Some(access) = &access {
                             let change = UserChange::SimpleCommands {
                                 pane: pane.0,
                                 site: *site,
-                                on: *on,
+                                on: false,
                             };
                             gate_work.change(&access.gate, change, shows_it());
                         }
@@ -2095,20 +2095,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                         access.disconnect_all();
                                     }
                                 }
-                                // Off holds for the machine, whatever the
-                                // page showed: also after a restart, and in
-                                // every other window.
-                                AiPageEvent::LevelToggled(level, false) => {
-                                    gate_work.level_off(&access.gate, *level, shows_it());
-                                }
-                                AiPageEvent::LevelToggled(level, true) => {
-                                    gate_work.levels_on(&access.gate, &[*level], shows_it());
-                                }
                                 // After the one yes to all of them: all or
                                 // none.
                                 AiPageEvent::LevelsOn(levels) => {
                                     gate_work.levels_on(&access.gate, levels, shows_it());
                                 }
+                                // Off holds for the machine, whatever the
+                                // page showed: also after a restart, and in
+                                // every other window.
                                 AiPageEvent::LevelsOff => {
                                     gate_work.levels_off(&access.gate, shows_it());
                                     // It ends the one switch, and with it

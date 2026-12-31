@@ -126,7 +126,7 @@ fn a_click_on_the_word_closes_at_once_and_opens_only_after_the_bar(cx: &mut Test
         Some(Widening::IsolationLifted { pane: 1 })
     );
     confirm_lift(&mut setup);
-    assert_eq!(isolated(&mut setup), []);
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     assert!(painted_at(&mut setup, "pane-open-1").is_some());
 }
 

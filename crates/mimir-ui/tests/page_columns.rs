@@ -360,9 +360,9 @@ fn on_the_page_overview_the_rail_ends_at_the_right_edge(cx: &mut TestAppContext)
 /// when the program is built; here it is said in numbers.
 #[test]
 fn a_step_never_squeezes_the_content() {
-    assert!(SECTIONS_FROM - SECTIONS.least >= MAIN_LEAST);
-    assert!(WIDE_FROM - RAIL.least >= MAIN_LEAST);
-    assert!(WIDE_FROM - RAIL.least - SECTIONS.least >= MAIN_LEAST);
+    const { assert!(SECTIONS_FROM - SECTIONS.least >= MAIN_LEAST) };
+    const { assert!(WIDE_FROM - RAIL.least >= MAIN_LEAST) };
+    const { assert!(WIDE_FROM - RAIL.least - SECTIONS.least >= MAIN_LEAST) };
     // A column has a least and a most width, and the least is no joke.
     for side in [SECTIONS, RAIL] {
         assert!(side.least >= 200. && side.most >= side.least, "{side:?}");
