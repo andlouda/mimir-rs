@@ -2132,7 +2132,10 @@ fn the_question_which_agent_sits_at_the_terminal_and_its_three_answers() {
     use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront};
 
     let asked = Request::AgentInFront { pane: PaneId(3) };
-    assert_eq!(as_json(&asked), json!({"type": "agent_in_front", "pane": 3}));
+    assert_eq!(
+        as_json(&asked),
+        json!({"type": "agent_in_front", "pane": 3})
+    );
     assert_eq!(request(json!({"type": "agent_in_front", "pane": 3})), asked);
 
     let agent = InFront::Agent(AgentInFront {

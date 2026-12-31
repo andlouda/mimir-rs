@@ -59,9 +59,9 @@ use gpui::{div, prelude::*, px, rgb, transparent_black, Div, FontWeight, Hsla, S
 
 use crate::page_layout::columns;
 use crate::theme::{
-    m, BUTTON_PAD, CONTROL_GAP, GAP, HIT_MIN, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT,
-    PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
-    TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
+    m, BUTTON_PAD, CONTROL_GAP, GAP, HIT_MIN, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE,
+    PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE,
+    TEXT_MUTED, TEXT_SMALL,
 };
 
 /// How high the band at the top of a page is: as high as the header of a
@@ -336,11 +336,7 @@ pub fn form_row(name: Div, value: Div) -> Div {
 /// each whole. Two of them stand [`CONTROL_GAP`] apart, side by side and
 /// one above the other.
 pub fn beside() -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(m(CONTROL_GAP))
+    div().flex().flex_wrap().items_center().gap(m(CONTROL_GAP))
 }
 
 /// The rail: the notes of a page, behind a hairline at its left. It is a

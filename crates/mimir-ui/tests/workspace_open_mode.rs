@@ -139,10 +139,7 @@ fn the_bar_asks_for_access_only_where_it_is_off(cx: &mut TestAppContext) {
         },
     );
     setup.cx.dispatch_action(ToggleAutoMode);
-    assert_eq!(
-        asked_all(&mut setup),
-        [Widening::AccessOn, Widening::Open]
-    );
+    assert_eq!(asked_all(&mut setup), [Widening::AccessOn, Widening::Open]);
 }
 
 /// The production change this fails for: a bar whose yes could only come to

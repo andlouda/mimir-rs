@@ -234,7 +234,10 @@ impl Setup {
         );
         assert!(is_refused, "{what}: {answer:?}");
         let read = read(&self.read);
-        assert!(read.contains("hello") && !read.contains('\r'), "{what}: {read:?}");
+        assert!(
+            read.contains("hello") && !read.contains('\r'),
+            "{what}: {read:?}"
+        );
     }
 }
 
@@ -318,7 +321,9 @@ async fn what_the_agent_asks_of_its_own_holds_nothing_up() {
     setup.hook(E::PreToolUse, Some("t1")).await;
     setup.hook(E::PermissionRequest, Some("t1")).await;
     assert_eq!(setup.front().await, claude());
-    let answer = setup.core.talk_to(setup.pane, None, true, TalkPermit::new());
+    let answer = setup
+        .core
+        .talk_to(setup.pane, None, true, TalkPermit::new());
     assert_eq!(answer.await, Response::Done);
     read_until(&setup.read, |read| read.ends_with('\r')).await;
 }

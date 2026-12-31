@@ -98,10 +98,7 @@ async fn a_pane_on_a_host_is_open_and_an_agent_the_host_names_is_talked_to() {
     goes_unasked(&swept, text(OTHER, "hello\r")).await;
     assert_eq!(
         *swept.window.talked.lock().unwrap(),
-        [
-            (OTHER, None, true),
-            (OTHER, Some("hello".to_owned()), true)
-        ],
+        [(OTHER, None, true), (OTHER, Some("hello".to_owned()), true)],
         "the text and its Enter apart, as on this machine"
     );
     {

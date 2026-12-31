@@ -42,7 +42,10 @@ impl Gate {
     /// and the shell of the pane waits at its prompt; `None` for every other
     /// call. Refused where the text itself is: what is refused as text does
     /// not become a command by its Enter.
-    pub(in crate::access) async fn as_a_command(&self, tool: &Tool) -> Result<Option<Tool>, Refusal> {
+    pub(in crate::access) async fn as_a_command(
+        &self,
+        tool: &Tool,
+    ) -> Result<Option<Tool>, Refusal> {
         let Some(command) = command_of(tool) else {
             return Ok(None);
         };

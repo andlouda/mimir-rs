@@ -1063,9 +1063,7 @@ fn the_notes_follow_the_log_in_a_narrow_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_main_part_keeps_to_a_measure_and_the_rail_stands_at_the_right_edge(
-    cx: &mut TestAppContext,
-) {
+fn the_main_part_keeps_to_a_measure_and_the_rail_stands_at_the_right_edge(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, with(mixed()));
 
     // Beside the rail the main part takes what the rail leaves, and no more

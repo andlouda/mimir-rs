@@ -56,18 +56,20 @@ impl Workspace {
             .id(selector)
             .cursor_pointer()
             .tooltip(tags::hover(tags::access_words(tag)))
-            .capture_any_mouse_down(move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                if event.button != MouseButton::Left {
-                    return;
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                // The second click of a double click is no second wish: it
-                // would ask to open what the first one closed.
-                if event.click_count <= 1 {
-                    let _ = weak.update(cx, |this, cx| this.access_pressed(pane, cx));
-                }
-            })
+            .capture_any_mouse_down(
+                move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                    if event.button != MouseButton::Left {
+                        return;
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // The second click of a double click is no second wish: it
+                    // would ask to open what the first one closed.
+                    if event.click_count <= 1 {
+                        let _ = weak.update(cx, |this, cx| this.access_pressed(pane, cx));
+                    }
+                },
+            )
             .into_any_element()
     }
 

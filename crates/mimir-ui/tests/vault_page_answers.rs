@@ -266,7 +266,10 @@ fn a_key_answers_in_the_form_of_the_takeover_and_leads_back_to_it(cx: &mut TestA
     // The same form, now with its field and the action that confirms.
     assert!(shown(cx, "vault-form-take-over"));
     assert!(!shown(cx, "vault-keys-waiting") && !shown(cx, "vault-form-new-key-answer"));
-    assert!(shown(cx, "vault-done"), "the page says that the key answered");
+    assert!(
+        shown(cx, "vault-done"),
+        "the page says that the key answered"
+    );
     type_into(cx, "vault-proof-master", MASTER);
     click(cx, "vault-take-over-yes");
     assert_eq!(
@@ -294,20 +297,12 @@ fn two_keys_answer_one_after_the_other_before_a_new_master_password(cx: &mut Tes
     assert!(shown(cx, "vault-new-key-ask-1"));
 
     send_the_first_key(&page, cx, &events, DESK);
-    answered(
-        &page,
-        cx,
-        health(current, vec![spare_key()], &[DESK], &[]),
-    );
+    answered(&page, cx, health(current, vec![spare_key()], &[DESK], &[]));
     assert_asks_for_a_key(cx, "vault-form-change", "vault-change");
     assert!(!shown(cx, "vault-new-key-ask-1"));
 
     send_the_first_key(&page, cx, &events, SPARE);
-    answered(
-        &page,
-        cx,
-        health(current, Vec::new(), &[DESK, SPARE], &[]),
-    );
+    answered(&page, cx, health(current, Vec::new(), &[DESK, SPARE], &[]));
     assert!(shown(cx, "vault-form-change") && !shown(cx, "vault-keys-waiting"));
     type_into(cx, "vault-old", MASTER);
     type_into(cx, "vault-new", OTHER);
@@ -337,11 +332,7 @@ fn the_key_that_stays_answers_in_the_form_that_removes_the_other(cx: &mut TestAp
     assert!(shown(cx, "vault-form-way") && !shown(cx, "vault-new-key-ask-1"));
 
     send_the_first_key(&page, cx, &events, DESK);
-    answered(
-        &page,
-        cx,
-        health(current, vec![spare_key()], &[DESK], &[]),
-    );
+    answered(&page, cx, health(current, vec![spare_key()], &[DESK], &[]));
     assert!(shown(cx, "vault-form-remove") && !shown(cx, "vault-keys-waiting"));
     type_into(cx, "vault-proof-master", MASTER);
     click(cx, "vault-remove-yes");
@@ -470,13 +461,12 @@ fn keeping_only_some_ways_offers_the_keys_that_are_here(cx: &mut TestAppContext)
     key_says(&page, cx, Some(READY));
     assert!(shown(cx, "vault-keep-only-lack") && shown(cx, "vault-new-key-ask-0"));
     send_the_first_key(&page, cx, &events, DESK);
-    answered(
-        &page,
-        cx,
-        health(current, vec![spare_key()], &[DESK], &[]),
-    );
+    answered(&page, cx, health(current, vec![spare_key()], &[DESK], &[]));
     assert!(shown(cx, "vault-form-keep-only"));
-    assert!(!shown(cx, "vault-new-key-ask-1"), "only the spare key waits");
+    assert!(
+        !shown(cx, "vault-new-key-ask-1"),
+        "only the spare key waits"
+    );
 }
 
 // Every form, in every state these tests can build.
@@ -743,11 +733,19 @@ fn a_run_without_hardware_keys_says_what_the_takeover_takes(cx: &mut TestAppCont
 fn the_words_say_what_comes_first_and_that_one_comes_back() {
     for key in ["vault.answer_first", "vault.answer_first_stays"] {
         let english = mimir_ui::text(key, "en");
-        for part in ["Before this can be confirmed", "once: PIN and a touch", "back here"] {
+        for part in [
+            "Before this can be confirmed",
+            "once: PIN and a touch",
+            "back here",
+        ] {
             assert!(english.contains(part), "{key}, {part}: {english}");
         }
         let german = mimir_ui::text(key, "de");
-        for part in ["Bevor du das bestätigen kannst", "PIN und eine Berührung", "wieder hier"] {
+        for part in [
+            "Bevor du das bestätigen kannst",
+            "PIN und eine Berührung",
+            "wieder hier",
+        ] {
             assert!(german.contains(part), "{key}, {part}: {german}");
         }
     }

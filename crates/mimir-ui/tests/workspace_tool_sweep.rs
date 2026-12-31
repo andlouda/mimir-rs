@@ -131,7 +131,10 @@ const NEVER_ASKED: [(&str, &str); 55] = [
     // The gate asks these four of the core itself, never the window for a
     // tool (`mimir_ui::access::WindowExecutor`).
     ("AgentInFront", "which agent sits at the terminal of a pane"),
-    ("TalkTo", "text and Enter for the agent that is proven to sit there"),
+    (
+        "TalkTo",
+        "text and Enter for the agent that is proven to sit there",
+    ),
     ("ShellPlace", "where the shell of a pane stands"),
     ("PaneOfProcess", "in which pane a program runs"),
     ("SaveProfile", "the profiles"),

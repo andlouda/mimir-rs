@@ -111,7 +111,10 @@ async fn nothing_is_sent_where_no_agent_is_proven() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         for (text, enter) in [(Some("echo hello"), true), (None, true), (Some("x"), false)] {
             let answer = talk(&core, pane, text, enter).await;
-            assert!(says(&answer, "no agent program is proven"), "{script}: {answer:?}");
+            assert!(
+                says(&answer, "no agent program is proven"),
+                "{script}: {answer:?}"
+            );
         }
     }
     let unknown = talk(&core, PaneId(9999), None, true).await;
@@ -139,7 +142,10 @@ async fn a_text_with_an_enter_or_a_control_character_in_it_is_refused() {
         long.as_str(),
     ] {
         let answer = talk(&core, pane, Some(text), true).await;
-        assert!(is_error(&answer, ErrorCode::Invalid), "{text:?}: {answer:?}");
+        assert!(
+            is_error(&answer, ErrorCode::Invalid),
+            "{text:?}: {answer:?}"
+        );
     }
     drop(events.try_recv());
     core.stop().await;

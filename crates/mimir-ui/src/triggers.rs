@@ -702,10 +702,7 @@ const ALL: &[Trigger] = &[
         "event:TerminalViewEvent.IsolationRequested",
         Parity::Exception(Reason::Isolation),
     ),
-    entry(
-        "click:header.access",
-        Parity::Exception(Reason::Isolation),
-    ),
+    entry("click:header.access", Parity::Exception(Reason::Isolation)),
     entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoAllOffRequested", RIGHTS),
     entry(

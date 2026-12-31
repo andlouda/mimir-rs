@@ -218,9 +218,8 @@ impl State {
             stamp,
             permit,
         } = write;
-        let may = permit.holds()
-            && !self.typed_into.is_isolated(pane)
-            && !self.own_question_stands(pane);
+        let may =
+            permit.holds() && !self.typed_into.is_isolated(pane) && !self.own_question_stands(pane);
         if !may {
             let _ = reply.send(error(ErrorCode::Unavailable, HELD_BACK));
             return;

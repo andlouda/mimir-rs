@@ -38,7 +38,8 @@ use crate::workspace::Ask;
 pub const WINDOW_PATIENCE: Duration = Duration::from_secs(30);
 /// What a client is told where no core can hand its text to an agent. For a
 /// client of the control interface: English, as their siblings in the gate.
-const NO_CORE_TO_TALK: &str = "Mimir could not hand this to the agent in the pane, so it sent nothing.";
+const NO_CORE_TO_TALK: &str =
+    "Mimir could not hand this to the agent in the pane, so it sent nothing.";
 
 /// The executor of the gate: everything goes to the window.
 pub struct WindowExecutor {

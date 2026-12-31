@@ -50,7 +50,10 @@ fn an_agent_that_leads_from_where_it_is_installed_is_one() {
     let with_tools = front(&["git", "bash", "mimir"]);
     assert_eq!(who(Some(&with_tools), Some(&runs(CLAUDE, None))), claude);
     let codex = runs(NODE, Some(CODEX_SCRIPT));
-    assert_eq!(who(Some(&front(&[])), Some(&codex)), says(AgentProgram::Codex));
+    assert_eq!(
+        who(Some(&front(&[])), Some(&codex)),
+        says(AgentProgram::Codex)
+    );
 }
 
 /// Finding M1 of the review of `w-open`, as a client made it: `cp /bin/bash
@@ -68,7 +71,11 @@ fn a_shell_called_claude_is_no_agent() {
         runs(NODE, Some("/home/u/project/claude")),
         runs(NODE, None),
     ] {
-        assert_eq!(who(Some(&front(&[])), Some(&file)), InFront::Other, "{file:?}");
+        assert_eq!(
+            who(Some(&front(&[])), Some(&file)),
+            InFront::Other,
+            "{file:?}"
+        );
     }
     // Installed where every program may write.
     let scratch = runs("/tmp/x/.local/share/claude/versions/1", None);
@@ -256,6 +263,10 @@ async fn each_kind_of_pane_on_a_host_is_asked_its_own_way() {
         ),
     ];
     for (what, host) in unknown {
-        assert_eq!(answer(&host, root()).await, told(InFront::Unknown), "{what}");
+        assert_eq!(
+            answer(&host, root()).await,
+            told(InFront::Unknown),
+            "{what}"
+        );
     }
 }

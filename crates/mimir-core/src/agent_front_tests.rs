@@ -148,10 +148,7 @@ fn a_second_program_at_the_terminal_of_an_agent_ends_the_proof() {
 fn what_could_not_be_seen_is_unknown() {
     // No leader: it has ended, or the system hides it.
     assert_eq!(seen(Vec::new()), InFront::Unknown);
-    assert_eq!(
-        seen(vec![member(41, CODEX, Holds::Yes)]),
-        InFront::Unknown
-    );
+    assert_eq!(seen(vec![member(41, CODEX, Holds::Yes)]), InFront::Unknown);
     // A leader nobody may look into, like `sudo -i`.
     let mut hidden = member(40, "", Holds::Unreadable);
     hidden.executable = None;

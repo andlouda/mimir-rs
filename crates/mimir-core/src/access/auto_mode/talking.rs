@@ -231,7 +231,10 @@ impl Gate {
         };
         let (patience, step) = {
             let state = self.state();
-            let step = state.auto.talk_pause.map_or(PROOF_STEP, |pause| pause.min(PROOF_STEP));
+            let step = state
+                .auto
+                .talk_pause
+                .map_or(PROOF_STEP, |pause| pause.min(PROOF_STEP));
             (state.remotes_patience, step)
         };
         let mut front = InFront::Unknown;

@@ -42,7 +42,9 @@ impl State {
     /// ended while it was opened, and one that takes nothing over is an
     /// ordinary pane, of which nothing is kept.
     pub(in crate::access) fn born(&mut self, pane: u64, born: Born) {
-        let takes_over = born.from.is_some_and(|from| self.auto.on.contains_key(&from));
+        let takes_over = born
+            .from
+            .is_some_and(|from| self.auto.on.contains_key(&from));
         if takes_over && !self.closed.contains(&pane) && !self.auto.on.contains_key(&pane) {
             self.auto.births.insert(pane, born);
         }

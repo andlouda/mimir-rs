@@ -1032,7 +1032,11 @@ impl Pane {
     fn paste_marked(&mut self, text: &str, stamp: Stamp) -> Response {
         if !self.terminal.bracketed_paste() {
             let in_tmux = self.backend.as_ref().is_some_and(Backend::in_tmux);
-            let why = if in_tmux { MARKS_NOT_SEEN } else { NOT_BRACKETED };
+            let why = if in_tmux {
+                MARKS_NOT_SEEN
+            } else {
+                NOT_BRACKETED
+            };
             return Response::Error {
                 code: ErrorCode::Invalid,
                 message: why.to_owned(),

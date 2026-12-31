@@ -1383,9 +1383,19 @@ impl Core {
         enter: bool,
         permit: TalkPermit,
     ) -> Response {
-        let wanted = talk_to::Wanted { pane, text, enter, permit };
+        let wanted = talk_to::Wanted {
+            pane,
+            text,
+            enter,
+            permit,
+        };
         let (reply, response) = oneshot::channel();
-        if self.envelopes.send(Envelope::Talk(wanted, reply)).await.is_err() {
+        if self
+            .envelopes
+            .send(Envelope::Talk(wanted, reply))
+            .await
+            .is_err()
+        {
             return stopped();
         }
         response.await.unwrap_or_else(|_| stopped())
@@ -4393,7 +4403,15 @@ impl State {
             Request::TalkTo { pane, text, enter } => {
                 // Asked over the wire: there is nobody who could end it.
                 let permit = TalkPermit::new();
-                self.talk_to(talk_to::Wanted { pane, text, enter, permit }, reply);
+                self.talk_to(
+                    talk_to::Wanted {
+                        pane,
+                        text,
+                        enter,
+                        permit,
+                    },
+                    reply,
+                );
                 return;
             }
             Request::ShellPlace { pane } => {

@@ -1048,8 +1048,16 @@ fn the_levels_are_shown_as_they_stand_and_a_click_switches_none(cx: &mut TestApp
     let off = mimir_ui::text("ai.level_stands_off", "en");
     assert_eq!(stands(Level::Navigate), off, "a higher level brings none");
     assert_eq!(stands(Level::Write), off);
-    assert!(stands(Level::Read).contains("16:00:00"), "{}", stands(Level::Read));
-    assert!(stands(Level::Run).contains("17:00:00"), "{}", stands(Level::Run));
+    assert!(
+        stands(Level::Read).contains("16:00:00"),
+        "{}",
+        stands(Level::Read)
+    );
+    assert!(
+        stands(Level::Run).contains("17:00:00"),
+        "{}",
+        stands(Level::Run)
+    );
     assert!(stands(Level::Run).contains("by you"));
     assert!(!stands(Level::Read).contains("by you"));
 }
@@ -3362,9 +3370,15 @@ fn the_page_says_which_agent_was_written_to_and_what_named_it(cx: &mut TestAppCo
     assert!(shown(cx, "ai-talked-to-1") && shown(cx, "ai-talked-to-2"));
     assert!(!shown(cx, "ai-talked-to-9"), "that pane is gone");
     let proven = talked_to_text(1, &proof);
-    assert!(proven.contains(path) && proven.contains("proven"), "{proven}");
+    assert!(
+        proven.contains(path) && proven.contains("proven"),
+        "{proven}"
+    );
     let host = talked_to_text(2, &TalkMark::HostSays);
-    assert!(host.contains("host says") && host.contains("no proof"), "{host}");
+    assert!(
+        host.contains("host says") && host.contains("no proof"),
+        "{host}"
+    );
 }
 
 // The no for all levels at once. The action that switched all on went with

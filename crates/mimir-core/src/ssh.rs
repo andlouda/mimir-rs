@@ -3444,14 +3444,13 @@ impl Host for SshHost {
     }
 
     /// The same script, read for who is in front instead of for a shell.
-    fn in_front(
-        &self,
-        process: u32,
-    ) -> Answer<'_, Result<Option<crate::host::Front>, HostError>> {
+    fn in_front(&self, process: u32) -> Answer<'_, Result<Option<crate::host::Front>, HostError>> {
         Box::pin(async move {
             let number = process.to_string();
             let most = Most::Whole(crate::host::MAX_SHELL_LISTING);
-            let told = self.side_within(SHELL_WAITS, &[&number], None, most).await?;
+            let told = self
+                .side_within(SHELL_WAITS, &[&number], None, most)
+                .await?;
             Ok(crate::host::front_in(&told))
         })
     }

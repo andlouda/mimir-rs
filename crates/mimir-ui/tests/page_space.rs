@@ -120,8 +120,14 @@ fn a_button_has_room_inside_and_is_a_row_high(cx: &mut TestAppContext) {
         let words = bounds(cx, Box::leak(format!("{name}-words").into_boxed_str()));
         let before = f32::from(words.left() - button.left());
         let behind = f32::from(button.right() - words.right());
-        assert!(before >= BUTTON_PAD - SLACK, "{name}: {before} before its words");
-        assert!(behind >= BUTTON_PAD - SLACK, "{name}: {behind} behind its words");
+        assert!(
+            before >= BUTTON_PAD - SLACK,
+            "{name}: {before} before its words"
+        );
+        assert!(
+            behind >= BUTTON_PAD - SLACK,
+            "{name}: {behind} behind its words"
+        );
         assert!(
             f32::from(button.size.height) >= HIT_MIN - SLACK,
             "{name}: {button:?}"

@@ -139,8 +139,7 @@ impl Gate {
             !locked
         });
         if set != Some(true) {
-            self.audit
-                .record_or_count(&self.open_entry(OPEN_OFF, None));
+            self.audit.record_or_count(&self.open_entry(OPEN_OFF, None));
             return false;
         }
         self.ring();

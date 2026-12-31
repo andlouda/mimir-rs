@@ -222,7 +222,10 @@ impl Gate {
             // The user's one switch is on only with every level, and rests on
             // the standing approvals as every auto mode does: a text for an
             // agent that is on its way gets no further either way.
-            if items.iter().any(|item| matches!(item, MachineItem::Level(_))) {
+            if items
+                .iter()
+                .any(|item| matches!(item, MachineItem::Level(_)))
+            {
                 state.end_open(AutoEnd::User);
             }
             state.end_talks(|_| true);

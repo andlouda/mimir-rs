@@ -70,9 +70,9 @@ pub(crate) use ground::hooks_may_leave_out;
 pub use ground::use_gate_for_hooks;
 use ground::Start;
 pub use open::{BY_OPEN, OPEN_OFF, OPEN_ON};
-use talking::Typing;
 pub use talk_mark::{read_talk_mark, TalkMark, PANE_TALKING};
 pub use talking::is_talk;
+use talking::Typing;
 pub(super) use talking::{text_and_enter, Turn, TALKING_GONE};
 
 /// What the audit entry says of a command that ran without a question

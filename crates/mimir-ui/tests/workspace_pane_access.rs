@@ -197,8 +197,8 @@ fn the_word_stands_at_every_width_and_takes_no_button(cx: &mut TestAppContext) {
         setup.cx.simulate_resize(size(px(width), px(700.)));
         redraw(&mut setup);
         let header = setup.header_bounds(2);
-        let chip = painted_at(&mut setup, "pane-open-2")
-            .unwrap_or_else(|| panic!("no word at {width}"));
+        let chip =
+            painted_at(&mut setup, "pane-open-2").unwrap_or_else(|| panic!("no word at {width}"));
         assert!(
             chip.left() >= header.left() - px(0.5) && chip.right() <= header.right() + px(0.5),
             "{chip:?} in {header:?} at {width}"

@@ -231,7 +231,9 @@ impl VaultPage {
         if !usable {
             // No action names the keys, so the words do.
             let names = Self::key_names(&waiting);
-            words = words.child(said(t!("vault.new_key_waiting", names = names).into_owned()));
+            words = words.child(said(
+                t!("vault.new_key_waiting", names = names).into_owned(),
+            ));
         }
         let row = form_row(None, value_column().child(words), false);
         self.push(blocks, row.mt(m(PAD)));

@@ -69,7 +69,11 @@ pub(super) async fn front(core: &Core, pane: PaneId) -> InFront {
 }
 
 /// Asked until it is as `fits` says, or the time is up.
-pub(super) async fn front_becomes(core: &Core, pane: PaneId, fits: impl Fn(InFront) -> bool) -> InFront {
+pub(super) async fn front_becomes(
+    core: &Core,
+    pane: PaneId,
+    fits: impl Fn(InFront) -> bool,
+) -> InFront {
     let mut last = InFront::Unknown;
     for _ in 0..100 {
         last = front(core, pane).await;

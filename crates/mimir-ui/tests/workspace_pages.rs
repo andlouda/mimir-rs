@@ -3800,7 +3800,9 @@ fn the_overview_shows_where_simple_commands_still_run_and_has_no_key_for_it(
 
     // Its key is gone (31 December 2026): on neither row does it ask or
     // switch anything, and the page stays with the keyboard.
-    setup.cx.simulate_keystrokes("ctrl-shift-x down ctrl-shift-x");
+    setup
+        .cx
+        .simulate_keystrokes("ctrl-shift-x down ctrl-shift-x");
     assert_eq!(*events.borrow(), []);
     assert_eq!(asked_to_lift(&mut setup), None);
     assert!(overview_has_keyboard(&mut setup));
