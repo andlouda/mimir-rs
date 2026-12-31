@@ -20,6 +20,12 @@ use crate::tmux::{PasteError, Tmux};
 /// Why text that may only go in as pasted text was not sent.
 const NOT_BRACKETED: &str =
     "the program in the pane does not take pasted text now; nothing was sent";
+/// The same in a session of tmux, where this terminal is not the one that
+/// knows: it saw the program ask for the marks only if it was there at the
+/// time, not after coming back to the session.
+pub(crate) const MARKS_NOT_SEEN: &str =
+    "the program in the pane does not take pasted text now, as far as Mimir has seen since it \
+     came to this session; nothing was sent";
 /// Why text that may only go in as pasted text was not sent to a program
 /// on the alternate screen.
 pub(crate) const ON_ALTERNATE_SCREEN: &str =
@@ -1025,9 +1031,11 @@ impl Pane {
     /// to it since the gate looked.
     fn paste_marked(&mut self, text: &str, stamp: Stamp) -> Response {
         if !self.terminal.bracketed_paste() {
+            let in_tmux = self.backend.as_ref().is_some_and(Backend::in_tmux);
+            let why = if in_tmux { MARKS_NOT_SEEN } else { NOT_BRACKETED };
             return Response::Error {
                 code: ErrorCode::Invalid,
-                message: NOT_BRACKETED.to_owned(),
+                message: why.to_owned(),
             };
         }
         if self.terminal.alternate_screen() {

@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use mimir_proto::{
-    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, InFront, PaneAgent, PaneId,
-    PaneRuntime, Request, Response,
+    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, PaneRuntime,
+    Request, Response,
 };
 use mimir_proto::{AgentEvent, AgentEventKind};
 
@@ -16,7 +16,6 @@ use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
-use crate::agent_front;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
 use crate::audit::change::{BegunAside, Intent, UsersChange};
 use crate::audit::{AuditLog, AuditSink};
@@ -53,6 +52,7 @@ use crate::sessions_on_host;
 use crate::settings_refused::SettingsRefused;
 use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
+use crate::talk_permit::TalkPermit;
 use crate::tmux_offer;
 use crate::vault_changes::{self, VaultChange};
 use crate::vault_lock::LockTeller;
@@ -475,6 +475,12 @@ enum Envelope {
     /// With whose it is and when it came, for what of it is input
     /// (`crate::input_latch`).
     Request(Request, Stamp, oneshot::Sender<Response>),
+    /// Text and Enter for the agent of a pane, with what lets them go in
+    /// ([`talk_to`]).
+    Talk(talk_to::Wanted, oneshot::Sender<Response>),
+    /// One write of such a call: looked at once more here, where it is
+    /// written ([`talk_to`]).
+    TalkWrite(talk_to::Write, oneshot::Sender<Response>),
     /// A profile was read from the disk for a pane on its host; the core
     /// goes on with it where it left the request.
     OpenOnHost {
@@ -1367,6 +1373,24 @@ impl Core {
         response.await.unwrap_or_else(|_| stopped())
     }
 
+    /// [`Request::TalkTo`] for the gate, with what lets it go in: once
+    /// `permit` ends, nothing more of this call is written, however far it
+    /// is (`crate::talk_permit`).
+    pub async fn talk_to(
+        &self,
+        pane: PaneId,
+        text: Option<String>,
+        enter: bool,
+        permit: TalkPermit,
+    ) -> Response {
+        let wanted = talk_to::Wanted { pane, text, enter, permit };
+        let (reply, response) = oneshot::channel();
+        if self.envelopes.send(Envelope::Talk(wanted, reply)).await.is_err() {
+            return stopped();
+        }
+        response.await.unwrap_or_else(|_| stopped())
+    }
+
     /// Ends all programs and returns when they are gone.
     pub async fn stop(self) {
         let (done, finished) = oneshot::channel();
@@ -2232,6 +2256,8 @@ async fn serve(
         };
         match next {
             Some(Envelope::Request(request, stamp, reply)) => state.handle(request, stamp, reply),
+            Some(Envelope::Talk(wanted, reply)) => state.talk_to(wanted, reply),
+            Some(Envelope::TalkWrite(write, reply)) => state.write_of_a_talk(write, reply),
             Some(Envelope::OpenOnHost {
                 profile,
                 session,
@@ -4361,61 +4387,13 @@ impl State {
                 return;
             }
             Request::AgentInFront { pane } => {
-                if !self.panes.contains_key(&pane) {
-                    let _ = reply.send(unknown(pane));
-                    return;
-                }
-                // While it waits for an answer of the user's, nobody else
-                // may give one: it reads, and it is not said so.
-                let asked = self
-                    .agent_root(pane)
-                    .filter(|_| !self.agent_asks_the_user(pane));
-                let is_on_a_host = self.pane_hosts.contains_key(&pane);
-                let hooks = self.hook_states.get(&pane).map(|kept| kept.agent);
-                tokio::spawn(async move {
-                    let response = match asked {
-                        Some((host, root)) if is_on_a_host => {
-                            agent_front::on_host::answer(host.as_ref(), root, hooks).await
-                        }
-                        Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
-                        None => Response::AgentInFront {
-                            front: InFront::Unknown,
-                        },
-                    };
-                    let _ = reply.send(response);
-                });
+                self.agent_in_front(pane, reply);
                 return;
             }
             Request::TalkTo { pane, text, enter } => {
-                if !self.panes.contains_key(&pane) {
-                    let _ = reply.send(unknown(pane));
-                    return;
-                }
-                // Nothing of a client goes into a pane the core was told is
-                // isolated, whoever let the call through.
-                if self.typed_into.is_isolated(pane) {
-                    let _ = reply.send(error(ErrorCode::Invalid, talk_to::NO_AGENT));
-                    return;
-                }
-                let Some((host, root)) = self.agent_root(pane) else {
-                    let _ = reply.send(error(ErrorCode::Unavailable, talk_to::NO_AGENT));
-                    return;
-                };
-                let Some(turn) = self.talks.begin(pane) else {
-                    let _ = reply.send(error(ErrorCode::Busy, talk_to::ONE_AT_A_TIME));
-                    return;
-                };
-                let asked = talk_to::Asked {
-                    pane,
-                    text,
-                    enter,
-                    host,
-                    root,
-                    back: self.back.clone(),
-                };
-                tokio::spawn(async move {
-                    let _ = reply.send(talk_to::carry_out(asked, turn).await);
-                });
+                // Asked over the wire: there is nobody who could end it.
+                let permit = TalkPermit::new();
+                self.talk_to(talk_to::Wanted { pane, text, enter, permit }, reply);
                 return;
             }
             Request::ShellPlace { pane } => {
@@ -5687,34 +5665,27 @@ impl State {
             Decision::Deny => {
                 counts.denied = counts.denied.saturating_add(1);
                 counts.rule = Some(verdict.rule.to_owned());
-                counts.asking = None;
             }
             Decision::Ask => {
                 counts.asked = counts.asked.saturating_add(1);
                 counts.asking = Some(verdict.rule.to_owned());
+                self.own_question_comes(pane);
             }
-            Decision::None => counts.asking = None,
+            // A call that runs beside one the user is asked about says
+            // nothing about that question, whether it is let be or denied:
+            // events end it ([`State::own_question_heard`]).
+            Decision::None => {}
         }
         begins
     }
 
-    /// An event of a pane that is no question to the user ends what the
-    /// checking hook made Claude Code ask: the user has answered, or the
-    /// agent went on. `PreToolUse` does not: the reporting hook of the
-    /// same call runs beside the checking one and may come after it.
+    /// What an event of a pane says of the question the checking hook made
+    /// Claude Code ask.
     fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent) {
-        if event.by_notice
-            || matches!(
-                event.kind,
-                AgentEventKind::AsksPermission | AgentEventKind::CallBegan
-            )
-        {
-            return;
-        }
-        if let Some(counts) = self.check_counts.get_mut(&pane) {
-            counts.asking = None;
-            // The next session may run in another mode.
-            if event.kind == AgentEventKind::SessionEnded {
+        self.own_question_heard(pane, event);
+        // The next session may run in another mode.
+        if event.kind == AgentEventKind::SessionEnded {
+            if let Some(counts) = self.check_counts.get_mut(&pane) {
                 counts.permission_mode = None;
             }
         }

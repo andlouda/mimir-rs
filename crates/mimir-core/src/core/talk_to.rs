@@ -12,9 +12,10 @@
 //!    start.
 //! 2. The text goes in as pasted text between the paste marks, and only
 //!    while the program asks for them: never as keys. It holds no carriage
-//!    return and no other control character but line feeds. A shell that got
-//!    it instead of the agent would have it standing in its line, and would
-//!    not run it.
+//!    return and no other control character but line feeds. In a session of
+//!    tmux that Mimir came back to only tmux knows whether the program asks:
+//!    one line is handed to it all the same, for tmux sets the marks itself
+//!    (finding M5 of the review of `w-open`).
 //! 3. The Enter goes alone, and only once the text was read: the input of
 //!    the terminal is empty, as the system says it, and stays so. Then the
 //!    proof is made anew, and it has to name the very same process. Only
@@ -24,13 +25,21 @@
 //! ([`crate::agent_front::on_host`]), and in the place of the third look a
 //! fixed time passes: no host says whether its terminal was read empty.
 //!
+//! All of that takes seconds, and the user may say no meanwhile (finding M3
+//! of the review of `w-open`). So each write is looked at once more where the
+//! core takes it up, in the order of its own queue
+//! ([`State::write_of_a_talk`]): the permit of the call still holds, the pane
+//! is not isolated, and no question of Mimir's own hook stands there.
+//!
 //! What is left: the agent ends in the moment between the last look and the
-//! carriage return. The shell behind it gets an empty line then; the text
-//! was read by the agent before.
+//! bytes. Behind the Enter the shell gets an empty line then; the text was
+//! read by the agent before. Behind the text a shell that knows the paste
+//! marks has it standing in its line; one that does not (an old `bash`,
+//! `dash`) runs each of its lines but the last (finding L1).
 //!
 //! One call at a time for a pane: a second one that comes while the first
 //! still waits for the agent to read is refused ([`Talks`]), so that two
-//! texts never share one Enter (finding M5).
+//! texts never share one Enter (finding M5 of the review of `w-auto6`).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,10 +52,12 @@ use mimir_proto::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 
-use super::{error, stopped, Envelope};
+use super::{error, stopped, unknown, Envelope, State};
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
+use crate::agent_front;
 use crate::host::Host;
 use crate::input_latch::{InputSource, Stamp};
+use crate::talk_permit::TalkPermit;
 
 /// How long the agent has to read the text before the Enter is given up.
 const READ_PATIENCE: Duration = Duration::from_millis(1500);
@@ -63,17 +74,24 @@ const EMPTY_LOOKS: u8 = 2;
 
 /// Fixed words for the answers: nothing of the text, nothing of the pane.
 pub(crate) const NO_AGENT: &str =
-    "no agent program is proven to read the terminal of the pane, or it waits for an answer of \
-     the user's: nothing was sent";
+    "no agent program is proven to read the terminal of the pane, the user took it back, or \
+     Mimir's own check asked something there that only the user answers: nothing was sent";
 pub(crate) const NOT_TEXT: &str =
     "this text holds a character that is no text for an agent, or is too long: nothing was sent";
+pub(crate) const NOT_ONE_LINE: &str =
+    "Mimir came back to this session and cannot see whether the agent takes several lines at \
+     once: nothing was sent. Send the text as one line";
 pub(crate) const NOT_READ: &str =
     "the text is in the pane, but the agent did not read it in time: Enter was not sent";
 pub(crate) const AGENT_CHANGED: &str =
-    "the text is in the pane, but another program sits at the terminal now or the agent asks the \
-     user something: Enter was not sent";
+    "the text is in the pane, but another program sits at the terminal now, the user took it \
+     back, or Mimir's own check asked something there that only the user answers: Enter was not \
+     sent";
 pub(crate) const ONE_AT_A_TIME: &str =
     "another text for the agent of this pane is still on its way: nothing was sent";
+/// What a write is answered that was held back at the last look. The caller
+/// says it in the words above.
+const HELD_BACK: &str = "held back right before it was written";
 
 /// The panes a text is on its way into.
 #[derive(Debug, Default, Clone)]
@@ -107,25 +125,107 @@ impl Drop for Talk {
     }
 }
 
-/// What one call asks for, with what the core knows of its pane.
-pub(super) struct Asked {
+/// What a call asks for, and what lets it go in.
+pub(super) struct Wanted {
     pub(super) pane: PaneId,
     pub(super) text: Option<String>,
     pub(super) enter: bool,
-    pub(super) host: Arc<dyn Host>,
-    pub(super) root: Root,
-    pub(super) back: mpsc::WeakSender<Envelope>,
+    pub(super) permit: TalkPermit,
 }
 
-/// The agent that is proven to read the terminal right now, and that does
-/// not wait for an answer of the user's. Asked of the core itself, which
-/// knows what the hooks told it until this moment (finding M2).
-async fn proven(back: &mpsc::WeakSender<Envelope>, pane: PaneId) -> Option<AgentInFront> {
-    match typed(back, Request::AgentInFront { pane }).await {
-        Response::AgentInFront {
-            front: InFront::Agent(agent),
-        } => Some(agent),
-        _ => None,
+/// One write of a call: input for its pane, held to the permit of the call.
+pub(super) struct Write {
+    pane: PaneId,
+    request: Request,
+    stamp: Stamp,
+    permit: TalkPermit,
+}
+
+/// One call with what the core knows of its pane.
+struct Asked {
+    wanted: Wanted,
+    host: Arc<dyn Host>,
+    root: Root,
+    back: mpsc::WeakSender<Envelope>,
+}
+
+impl State {
+    /// Answers [`Request::AgentInFront`]. Never an agent in a pane the core
+    /// was told is isolated, nor while a question of Mimir's own hook stands
+    /// there: only the user answers that one.
+    pub(super) fn agent_in_front(&self, pane: PaneId, reply: oneshot::Sender<Response>) {
+        if !self.panes.contains_key(&pane) {
+            let _ = reply.send(unknown(pane));
+            return;
+        }
+        let is_kept = self.typed_into.is_isolated(pane) || self.own_question_stands(pane);
+        let asked = self.agent_root(pane).filter(|_| !is_kept);
+        let is_on_a_host = self.pane_hosts.contains_key(&pane);
+        tokio::spawn(async move {
+            let response = match asked {
+                Some((host, root)) if is_on_a_host => {
+                    agent_front::on_host::answer(host.as_ref(), root).await
+                }
+                Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
+                None => Response::AgentInFront {
+                    front: InFront::Unknown,
+                },
+            };
+            let _ = reply.send(response);
+        });
+    }
+
+    /// Begins a call away from the core: it waits for the host and for the
+    /// agent.
+    pub(super) fn talk_to(&self, wanted: Wanted, reply: oneshot::Sender<Response>) {
+        let pane = wanted.pane;
+        if !self.panes.contains_key(&pane) {
+            let _ = reply.send(unknown(pane));
+            return;
+        }
+        // Nothing of a client goes into a pane the core was told is
+        // isolated, whoever let the call through.
+        if self.typed_into.is_isolated(pane) {
+            let _ = reply.send(error(ErrorCode::Invalid, NO_AGENT));
+            return;
+        }
+        let Some((host, root)) = self.agent_root(pane) else {
+            let _ = reply.send(error(ErrorCode::Unavailable, NO_AGENT));
+            return;
+        };
+        let Some(turn) = self.talks.begin(pane) else {
+            let _ = reply.send(error(ErrorCode::Busy, ONE_AT_A_TIME));
+            return;
+        };
+        let asked = Asked {
+            wanted,
+            host,
+            root,
+            back: self.back.clone(),
+        };
+        tokio::spawn(async move {
+            let _ = reply.send(carry_out(asked, turn).await);
+        });
+    }
+
+    /// The last look, with nothing waited for behind it: what the core was
+    /// told up to this write counts, an isolation and a verdict of the hook
+    /// among it.
+    pub(super) fn write_of_a_talk(&mut self, write: Write, reply: oneshot::Sender<Response>) {
+        let Write {
+            pane,
+            request,
+            stamp,
+            permit,
+        } = write;
+        let may = permit.holds()
+            && !self.typed_into.is_isolated(pane)
+            && !self.own_question_stands(pane);
+        if !may {
+            let _ = reply.send(error(ErrorCode::Unavailable, HELD_BACK));
+            return;
+        }
+        self.handle(request, stamp, reply);
     }
 }
 
@@ -159,85 +259,137 @@ async fn was_read(host: &dyn Host, root: &Root) -> bool {
     false
 }
 
-/// Hands a request of the core's own to its queue and waits for the answer.
-async fn typed(back: &mpsc::WeakSender<Envelope>, request: Request) -> Response {
+/// Hands something of the core's own to its queue and waits for the answer.
+async fn sent(
+    back: &mpsc::WeakSender<Envelope>,
+    envelope: impl FnOnce(oneshot::Sender<Response>) -> Envelope,
+) -> Response {
     let Some(back) = back.upgrade() else {
         return stopped();
     };
     let (reply, done) = oneshot::channel();
-    let stamp = Stamp::now(InputSource::Client);
-    if back
-        .send(Envelope::Request(request, stamp, reply))
-        .await
-        .is_err()
-    {
+    if back.send(envelope(reply)).await.is_err() {
         return stopped();
     }
     done.await.unwrap_or_else(|_| stopped())
 }
 
-/// Carries one call out. `_turn` is held until it is over.
-pub(super) async fn carry_out(asked: Asked, _turn: Talk) -> Response {
-    let Asked {
-        pane,
-        text,
-        enter,
-        host,
-        root,
-        back,
-    } = asked;
-    if let Some(text) = &text {
-        if !is_text_for_an_agent(text) {
-            return error(ErrorCode::Invalid, NOT_TEXT);
+/// Whether an answer says this.
+fn says(response: &Response, words: &str) -> bool {
+    matches!(response, Response::Error { message, .. } if message == words)
+}
+
+impl Asked {
+    /// The agent that is proven to read the terminal right now, while the
+    /// call may still go in. Asked of the core itself, which knows what it
+    /// was told until this moment.
+    async fn proven(&self) -> Option<AgentInFront> {
+        if !self.wanted.permit.holds() {
+            return None;
+        }
+        let pane = self.wanted.pane;
+        let stamp = Stamp::now(InputSource::Client);
+        let asked = |reply| Envelope::Request(Request::AgentInFront { pane }, stamp, reply);
+        match sent(&self.back, asked).await {
+            Response::AgentInFront {
+                front: InFront::Agent(agent),
+            } => Some(agent),
+            _ => None,
         }
     }
-    let Some(agent) = proven(&back, pane).await else {
+
+    /// Writes into the pane, held to the permit of the call.
+    async fn write(&self, request: Request) -> Response {
+        let write = Write {
+            pane: self.wanted.pane,
+            request,
+            stamp: Stamp::now(InputSource::Client),
+            permit: self.wanted.permit.clone(),
+        };
+        sent(&self.back, |reply| Envelope::TalkWrite(write, reply)).await
+    }
+
+    /// Puts the text into the pane: between the marks, or not at all. `Err`
+    /// says why nothing was sent.
+    async fn paste(&self, text: &str) -> Result<(), Response> {
+        let pane = self.wanted.pane;
+        let marked = Request::PasteAsText {
+            pane,
+            text: text.to_owned(),
+        };
+        let mut pasted = self.write(marked).await;
+        // A program on the alternate screen that asks for the marks gets it
+        // the same way: the agent is proven, which the rule against that
+        // screen stands in for elsewhere. And in a session of tmux that this
+        // terminal came back to, tmux sets the marks itself.
+        let by_tmux = says(&pasted, crate::pane::MARKS_NOT_SEEN);
+        if by_tmux || says(&pasted, crate::pane::ON_ALTERNATE_SCREEN) {
+            let paste = Request::Paste {
+                pane,
+                text: text.to_owned(),
+                confirmed: false,
+            };
+            pasted = self.write(paste).await;
+        }
+        match pasted {
+            Response::Done => Ok(()),
+            // Several lines, and nobody here can say that they stay one text.
+            Response::PasteNeedsConfirmation if by_tmux => {
+                Err(error(ErrorCode::Unavailable, NOT_ONE_LINE))
+            }
+            // The program asks for no marks any more.
+            Response::PasteNeedsConfirmation => Err(error(ErrorCode::Unavailable, NO_AGENT)),
+            held if says(&held, HELD_BACK) => Err(error(ErrorCode::Unavailable, NO_AGENT)),
+            refused => Err(refused),
+        }
+    }
+}
+
+/// Carries one call out. `_turn` is held until it is over.
+async fn carry_out(asked: Asked, _turn: Talk) -> Response {
+    let text = asked.wanted.text.as_deref();
+    if text.is_some_and(|text| !is_text_for_an_agent(text)) {
+        return error(ErrorCode::Invalid, NOT_TEXT);
+    }
+    let Some(agent) = asked.proven().await else {
         return error(ErrorCode::Unavailable, NO_AGENT);
     };
     if let Some(text) = text {
-        // Between the marks, or not at all. A program on the alternate
-        // screen that asks for the marks gets it the same way: the agent is
-        // proven, which the rule against that screen stands in for
-        // elsewhere.
-        let pasted = match typed(&back, Request::PasteAsText { pane, text: text.clone() }).await {
-            Response::Error { code: ErrorCode::Invalid, message }
-                if message == crate::pane::ON_ALTERNATE_SCREEN =>
-            {
-                let paste = Request::Paste {
-                    pane,
-                    text,
-                    confirmed: false,
-                };
-                typed(&back, paste).await
-            }
-            other => other,
-        };
-        match pasted {
-            Response::Done => {}
-            // The program asks for no marks any more: nothing was sent.
-            Response::PasteNeedsConfirmation => return error(ErrorCode::Unavailable, NO_AGENT),
-            refused => return refused,
+        if let Err(refused) = asked.paste(text).await {
+            return refused;
         }
     }
-    if !enter {
+    if !asked.wanted.enter {
         return Response::Done;
     }
     match agent.evidence {
         AgentEvidence::Proof => {
-            if !was_read(host.as_ref(), &root).await {
+            if !was_read(asked.host.as_ref(), &asked.root).await {
                 return error(ErrorCode::Unavailable, NOT_READ);
             }
         }
         // No host says what its terminal still holds.
         AgentEvidence::HostSays => sleep(SETTLE_ON_A_HOST).await,
     }
+    let over = if text.is_some() {
+        AGENT_CHANGED
+    } else {
+        NO_AGENT
+    };
     // The very process the text went to, and nobody else.
-    if proven(&back, pane).await != Some(agent) {
-        return error(ErrorCode::Unavailable, AGENT_CHANGED);
+    if asked.proven().await != Some(agent) {
+        return error(ErrorCode::Unavailable, over);
     }
     let entered = Request::Input {
-        pane,
+        pane: asked.wanted.pane,
         bytes: vec![b'\r'],
     };
-    typed(&back, entered).await
+    match asked.write(entered).await {
+        held if says(&held, HELD_BACK) => error(ErrorCode::Unavailable, over),
+        answer => answer,
+    }
 }
+
+#[cfg(test)]
+#[path = "talk_to_tests.rs"]
+mod tests;

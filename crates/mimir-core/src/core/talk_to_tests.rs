@@ -1,0 +1,406 @@
+//! What stops text and Enter for an agent on their way, and whose question
+//! only the user answers (`docs/SPEC.md`, "Text und Enter an einen
+//! Agenten"; findings M3 and "Enter while the agent asks" of the review of
+//! `w-open`). The panes run real programs; only who sits at their terminal
+//! is made up, as an SSH host says it: then a fixed time passes between the
+//! text and its Enter.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mimir_agents::claude::{HookEvent, HookEventName as E};
+use mimir_proto::{
+    AgentEvidence, AgentInFront, AgentProgram, ErrorCode, Event, InFront, PaneId, Request, Response,
+};
+use tokio::sync::mpsc;
+
+use crate::core::{Core, CoreOptions, Envelope, TmuxServer, TmuxSocket};
+use crate::guard::Verdict;
+use crate::host::{Answer, Capabilities, Host, HostError, LocalHost, Session, SessionSpec};
+use crate::pane_mark::PaneMark;
+use crate::record::RecordSite;
+use crate::talk_permit::TalkPermit;
+
+const PASTE_ENDS: &str = "\u{1b}[201~";
+
+/// This machine, which says of every pane that Claude Code is in front.
+struct WithAnAgent {
+    machine: LocalHost,
+}
+
+fn claude() -> InFront {
+    InFront::Agent(AgentInFront {
+        program: AgentProgram::ClaudeCode,
+        process: 50,
+        started: 7,
+        evidence: AgentEvidence::HostSays,
+        path: None,
+    })
+}
+
+impl Host for WithAnAgent {
+    fn name(&self) -> String {
+        "with an agent".to_owned()
+    }
+
+    fn capabilities(&self) -> Answer<'_, Capabilities> {
+        self.machine.capabilities()
+    }
+
+    fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
+        self.machine.open(spec)
+    }
+
+    fn sessions(&self) -> Answer<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>> {
+        self.machine.end_session(name)
+    }
+
+    fn agent_in_front(&self, _process: u32) -> Answer<'_, Result<InFront, HostError>> {
+        Box::pin(async { Ok(claude()) })
+    }
+}
+
+/// A core with a pane whose program takes pasted text and writes down all it
+/// reads.
+struct Setup {
+    core: Core,
+    pane: PaneId,
+    read: PathBuf,
+    _events: mpsc::Receiver<Event>,
+    _place: tempfile::TempDir,
+}
+
+fn read(at: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(at).unwrap_or_default()).into_owned()
+}
+
+/// Waits until the program has read something that ends the wait.
+async fn read_until(at: &Path, is_enough: impl Fn(&str) -> bool) {
+    for _ in 0..1000 {
+        if is_enough(&read(at)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the program read only {:?}", read(at));
+}
+
+impl Setup {
+    async fn new() -> Self {
+        let place = tempfile::tempdir().expect("a place");
+        let machine = LocalHost::new(
+            "/bin/sh".into(),
+            TmuxServer {
+                program: "/nonexistent/mimir-test-tmux".into(),
+                socket: TmuxSocket::Path(place.path().join("tmux")),
+            },
+            Vec::new(),
+        );
+        let options = CoreOptions {
+            shell: "/bin/sh".into(),
+            ..CoreOptions::default()
+        };
+        let (core, events) = Core::start_on(options, std::sync::Arc::new(WithAnAgent { machine }));
+        let read = place.path().join("read");
+        let script = format!(
+            r"stty raw -echo; printf '\033[?2004h'; exec cat > {}",
+            read.display()
+        );
+        let opened = core
+            .request(Request::OpenPane {
+                command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+                directory: None,
+                session: None,
+                columns: 80,
+                rows: 24,
+            })
+            .await;
+        let Response::PaneOpened { pane } = opened else {
+            panic!("no pane: {opened:?}");
+        };
+        let setup = Self {
+            core,
+            pane,
+            read,
+            _events: events,
+            _place: place,
+        };
+        setup.takes_pasted_text().await;
+        setup
+    }
+
+    /// Waits until the pane has seen its program ask for the marks.
+    async fn takes_pasted_text(&self) {
+        for _ in 0..500 {
+            let paste = Request::PasteAsText {
+                pane: self.pane,
+                text: "first".to_owned(),
+            };
+            if self.core.request(paste).await == Response::Done {
+                read_until(&self.read, |read| read.ends_with(PASTE_ENDS)).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the program never asked for the marks");
+    }
+
+    async fn front(&self) -> InFront {
+        let asked = Request::AgentInFront { pane: self.pane };
+        match self.core.request(asked).await {
+            Response::AgentInFront { front } => front,
+            other => panic!("no answer about the agent: {other:?}"),
+        }
+    }
+
+    async fn verdict(&self, verdict: Verdict) {
+        let told = Envelope::Checked {
+            site: RecordSite::Local,
+            pane: self.pane,
+            verdict,
+            mode: None,
+            at_ms: 1,
+        };
+        assert!(self.core.envelopes.send(told).await.is_ok());
+    }
+
+    /// An event of a hook of the agent, about this call if one is named.
+    async fn hook(&self, name: E, call: Option<&str>) {
+        self.hook_of("0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10", name, call)
+            .await;
+    }
+
+    async fn hook_of(&self, session: &str, name: E, call: Option<&str>) {
+        let event = HookEvent {
+            name,
+            session_id: Some(session.to_owned()),
+            transcript_path: None,
+            tool_name: call.map(|_| "Bash".to_owned()),
+            tool_use_id: call.map(str::to_owned),
+            agent_id: None,
+            notification_type: None,
+            source: None,
+            reason: None,
+        };
+        let told = Envelope::HookEvent {
+            pane: self.pane,
+            mark: PaneMark::parse("0123456789abcdef0123456789abcdef").expect("a mark"),
+            event: event.neutral(),
+            at_ms: 1,
+            sender: None,
+        };
+        assert!(self.core.envelopes.send(told).await.is_ok());
+    }
+
+    /// The agent has a prompt of the user's to work on.
+    async fn works(&self) {
+        self.hook(E::SessionStart, None).await;
+        self.hook(E::UserPromptSubmit, None).await;
+    }
+
+    /// Hands over a text with its Enter, and lets something happen once the
+    /// program has read the text: before the Enter.
+    async fn talk_while(&self, happens: impl std::future::Future<Output = ()>) -> Response {
+        self.talk_with(&TalkPermit::new(), happens).await
+    }
+
+    async fn talk_with(
+        &self,
+        permit: &TalkPermit,
+        happens: impl std::future::Future<Output = ()>,
+    ) -> Response {
+        let text = Some("hello".to_owned());
+        let call = self.core.talk_to(self.pane, text, true, permit.clone());
+        let (answer, ()) = tokio::join!(call, async {
+            read_until(&self.read, |read| {
+                read.contains("hello") && read.ends_with(PASTE_ENDS)
+            })
+            .await;
+            happens.await;
+        });
+        answer
+    }
+
+    /// The call was stopped, and what the program got is the text alone.
+    fn has_no_enter(&self, answer: &Response, what: &str) {
+        let is_refused = matches!(
+            answer,
+            Response::Error { code: ErrorCode::Unavailable, message }
+                if message.contains("Enter was not sent")
+        );
+        assert!(is_refused, "{what}: {answer:?}");
+        let read = read(&self.read);
+        assert!(read.contains("hello") && !read.contains('\r'), "{what}: {read:?}");
+    }
+}
+
+/// Without this the tests below could pass because no Enter ever goes in.
+#[tokio::test]
+async fn text_and_enter_reach_the_agent_where_nobody_says_no() {
+    let setup = Setup::new().await;
+    let answer = setup.talk_while(async {}).await;
+    assert_eq!(answer, Response::Done);
+    read_until(&setup.read, |read| read.ends_with('\r')).await;
+}
+
+/// Finding M3 of the review of `w-open`: the user closes the pane, and
+/// seconds later the Enter of a client goes in all the same. The production
+/// change this fails for: the isolation being looked at when the call begins
+/// and not when it writes.
+#[tokio::test]
+async fn closing_the_pane_stops_the_enter_that_is_on_its_way() {
+    let setup = Setup::new().await;
+    let answer = setup
+        .talk_while(async {
+            let isolated = Request::KeepIsolation {
+                pane: setup.pane,
+                isolated: true,
+            };
+            assert_eq!(setup.core.request(isolated).await, Response::Done);
+        })
+        .await;
+    setup.has_no_enter(&answer, "isolated");
+    // And nothing begins there.
+    let answer = setup
+        .core
+        .talk_to(setup.pane, None, true, TalkPermit::new())
+        .await;
+    assert!(matches!(answer, Response::Error { .. }), "{answer:?}");
+    assert_eq!(setup.front().await, InFront::Unknown);
+    assert!(!read(&setup.read).contains('\r'));
+}
+
+/// The same for "off", "all off" and a locked vault, which the gate says by
+/// ending the permit. The production change this fails for: the call living
+/// on what let it in when it began.
+#[tokio::test]
+async fn a_permit_that_ended_stops_the_enter_and_lets_nothing_begin() {
+    let setup = Setup::new().await;
+    let permit = TalkPermit::new();
+    let answer = setup.talk_with(&permit, async { permit.end() }).await;
+    setup.has_no_enter(&answer, "the permit ended");
+    let before = read(&setup.read);
+    let answer = setup
+        .core
+        .talk_to(setup.pane, Some("again".to_owned()), true, permit)
+        .await;
+    assert!(
+        matches!(&answer, Response::Error { message, .. } if message.contains("nothing was sent")),
+        "{answer:?}"
+    );
+    assert_eq!(read(&setup.read), before);
+}
+
+/// The agent asks because of Mimir's hook while the text is on its way. The
+/// production change this fails for: the Enter being the yes to `rm`.
+#[tokio::test]
+async fn a_question_of_mimirs_hook_stops_the_enter_that_is_on_its_way() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    let answer = setup
+        .talk_while(async { setup.verdict(Verdict::ask("rm")).await })
+        .await;
+    setup.has_no_enter(&answer, "the hook asked");
+}
+
+/// The owner's word: "dann soll das auf jeden fall gemacht werden". The
+/// production change this fails for: a dialog of the agent's own ("may I
+/// edit this file?") holding text and Enter up.
+#[tokio::test]
+async fn what_the_agent_asks_of_its_own_holds_nothing_up() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PermissionRequest, Some("t1")).await;
+    assert_eq!(setup.front().await, claude());
+    let answer = setup.core.talk_to(setup.pane, None, true, TalkPermit::new());
+    assert_eq!(answer.await, Response::Done);
+    read_until(&setup.read, |read| read.ends_with('\r')).await;
+}
+
+/// The production change this fails for: the question of Mimir's hook being
+/// known only once its dialog was told, or never being over.
+#[tokio::test]
+async fn a_question_of_mimirs_hook_is_the_users_from_the_verdict_until_its_call_ended() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::ask("rm")).await;
+    assert_eq!(setup.front().await, InFront::Unknown, "before the dialog");
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PermissionRequest, Some("t1")).await;
+    assert_eq!(setup.front().await, InFront::Unknown, "the dialog");
+    let enter = setup
+        .core
+        .talk_to(setup.pane, None, true, TalkPermit::new())
+        .await;
+    assert!(matches!(enter, Response::Error { .. }), "{enter:?}");
+    assert!(!read(&setup.read).contains('\r'));
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    assert_eq!(setup.front().await, claude(), "it is over");
+}
+
+/// The review: "a parallel call that is judged harmless would wipe the mark
+/// of the `rm` beside it". The production change this fails for: a verdict on
+/// another call, its end, or an agent this one started ending the question.
+#[tokio::test]
+async fn a_call_beside_it_does_not_end_the_question_of_mimirs_hook() {
+    for beside in [Verdict::NONE, Verdict::deny("ssh_files")] {
+        let setup = Setup::new().await;
+        setup.works().await;
+        setup.verdict(Verdict::ask("rm")).await;
+        setup.verdict(beside).await;
+        assert_eq!(setup.front().await, InFront::Unknown, "the verdict");
+        setup.hook(E::PreToolUse, Some("t1")).await;
+        setup.hook(E::PreToolUse, Some("t2")).await;
+        // The other one is over before the dialog of the first is told.
+        setup.hook(E::PostToolUse, Some("t2")).await;
+        assert_eq!(setup.front().await, InFront::Unknown, "before the dialog");
+        setup.hook(E::PermissionRequest, Some("t1")).await;
+        setup.hook(E::PreToolUse, Some("t3")).await;
+        setup.hook(E::PostToolUse, Some("t3")).await;
+        let other = "5d1c2b3a-0000-4f0e-9d2a-6c1e8f3b2a10";
+        setup.hook_of(other, E::UserPromptSubmit, None).await;
+        setup.hook_of(other, E::Stop, None).await;
+        assert_eq!(setup.front().await, InFront::Unknown, "the dialog stands");
+        setup.hook(E::PostToolUse, Some("t1")).await;
+        assert_eq!(setup.front().await, claude());
+    }
+}
+
+/// The user answered, and the command runs for long: text for the agent goes
+/// in again. And one the user refused is over with the next prompt. The
+/// production change this fails for: the mark outliving the answer.
+#[tokio::test]
+async fn the_users_answer_ends_the_question_of_mimirs_hook() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::ask("remote")).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PermissionRequest, Some("t1")).await;
+    assert_eq!(setup.front().await, InFront::Unknown);
+    let typed = Request::Input {
+        pane: setup.pane,
+        bytes: b"\r".to_vec(),
+    };
+    assert_eq!(setup.core.request(typed).await, Response::Done);
+    let mut front = InFront::Unknown;
+    for _ in 0..200 {
+        front = setup.front().await;
+        if front == claude() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(front, claude(), "the command runs");
+
+    setup.verdict(Verdict::ask("rm")).await;
+    setup.hook(E::PreToolUse, Some("t2")).await;
+    assert_eq!(setup.front().await, InFront::Unknown);
+    setup.hook(E::UserPromptSubmit, None).await;
+    assert_eq!(setup.front().await, claude(), "the next prompt");
+}

@@ -88,6 +88,12 @@ impl Calls {
         self.asks.first().map(|ask| ask.what)
     }
 
+    /// How many calls began and have not ended, with and without an id.
+    pub(crate) fn open_calls(&self) -> usize {
+        let counted = usize::try_from(self.counted).unwrap_or(MAX_OPEN);
+        self.open.len().saturating_add(counted)
+    }
+
     /// Takes an event: which calls are open after it and which questions.
     /// `counting` for events that carry no ids (an SSH host).
     /// `subagents_run` says whether subagents of the agent still run, for

@@ -187,6 +187,27 @@ impl HookState {
     pub(crate) fn asks_the_user(&self) -> bool {
         self.state == Some(AgentState::Waiting) && self.waits_for != Some(WaitsFor::Subagents)
     }
+
+    /// How many calls are open that may still ask the user something. A call
+    /// that only waits for its subagent is none, where its tool is known.
+    pub(crate) fn calls_that_may_ask(&self) -> usize {
+        self.calls
+            .open_calls()
+            .saturating_sub(self.open_tasks.len())
+    }
+
+    /// Whether an event is of another session than the one kept: of an agent
+    /// this one started itself. Where events name none, any may be while
+    /// such a session runs.
+    pub(crate) fn is_of_another(&self, event: &AgentEvent) -> bool {
+        match &event.session {
+            None => self.inner > 0,
+            Some(session) if self.is_remote() => {
+                self.host_session.as_ref().is_some_and(|own| own != session)
+            }
+            Some(session) => self.session_id != *session,
+        }
+    }
 }
 
 /// What the core keeps of the hooks of the agent of a pane. Nothing an

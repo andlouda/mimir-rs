@@ -112,6 +112,7 @@ pub mod ssh_keys;
 pub mod ssh_profile;
 pub mod store;
 pub mod swap;
+pub mod talk_permit;
 #[cfg(feature = "test-mode")]
 pub mod test_mode;
 pub mod tmux;
