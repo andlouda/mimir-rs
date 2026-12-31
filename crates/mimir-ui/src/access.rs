@@ -24,7 +24,7 @@ use mimir_core::audit::ReadOutcome;
 use mimir_core::between_programs::BetweenPrograms;
 use mimir_core::limits::MachineItem;
 use mimir_core::security_log::SecurityLogState;
-use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
+use mimir_proto::control::{Change, Level, Levels, PaneInfo, RefusalCode, Tool};
 use mimir_proto::{InFront, PaneId, PaneRuntime, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
@@ -35,6 +35,9 @@ use crate::workspace::Ask;
 
 /// How long the window gets to name its panes or to carry out a tool.
 pub const WINDOW_PATIENCE: Duration = Duration::from_secs(30);
+/// What a client is told where no core can hand its text to an agent. For a
+/// client of the control interface: English, as their siblings in the gate.
+const NO_CORE_TO_TALK: &str = "Mimir could not hand this to the agent in the pane, so it sent nothing.";
 
 /// The executor of the gate: everything goes to the window.
 pub struct WindowExecutor {
@@ -204,6 +207,54 @@ impl Executor for WindowExecutor {
             match core.request(asked).await {
                 Response::AgentInFront { front } => front,
                 _ => InFront::Unknown,
+            }
+        })
+    }
+
+    /// Asked of the core itself, as the proof is: between the proof the
+    /// core makes and the bytes it writes lies no window and no queue of
+    /// the window's (finding M1 of the review of `w-auto6`). The answer says
+    /// how much went in, never what.
+    fn talk_to(
+        &self,
+        pane: u64,
+        text: Option<String>,
+        enter: bool,
+    ) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async move {
+            let Some(core) = self.core.as_ref() else {
+                return Err(Refusal {
+                    code: RefusalCode::Busy,
+                    message: NO_CORE_TO_TALK.to_owned(),
+                });
+            };
+            let change = match &text {
+                Some(text) => Change::TextWritten {
+                    pane,
+                    bytes: u64::try_from(text.len() + usize::from(enter)).unwrap_or(u64::MAX),
+                },
+                None => Change::Entered { pane },
+            };
+            let asked = Request::TalkTo {
+                pane: PaneId(pane),
+                text,
+                enter,
+            };
+            match core.request(asked).await {
+                Response::Done => Ok(Carried::Changed(change)),
+                // Fixed words of the core: nothing of the text or the pane.
+                Response::Error { code, message } => Err(Refusal {
+                    code: match code {
+                        mimir_proto::ErrorCode::UnknownPane => RefusalCode::UnknownPane,
+                        mimir_proto::ErrorCode::Busy => RefusalCode::Busy,
+                        _ => RefusalCode::Invalid,
+                    },
+                    message,
+                }),
+                _ => Err(Refusal {
+                    code: RefusalCode::Invalid,
+                    message: NO_CORE_TO_TALK.to_owned(),
+                }),
             }
         })
     }
@@ -989,7 +1040,7 @@ pub fn ai_state(
         // Every pane it is switched on in, after the look above ended it
         // where it had to end: what is on can be switched off.
         auto_mode: access.gate.auto_switched().into_iter().collect(),
-        auto_talking: access.gate.talking_switched(),
+        open: access.gate.open_mode(),
         auto_rests: !access.gate.standing_counts(),
         auto_ended: access.gate.auto_ended(),
         auto_inherit: births.inherit,

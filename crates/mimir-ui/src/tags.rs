@@ -189,13 +189,6 @@ pub fn auto_mode_tag(rests: bool) -> Tag {
     steadfast(key, TagLook::Unasked)
 }
 
-/// The mark of a pane in auto mode whose program AI clients may talk to
-/// (`docs/SPEC.md`, "Mit dem Programm im Pane sprechen"): in the place of
-/// the mark of auto mode, and as steadfast.
-pub fn talking_tag() -> Tag {
-    steadfast("tag.auto_talking", TagLook::Unasked)
-}
-
 /// The tag of a pane that runs in a box (`docs/SPEC.md`, "Laufzeit eines
 /// Panes"): what works elsewhere and not here is on purpose, and the hover
 /// says what. Quiet, and it gives way like the tags of the agent.
@@ -211,8 +204,7 @@ pub fn never_gives_way(tag: &Tag) -> bool {
 
 /// The words of every tag that never gives way ([`never_gives_way`]), by
 /// their keys.
-const NEVER_GIVE_WAY: [&str; 9] = [
-    "tag.auto_talking",
+const NEVER_GIVE_WAY: [&str; 8] = [
     "tag.server",
     "tag.isolated",
     "tag.isolated_sign",

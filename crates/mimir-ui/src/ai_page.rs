@@ -329,10 +329,9 @@ pub struct AiState {
     /// The panes in auto mode, as the gate says (`Gate::auto_switched`).
     /// The window marks them; it does not decide it.
     pub auto_mode: std::collections::BTreeSet<u64>,
-    /// Those of them in which the user lets clients talk to an agent, with
-    /// that agent, as the gate says (`Gate::talking_switched`). Marked, never
-    /// decided here.
-    pub auto_talking: std::collections::BTreeMap<u64, mimir_proto::AgentInFront>,
+    /// The user's one switch, "AI may work", is on, as the gate says
+    /// (`Gate::open_mode`): every pane that is not isolated is an open one.
+    pub open: bool,
     /// The standing approvals rest, and auto mode with them: commands ask.
     pub auto_rests: bool,
     /// How auto mode ended last in a pane (`Gate::auto_ended`).
@@ -622,6 +621,9 @@ pub enum AiPageEvent {
     /// The user ends auto mode of every pane: the window does what its key
     /// for that does.
     AutoModeAllOff,
+    /// The user uses the one switch, "AI may work": the window does what
+    /// its key for that does (off at once, on after the bar that asks).
+    OpenToggled,
     /// The user gives this pane this highest level; level 4 takes its own
     /// away. The gate decides and logs it.
     PaneLevelChosen(u64, Level),
@@ -1315,6 +1317,10 @@ fn level_meaning(level: Level) -> String {
 enum Stop {
     /// The way back to the panes.
     Back,
+    /// The one switch, "AI may work".
+    Open,
+    /// What folds the details of the page in and out.
+    Details,
     /// The main switch.
     Access,
     /// The action that switches every level on that is off, and the one
@@ -1415,6 +1421,10 @@ enum Act {
     Pane(u64, PaneControl),
     /// End auto mode of every pane.
     AutoAllOff,
+    /// The one switch, "AI may work": the other way round.
+    ToggleOpen,
+    /// Fold the details of the page in or out.
+    ToggleDetails,
     ToggleDeveloper(DeveloperSwitch),
     /// Confirm (`true`) or take away the entry without its seal in this
     /// row.
@@ -1497,6 +1507,8 @@ struct Asked {
 
 pub struct AiPage {
     state: AiState,
+    /// Whether everything below the one switch is folded out.
+    details: bool,
     /// What the panes run in, as the core said it; `None` until then.
     runtimes: Option<crate::runtime_view::RuntimeState>,
     /// How the vault locks itself, for what is said of auto mode; `None`
@@ -1626,7 +1638,22 @@ impl AiPage {
             layout: PageLayout::new(&scroll),
             scroll,
             focus_handle: cx.focus_handle(),
+            details: true,
         }
+    }
+
+    /// The page as the window opens it: the one switch and what it means,
+    /// with everything else folded in under "Details" (`docs/SPEC.md`, "Zwei
+    /// Arten von Panes: offen und geschlossen").
+    pub fn folded(state: AiState, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::new(state, cx);
+        page.details = false;
+        page
+    }
+
+    /// Whether the details are folded out.
+    pub fn shows_details(&self) -> bool {
+        self.details
     }
 
     pub fn state(&self) -> &AiState {
@@ -1932,6 +1959,13 @@ impl AiPage {
             Act::OpenHooks => cx.emit(AiPageEvent::HooksRequested),
             // A no is never held back, whatever the page knows.
             Act::AutoAllOff => cx.emit(AiPageEvent::AutoModeAllOff),
+            // The window decides: off at once, on only after its bar.
+            Act::ToggleOpen => cx.emit(AiPageEvent::OpenToggled),
+            // The page's own: nothing a gate hears of.
+            Act::ToggleDetails => {
+                self.details = !self.details;
+                cx.notify();
+            }
             Act::OpenVault => cx.emit(AiPageEvent::VaultRequested),
             // Only while the vault is missing: the action is not shown
             // otherwise, and a click from an old frame changes nothing.
@@ -2558,6 +2592,113 @@ impl AiPage {
                 .child(detail);
             self.push(blocks, level_block);
         }
+    }
+
+    /// Everything below the one switch: who gets in, what each level covers,
+    /// rules, panes, sets, seals, the developer mode, how to connect, hooks
+    /// and the log. As it stood before there was a fold.
+    fn detail_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.access_block(blocks, window, cx);
+        // Who gets in stands right under the switch that lets anybody in.
+        // Only where clients can connect: the list is the gate's.
+        if self.state.unavailable.is_none() {
+            self.key_blocks(blocks, window, cx);
+        }
+        self.level_blocks(blocks, window, cx);
+        self.rule_blocks(blocks);
+        self.pane_blocks(blocks, window, cx);
+        self.permission_blocks(blocks, window, cx);
+        self.set_blocks(blocks, window, cx);
+        // Only where clients can connect: the seals are what the gate
+        // of this run reads.
+        if self.state.unavailable.is_none() {
+            self.seal_blocks(blocks, window, cx);
+            self.limit_blocks(blocks, window, cx);
+            self.taken_over_blocks(blocks);
+        }
+        self.danger_blocks(blocks);
+        self.developer_blocks(blocks, window, cx);
+        self.connect_blocks(blocks, window, cx);
+        self.client_blocks(blocks, window, cx);
+        self.hooks_blocks(blocks, window, cx);
+        self.log_blocks(blocks, window, cx);
+        self.test_block(blocks);
+    }
+
+    /// The one switch, "AI may work" (`docs/SPEC.md`, "Zwei Arten von Panes:
+    /// offen und geschlossen"), what it means, and the fold of everything
+    /// else. The switch only asks the window: off holds at once, on comes
+    /// after the bar that names what opens. Not while clients cannot connect
+    /// in this run: there is no gate that could switch anything. The fold is
+    /// always there.
+    fn open_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = self.state.open;
+        let says = if on {
+            t!("ai.open_on")
+        } else {
+            t!("ai.open_off")
+        };
+        let head = prose(says.into_owned())
+            .debug_selector(|| "ai-open-says".into())
+            .text_color(rgb(TEXT));
+        self.push(blocks, block().mt(m(2. * PAD)).child(head));
+        // Why a yes would come to nothing, before anybody gives one.
+        let waits = self.state.seals.is_some_and(SealState::waits_for_vault);
+        if !on && waits {
+            let why = prose(t!("ai.open_needs_vault").into_owned())
+                .debug_selector(|| "ai-open-waits".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(why));
+        }
+        let mut actions = Vec::new();
+        if self.switchable() {
+            let label = if on {
+                t!("ai.open_switch_off")
+            } else {
+                t!("ai.open_switch_on")
+            };
+            let switch = Button {
+                stop: Stop::Open,
+                act: Act::ToggleOpen,
+                selector: "ai-open",
+                label: label.into_owned(),
+                tone: Tone::Framed,
+            };
+            actions.push(self.button(switch, window, cx));
+        }
+        let fold = if self.details {
+            t!("ai.details_hide")
+        } else {
+            t!("ai.details_show")
+        };
+        let fold = Button {
+            stop: Stop::Details,
+            act: Act::ToggleDetails,
+            selector: "ai-details",
+            label: fold.into_owned(),
+            tone: Tone::Framed,
+        };
+        actions.push(self.button(fold, window, cx));
+        // Room on every side: side by side where there is room, one under
+        // the other where not.
+        let row = block()
+            .my(m(PAD))
+            .flex()
+            .flex_wrap()
+            .gap(m(PAD))
+            .children(actions);
+        self.push(blocks, row);
+        let help = prose(t!("ai.open_help").into_owned()).debug_selector(|| "ai-open-help".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
     }
 
     /// The two actions for all levels at once (`docs/SPEC.md`, "Alle Stufen
@@ -3822,31 +3963,12 @@ impl Render for AiPage {
         let band = self.band(window, cx);
         let mut blocks = Vec::new();
         self.summary_block(&mut blocks);
-        self.access_block(&mut blocks, window, cx);
-        // Who gets in stands right under the switch that lets anybody in.
-        // Only where clients can connect: the list is the gate's.
-        if self.state.unavailable.is_none() {
-            self.key_blocks(&mut blocks, window, cx);
+        self.open_block(&mut blocks, window, cx);
+        // Everything else is the detail of that one switch, folded in until
+        // the user asks for it.
+        if self.details {
+            self.detail_blocks(&mut blocks, window, cx);
         }
-        self.level_blocks(&mut blocks, window, cx);
-        self.rule_blocks(&mut blocks);
-        self.pane_blocks(&mut blocks, window, cx);
-        self.permission_blocks(&mut blocks, window, cx);
-        self.set_blocks(&mut blocks, window, cx);
-        // Only where clients can connect: the seals are what the gate
-        // of this run reads.
-        if self.state.unavailable.is_none() {
-            self.seal_blocks(&mut blocks, window, cx);
-            self.limit_blocks(&mut blocks, window, cx);
-            self.taken_over_blocks(&mut blocks);
-        }
-        self.danger_blocks(&mut blocks);
-        self.developer_blocks(&mut blocks, window, cx);
-        self.connect_blocks(&mut blocks, window, cx);
-        self.client_blocks(&mut blocks, window, cx);
-        self.hooks_blocks(&mut blocks, window, cx);
-        self.log_blocks(&mut blocks, window, cx);
-        self.test_block(&mut blocks);
         self.settle_keyboard(window, cx);
 
         // Only the main part scrolls, and its blocks are its only children:

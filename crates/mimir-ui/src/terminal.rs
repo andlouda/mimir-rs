@@ -159,9 +159,6 @@ pub enum TerminalViewEvent {
     AutoModeRequested,
     /// The user asked in the menu to end auto mode of every pane.
     AutoAllOffRequested,
-    /// The user asked in the menu to let AI clients talk to the program of
-    /// this pane, or to end that.
-    TalkingRequested,
     /// The user chose "Insert public key…" in the context menu: the owner
     /// offers the SSH keys of Mimir to write the command that puts one on
     /// the host into this pane, without Enter, or to copy it. The user's
@@ -276,9 +273,6 @@ pub const SIMPLE_COMMANDS_KEYS: &str = "ctrl-shift-x";
 pub const AUTO_MODE_KEYS: &str = "ctrl-shift-t";
 /// The keys that end auto mode of every pane.
 pub const AUTO_ALL_OFF_KEYS: &str = "ctrl-shift-alt-t";
-/// The keys that let AI clients talk to the program of the active pane,
-/// which has to be in auto mode, or end that.
-pub const TALKING_KEYS: &str = "ctrl-shift-alt-y";
 pub const RECORD_KEYS: &str = "ctrl-shift-h";
 const MENU_PADDING: f32 = theme::PAD_SMALL;
 // The question before a paste waits for the user: the amber lamp.
@@ -2782,15 +2776,6 @@ impl TerminalView {
             keys: Some(AUTO_ALL_OFF_KEYS),
             enabled: true,
             action: |_, cx| cx.emit(TerminalViewEvent::AutoAllOffRequested),
-        });
-        // Talking to the program of the pane: a switch of its own, on only
-        // in a pane in auto mode and after the bar that asks, off at once.
-        entries.push(MenuEntry {
-            selector: "menu-talking",
-            label: t!("menu.talking").into_owned(),
-            keys: Some(TALKING_KEYS),
-            enabled: true,
-            action: |_, cx| cx.emit(TerminalViewEvent::TalkingRequested),
         });
         // What the agents of this pane did: in every pane, as the action
         // in the agent panel; the page says when nothing is recorded.

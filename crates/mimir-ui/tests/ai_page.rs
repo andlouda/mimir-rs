@@ -836,7 +836,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         // Pane numbers, a switch and how auto mode ended in a pane: no
         // command that ran there and no entry of the log.
         auto_mode: Default::default(),
-        auto_talking: Default::default(),
+        open: false,
         auto_rests: false,
         auto_ended: Default::default(),
         auto_inherit: Vec::new(),

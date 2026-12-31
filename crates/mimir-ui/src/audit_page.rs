@@ -606,9 +606,9 @@ pub fn tool_text(entry: &LogRow) -> String {
         "auto_mode_off" => "audit.tool_auto_mode_off",
         "auto_mode_inherited" => "audit.tool_auto_mode_inherited",
         "auto_mode_confirmed" => "audit.tool_auto_mode_confirmed",
-        "auto_talking_on" => "audit.tool_auto_talking_on",
-        "auto_talking_off" => "audit.tool_auto_talking_off",
-        "auto_talking_confirmed" => "audit.tool_auto_talking_confirmed",
+        "open_mode_on" => "audit.tool_open_mode_on",
+        "open_mode_off" => "audit.tool_open_mode_off",
+        "open_mode_confirmed" => "audit.tool_open_mode_confirmed",
         "auto_question_allowed" => "audit.tool_auto_question_allowed",
         "auto_question_refused" => "audit.tool_auto_question_refused",
         "developer_mode_on" => "audit.tool_developer_mode_on",
@@ -804,8 +804,6 @@ pub fn auto_end_words(by: &str) -> Option<String> {
         "vault_locked" => t!("audit.auto_end_vault_locked"),
         "run_ended" => t!("audit.auto_end_run_ended"),
         "by_client" => t!("audit.auto_end_by_client"),
-        // Of talking and not of auto mode (`mimir_core::access::AGENT_LEFT`).
-        "agent_left" => t!("audit.auto_end_agent_left"),
         _ => return None,
     };
     Some(said.into_owned())
@@ -929,6 +927,12 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 "{} {}",
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane_talking")
+            ),
+            // A pane that became an open one by the user's one switch.
+            Some("open_mode") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_open_mode")
             ),
             Some("answered_before") => format!(
                 "{} {}",

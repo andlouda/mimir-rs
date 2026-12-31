@@ -2002,23 +2002,27 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
-                    // And for talking to an agent in a pane in auto mode.
-                    WorkspaceEvent::Talking { pane, with } => {
+                    // The user's one switch, "AI may work": on only with
+                    // the ticket the user confirmed, off at once.
+                    WorkspaceEvent::OpenMode { on } => {
                         if let Some(access) = &access {
-                            let change = UserChange::Talking {
-                                pane: pane.0,
-                                with: *with,
-                            };
+                            let change = UserChange::Open { on: *on };
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
-                    // That agent is not in front any more: it ends now, and
-                    // the log hears of it away from the window.
-                    WorkspaceEvent::TalkingLooked { pane, with, front } => {
+                    // A pane that is there and not isolated while that
+                    // switch is on: the gate decides whether it becomes an
+                    // open one, and logs it first. The state is shown anew
+                    // only where something came of it.
+                    WorkspaceEvent::OpenTakes { pane, site } => {
                         if let Some(access) = &access {
-                            access.gate.saw_in_front(pane.0, *with, *front);
                             let gate = Arc::clone(&access.gate);
-                            gate_work.push(move || gate.log_auto_ends());
+                            let (pane, site, after) = (pane.0, *site, shows_it());
+                            gate_work.push(move || {
+                                if gate.open_takes(pane, site) {
+                                    after();
+                                }
+                            });
                         }
                     }
                     // A pane an AI client opened beside one in auto mode:
@@ -2366,6 +2370,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::PaneIsolationToggled(_)
                                 | AiPageEvent::PaneSimpleToggled(_)
                                 | AiPageEvent::AutoModeAllOff
+                                | AiPageEvent::OpenToggled
                                 | AiPageEvent::LogRequested
                                 | AiPageEvent::HooksRequested
                                 | AiPageEvent::VaultRequested

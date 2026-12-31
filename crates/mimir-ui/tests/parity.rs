@@ -763,6 +763,7 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
         // A client may end it in one pane (`end_auto_mode`), never everywhere
         // and never switch it on.
         AiPageEvent::AutoModeAllOff,
+        AiPageEvent::OpenToggled,
         AiPageEvent::PanePermissionsTaken(1),
         AiPageEvent::PaneLevelChosen(1, mimir_proto::control::Level::Read),
         AiPageEvent::PaneSetToggled {

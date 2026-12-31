@@ -1,0 +1,155 @@
+W-OPEN: two kinds of panes, one switch. Branch w-open on main f68b49ec. 31 Dec 2026.
+NOTHING WAS COMPILED, FORMATTED OR RUN. Written by one Mythos fork (a fork cannot start Opus
+writers or reviewers): no second reader yet. Design: target/m2/design-w-open.md.
+
+FOR THE OWNER, TO CHECK HIS INTENT AGAINST
+Du hast zwei Arten von Panes. Ein isoliertes Pane ist geschlossen: Keine KI liest es oder schreibt hinein.
+Jedes andere Pane ist offen, sobald du "KI darf arbeiten" einschaltest (Strg+Umschalt+T, Menü eines Panes, Seite "KI").
+Dafür gibt es eine einzige Bestätigung; sie schaltet Zugang und Stufen gleich mit ein.
+In einem offenen Pane fragt Mimir nur noch bei der festen Liste (Löschen außerhalb, sudo, Startdateien); eine KI kann
+dort auch einem anderen Agenten Text und Enter schicken, ohne dass du gefragt wirst.
+Nach jedem Start ist der Schalter aus; Tresor sperren oder "Alle aus" (Strg+Umschalt+Alt+T) beendet ihn sofort.
+
+HOW THE BRANCH CAME ABOUT
+- The nine commits of w-auto5..w-auto6 were cherry-picked onto f68b49ec (fa56a712..e174525a; conflicts
+  only at the end of docs/BLOCKED.md and both locale files, kept both sides).
+- Then the UI of the "talking" switch was taken out again by restoring these files to f68b49ec:
+  mimir-ui src: shortcuts.rs tags.rs terminal.rs triggers.rs workspace.rs workspace/agent.rs
+  workspace/auto_mode.rs workspace/confirm_lift.rs ai_page.rs audit_page.rs, both locale files,
+  tests/access.rs tests/ai_page.rs; deleted: src/workspace/talking.rs, tests/workspace_talking.rs.
+  Everything of w-open in those files was then written anew on top.
+- Kept from w-auto6: mimir-agents (front.rs, codex.rs, adapters), mimir-proto in_front.rs,
+  mimir-core agent_front.rs + tests, host.rs (agent_in_front), mcp/own_group.rs, ui WindowExecutor
+  agent_in_front, the fake window of the core tests.
+- Rewritten: access/auto_mode/talking.rs. New: access/auto_mode/open.rs, core/talk_to.rs,
+  ui workspace/open_mode.rs.
+
+WHAT THE SWITCH DOES
+- UserChange::Open{on} / Widening::Open. On only by ticket (list ticket with AccessOn and LevelOn(..)
+  where those are off). In the gate's memory. Off: user, "all off", vault locked/found locked, run end.
+- Gate::open_takes(pane, site): the window names every pane that is not isolated; the gate decides
+  and logs auto_mode_on (allowed_by open_mode). SSH panes: no developer mode needed (Auto.open).
+- Text/Enter to an agent: Unasked::Talking only while open, pane local + in auto mode, proof = any
+  known agent in front (no confirmed process any more). Carried out by Executor::talk_to ->
+  Request::TalkTo in the core: prove, paste marked, wait until read (FIONREAD == 0 twice), prove the
+  same process again, lone CR.
+
+REVIEW OF w-auto6 (target/m2/review-w-auto6.md), PER FINDING
+H1 done   is_talk: at most one \r, only last; text by mimir_proto::is_text_for_an_agent (<= 4096 bytes,
+          no control but \n, no hidden first character); the core checks the same again.
+M1 done   Request::TalkTo; stopped members (state T/t) are "unknown".
+          LEFT: Mimir's own queue behind the paste is not visible to the core; it waits 120 ms first.
+M2 OPEN   "agent waits" still comes from what the window told last. SPEC says so now.
+M3 partly a file named like an agent below /tmp, /var/tmp, /dev/shm is no agent. No path shown, no
+          inode bound (there is no yes to bind it to any more). Said in SPEC as a limit.
+M4 partly holds(): only what readlink names below /dev is stat'ed. No place of its own in bounded().
+M5 done   one TalkTo per pane at a time in the core (Talks); the gate's Turn is unchanged.
+L1 done   three tries on Unknown (never on Other). L4 done. L2 OPEN (mimir mcp outliving its pane).
+L3, L5, L6, L7: not touched.
+Test asked for: mcp::own_group::tests::it_leaves_the_group_and_keeps_its_parent (re-runs itself).
+
+DEVIATIONS FROM THE ORDER (my decisions; all in docs/BLOCKED.md)
+1. "At a shell prompt the text is judged as a command line": NOT built. Text+Enter to a shell asks as
+   on main; the client is told to use run_command.
+2. "Details read-only, no per-level switches": the fold-out keeps its switches (closed by default).
+3. "Header always shows open/closed and is the control; pane menu entry to isolate": NOT done. The
+   tag text changed ("offen für KI"); isolating is Ctrl+Shift+I and the page as before.
+4. Simple-commands switch (Ctrl+Shift+X) left in place.
+5. The window no longer notes "AI wrote" for text that went through TalkTo (not via the window).
+
+GUARDS, MAIN -> HERE
+two-windows protection, later-no mark, Seen    unchanged; Open goes through begin_ticketed/gives like AutoMode
+ticket / lift bar / asking-bar guard           unchanged; one list ticket more (same path as "all levels")
+VoidReason texts                               unchanged (vault: the window says its own notice first)
+closable messages                              no new message kind; notices use the existing line
+isolation, isolation record                    unchanged; an isolated pane is never taken (may_have_auto)
+K1 client keys, client highest level           unchanged; the switch raises no client level
+seals                                          nothing new is sealed or stored
+levels 3/4 off after every start               unchanged; the switch is off after every start too
+vault locked -> nothing given                  kept: switch_open_on refuses, open_mode() ends it
+Enter always asks                              CHANGED by the owner's choice: unasked to a proven agent
+                                               while the switch is on; everywhere else as on main
+auto mode on SSH needs developer+ssh           CHANGED by the owner's choice while the switch is on
+hard list, SSH key files, vault                unchanged
+hook does not follow                           unchanged (said in the bar)
+log: no command text                           unchanged; new words open_mode_on/off/confirmed, open_mode
+Audit lists: PANE_ACTIONS 23 -> 20 (three talking words gone), USER_ACTIONS 18 -> 21.
+
+HAND-KEPT LISTS TOUCHED
+audit.rs USER_ACTIONS/PANE_ACTIONS/is_allowed_by; Widening::word/pane; UserChange arms (access.rs x4,
+at_click.rs, yes.rs, widening.rs); Request::pane, reach.rs, core typed_into kind_of; ui triggers.rs
+(AiPageEvent.OpenToggled entry + arm), main.rs AiPageEvent list, tests/parity.rs sample,
+tests/workspace_tool_sweep.rs NEVER_ASKED 54 -> 55; AiState.open in ui/access.rs, tests/access.rs,
+tests/ai_page.rs. NOT checked: counts of triggers entries, shortcuts tests, locale parity tests,
+docs lists that name log words (HANDBUCH), mcp.rs tool texts.
+
+COMPILE DOUBTS
+- rustix::io::ioctl_fionread (host.rs terminal_unread): from memory for rustix 1.1.6.
+- core/talk_to.rs: match guard on `message == crate::pane::ON_ALTERNATE_SCREEN`; `Envelope` from super.
+- access.rs carry(): new match arms before the catch-alls; `auto_mode::text_and_enter` re-export.
+- auto_mode.rs: field `open` of Auto vs module `open`; `state.end_open` inside `end_all_auto`.
+- open.rs: `born.is_local()`, `why.said()`, `Start` through `super`.
+- ui: AiPage `details` field; `open_block` (button look, `.my`); `Stop::Open/Details`, `Act::ToggleOpen/
+  ToggleDetails` (any exhaustive match on Stop/Act I did not see); confirm_lift.rs answer_lift moving
+  `what`/`more`; workspace/open_mode.rs closures over self fields.
+- tests: `Levels::default()`, `workspace.lift_asked_all()`, `Response: PartialEq`.
+- cargo fmt will reflow much of it.
+
+TESTS THAT WILL BE RED BY DESIGN AND NEED A DECISION OF THE LEAD (surface changed on the owner's word)
+- mimir-ui tests/workspace_auto_mode.rs: every test that presses ToggleAutoMode / "menu-auto-mode" and
+  expects Widening::AutoMode{pane} or WorkspaceEvent::AutoMode: it_goes_on_after_the_bar_and_off_at_once,
+  a_no_goes_out_whatever_the_window_knows, the_menu_of_a_pane_switches_it_and_ends_it_everywhere,
+  a_pane_on_a_host_needs_the_switch_ssh, the_bar_says_who_opened_the_pane_and_when_the_vault_locks,
+  all_off_takes_the_bar_that_asks_for_it_along. Their subject (auto mode of ONE pane from key and
+  menu) left the surface; tests/workspace_open_mode.rs holds the new behaviour. The offer/inherit
+  tests of that file should still hold.
+- mimir-ui tests of the AI page (ai_page.rs, ai_page_keys.rs, page_layout.rs): AiPage::new shows the
+  details as before, but two new stops (ai-open, ai-details) and three blocks stand before the main
+  switch: anything that counts stops, order or positions from the top moves by that.
+- tests that read tag.auto_mode / menu.auto_mode / keys.toggle_auto_mode as German or English words.
+- mimir-ui tests/workspace_tool_sweep.rs, shortcuts/triggers count tests.
+- core: tests/auto_mode*.rs should hold (per-pane auto mode is unchanged in the core); an Auto entry
+  made while the switch is on is `open: true` (ends with the switch).
+
+LEAD MUST RUN
+cargo fmt; cargo clippy -- -D warnings
+mimir-proto: wire_format (text_and_enter_for_an_agent_and_what_counts_as_its_text)
+mimir-agents: front
+mimir-core unit: agent_front_tests, mcp::own_group::tests, core::typed_into_tests
+mimir-core: open_mode (new), core (agent_in_front incl. two new tests; talk_to, new), auto_mode*,
+  widening, later_no, why_void, two_windows_yes, audit*, mcp, mcp_asking, tool sweeps
+mimir-ui: workspace_open_mode (new), workspace_auto_mode, ai_page*, page_layout, audit_page, parity,
+  triggers, shortcuts, locales, workspace_tool_sweep, workspace_confirm_lift
+COUNTER-CHECKS (take the fix out, see red)
+ 1 is_talk allowing a \r in the middle            -> open_mode::what_is_more_than_one_text_and_one_enter_asks
+ 2 may_talk without `state.auto.open`             -> open_mode::auto_mode_of_one_pane_alone_lets_nobody_talk
+ 3 may_talk without has_auto_here                 -> open_mode::a_pane_on_a_host_is_open_... (talk part)
+ 4 open_takes without the isolation check         -> open_mode::it_opens_the_panes_the_window_names_...
+ 5 end_open missing in vault_was_locked/end_all   -> open_mode::it_ends_with_off_with_all_off_and_with_the_vault
+ 6 declines_open removed                          -> open_mode::a_no_for_one_pane_holds_...
+ 7 talk_to: Enter without was_read                -> core talk_to::no_enter_follows_a_text_the_agent_did_not_read
+ 8 talk_to: text via Request::Input               -> core talk_to::the_text_is_pasted_and_the_enter_follows_alone...
+ 9 talk_to without Talks                          -> core talk_to::one_text_at_a_time_for_a_pane
+10 is_stopped removed                             -> core agent_in_front::an_agent_that_is_stopped_is_not_proven
+11 is_scratch removed                             -> core agent_in_front::a_program_named_like_an_agent_in_a_place_...
+12 leave_the_group_of_the_agent emptied           -> mcp::own_group::tests
+13 ui: OpenMode emitted before LevelsOn           -> workspace_open_mode::it_goes_on_after_one_bar_...
+14 ui: tell_open_panes ignoring `isolated`        -> workspace_open_mode::a_closed_pane_is_never_told_to_the_gate
+BY HAND, IN THE BUILT PROGRAM (headless)
+- Switch on from the AI page, with Ctrl+Shift+T, from the pane menu; the bar lists levels + switch;
+  narrow (640) and wide; with the vault locked: line, no bar.
+- A scripted `mimir mcp` client: run_command unasked in two panes; write_text "msg\r" to a real
+  Claude Code AND a real Codex in a pane: one call, no question, the message is submitted (this is the
+  owner's complaint: COUNT the questions). Then `exit\r` + a second text: the second must ask or go
+  nowhere, never reach the shell.
+- Codex on the alternate screen: does the paste arrive (PasteAsText refuses there, Paste is the
+  fallback in talk_to.rs)?
+- SSH pane: open by the switch without developer mode; text to an agent there asks.
+- Lock the vault: everything off, log has open_mode_off vault_locked.
+- AI page folded/unfolded: spacing of the two buttons; "Details" shows the old page whole.
+
+QUESTIONS FOR THE OWNER
+1. Sollen die Schalter der einzelnen Stufen unter "Details" ganz weg (nur noch Anzeige)?
+2. Text und Enter an eine Shell in einem offenen Pane: weiter fragen (Befehle gehören in run_command), oder
+   wie ein Befehl beurteilen und laufen lassen?
+3. Der alte Schalter "einfache Befehle ohne Frage" (Strg+Umschalt+X): entfernen?

@@ -77,10 +77,7 @@ impl Workspace {
     /// The one mark of what AI commands may do in a pane without a question:
     /// auto mode says more than the switch for simple commands.
     pub(super) fn unasked_tag(&self, pane: PaneId) -> Option<Tag> {
-        // Talking says more than auto mode, which says more than the
-        // switch for simple commands.
-        self.talking_tag(pane)
-            .or_else(|| self.auto_mode_tag(pane))
+        self.auto_mode_tag(pane)
             .or_else(|| self.simple_commands_tag(pane))
     }
 
@@ -142,7 +139,7 @@ impl Workspace {
         .detach();
     }
 
-    fn site_of(&self, pane: PaneId) -> PaneSite {
+    pub(super) fn site_of(&self, pane: PaneId) -> PaneSite {
         if self.is_local_pane(pane) {
             PaneSite::Local
         } else {
@@ -198,20 +195,24 @@ impl Workspace {
         if waits {
             return Some(t!("notice.auto_needs_vault", pane = pane.0).into_owned());
         }
-        let is_barred = self.site_of(pane) == PaneSite::Ssh && !self.ai_state.developer.ssh_free();
+        // The user's one switch names the panes on SSH hosts itself.
+        let is_barred = self.site_of(pane) == PaneSite::Ssh
+            && !self.ai_state.developer.ssh_free()
+            && !self.ai_state.open;
         is_barred.then(|| t!("notice.auto_needs_developer", pane = pane.0).into_owned())
     }
 
-    /// Ctrl+Shift+T: the active pane.
+    /// Ctrl+Shift+T: the user's one switch, "AI may work", for every pane
+    /// that is not isolated (`open_mode`). There is no auto mode of a single
+    /// pane to choose any more (the owner's word of 31 December 2026); the
+    /// key keeps its place and its name.
     pub(super) fn toggle_auto_mode(
         &mut self,
         _: &ToggleAutoMode,
         _: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pane) = self.active {
-            self.toggle_auto_mode_of(pane, cx);
-        }
+        self.toggle_open_mode(cx);
     }
 
     /// Ctrl+Shift+Alt+T: every pane, at once and without a question.
@@ -281,11 +282,14 @@ impl Workspace {
         }
         // One question at a time: the next pane is asked about when this
         // state comes again.
-        let offered = now
-            .auto_offer
-            .iter()
-            .copied()
-            .find(|pane| !self.auto_settled.contains(pane));
+        // While the user's one switch is on, a pane on this machine needs no
+        // question of its own: it is told to the gate like every other
+        // (`open_mode`). One on an SSH host that a client opened is still
+        // asked about once.
+        let offered = now.auto_offer.iter().copied().find(|pane| {
+            let is_open_anyway = now.open && self.is_local_pane(PaneId(*pane));
+            !is_open_anyway && !self.auto_settled.contains(pane)
+        });
         let is_free = self.lifting.is_none() && self.preset_asked.is_none();
         if let Some(pane) = offered.filter(|_| is_free) {
             if self.panes.contains_key(&PaneId(pane)) {

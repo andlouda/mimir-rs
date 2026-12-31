@@ -75,6 +75,7 @@ mod agent;
 mod arrange;
 mod asking_bar;
 mod auto_mode;
+mod open_mode;
 mod bars;
 mod branch;
 pub mod button_hint;
@@ -108,7 +109,6 @@ mod shown;
 mod simple_commands;
 mod ssh_keys;
 mod standing;
-mod talking;
 mod titlebar;
 mod tmux_offer;
 mod unreached;
@@ -174,10 +174,6 @@ actions!(
         ToggleAutoMode,
         /// Ends auto mode of every pane at once.
         EndAllAutoMode,
-        /// Asks the core to let AI clients talk to the program of the
-        /// active pane, which has to be in auto mode (confirmed in the bar
-        /// that comes), or ends that at once.
-        ToggleTalking,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
         ShowRecord,
@@ -319,7 +315,6 @@ pub fn init(cx: &mut App) {
             EndAllAutoMode,
             Some(KEY_CONTEXT),
         ),
-        KeyBinding::new(terminal::TALKING_KEYS, ToggleTalking, Some(KEY_CONTEXT)),
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
@@ -514,20 +509,6 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
-    /// The user wants AI clients to talk to this agent in a pane in auto
-    /// mode (after the bar that asks), or to none any longer. Only the gate
-    /// decides, and says so in the next state of AI access.
-    Talking {
-        pane: PaneId,
-        with: Option<mimir_proto::AgentInFront>,
-    },
-    /// Somebody else sits at the terminal of a pane than the agent clients
-    /// may talk to there: the gate ends it.
-    TalkingLooked {
-        pane: PaneId,
-        with: mimir_proto::AgentInFront,
-        front: mimir_proto::InFront,
-    },
     /// The gate said that this pane, which an AI client opened, takes auto
     /// mode over from the pane it was opened beside: now is the moment. The
     /// gate decides again and logs it.
@@ -537,6 +518,16 @@ pub enum WorkspaceEvent {
     AutoOfferSettled { pane: PaneId },
     /// The user ends auto mode of every pane, at once.
     AutoModeAllOff,
+    /// The user's one switch, "AI may work": on (after the bar that asks) or
+    /// off (at once). Only the gate decides, and says so in the next state
+    /// of AI access.
+    OpenMode { on: bool },
+    /// While that switch is on: this pane is there and not isolated. The
+    /// gate decides whether it becomes an open one, and logs it.
+    OpenTakes {
+        pane: PaneId,
+        site: mimir_core::access::PaneSite,
+    },
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
@@ -1047,6 +1038,9 @@ pub struct Workspace {
     /// The panes an AI client opened about whose auto mode the window has
     /// told the gate or asked the user: each once; see `auto_mode`.
     auto_settled: std::collections::BTreeSet<u64>,
+    /// The panes the window has told the gate of since the user's one switch
+    /// went on, each once per state it was in; see `open_mode`.
+    open_told: std::collections::BTreeSet<u64>,
     /// How the vault locks itself, as the core said it last: auto mode of
     /// every pane ends with it; see `auto_mode`. `None` until it said so.
     vault_auto_lock: Option<mimir_proto::VaultAutoLock>,
@@ -1460,6 +1454,7 @@ impl Workspace {
             lifts_asked: 0,
             lift_confirmed: None,
             auto_settled: std::collections::BTreeSet::new(),
+            open_told: std::collections::BTreeSet::new(),
             vault_auto_lock: None,
             wished_directory: None,
             hooks_setup: HooksSetup::default(),
@@ -1936,8 +1931,8 @@ impl Workspace {
             self.update_sidebar(cx);
             cx.notify();
         }
-        if self.talking_changed(&before, &state, cx) {
-            self.update_sidebar(cx);
+        // The user's one switch: what it says, and the panes it opens.
+        if self.open_mode_changed(&before, &state, cx) {
             cx.notify();
         }
         // So does the mark of a pane with a lower level of its own, which
@@ -4281,7 +4276,8 @@ impl Workspace {
             let now = self.ai_now;
             let vault_locks = self.vault_auto_lock;
             let page = cx.new(|cx| {
-                let mut page = AiPage::new(state, cx);
+                // The one switch first; everything else is folded in.
+                let mut page = AiPage::folded(state, cx);
                 page.set_panes(rows, cx);
                 page.set_vault_locks(vault_locks, cx);
                 if let Some(now) = now {
@@ -7313,9 +7309,10 @@ impl Workspace {
                 self.answer_way(pane, *connect, window, cx);
             }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
-            TerminalViewEvent::AutoModeRequested => self.toggle_auto_mode_of(pane, cx),
+            // The entry of the menu is the user's one switch now: there is no
+            // auto mode of a single pane to choose any more.
+            TerminalViewEvent::AutoModeRequested => self.toggle_open_mode(cx),
             TerminalViewEvent::AutoAllOffRequested => self.auto_mode_all_off(cx),
-            TerminalViewEvent::TalkingRequested => self.toggle_talking_of(pane, cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
             // the agent panel shows it for the active pane.
@@ -8798,7 +8795,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_simple_commands))
             .on_action(cx.listener(Self::toggle_auto_mode))
             .on_action(cx.listener(Self::end_all_auto_mode))
-            .on_action(cx.listener(Self::toggle_talking))
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

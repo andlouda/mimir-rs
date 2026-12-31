@@ -520,9 +520,6 @@ const ALL: &[Trigger] = &[
         &["keys.end_all_auto_mode"],
         RIGHTS,
     ),
-    // Talking to the program of a pane in auto mode: the owner's switch,
-    // never a client's.
-    shown("workspace::ToggleTalking", &["keys.toggle_talking"], RIGHTS),
     shown(
         "overview_page::ToggleSimpleCommands",
         &["keys.toggle_simple_commands"],
@@ -708,9 +705,6 @@ const ALL: &[Trigger] = &[
     entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoAllOffRequested", RIGHTS),
-    // Talking to the program of a pane in auto mode: the owner's switch,
-    // never a client's (docs/SPEC.md, "Mit dem Programm im Pane sprechen").
-    entry("event:TerminalViewEvent.TalkingRequested", RIGHTS),
     entry(
         "event:TerminalViewEvent.RenameRequested",
         tools(&["name_pane"]),
@@ -1150,6 +1144,9 @@ const ALL: &[Trigger] = &[
     ),
     entry("event:AiPageEvent.PaneSimpleToggled", RIGHTS),
     entry("event:AiPageEvent.AutoModeAllOff", RIGHTS),
+    // The one switch, "AI may work": the owner's, never a client's
+    // (docs/SPEC.md, "Zwei Arten von Panes: offen und geschlossen").
+    entry("event:AiPageEvent.OpenToggled", RIGHTS),
     entry("event:AiPageEvent.PanePermissionsTaken", RIGHTS),
     entry("event:AiPageEvent.PaneLevelChosen", RIGHTS),
     // Sets of approvals: making, changing and switching one gives a right,
@@ -1430,9 +1427,6 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         }
         TerminalViewEvent::AutoAllOffRequested => {
             on_list!("event:TerminalViewEvent.AutoAllOffRequested")
-        }
-        TerminalViewEvent::TalkingRequested => {
-            on_list!("event:TerminalViewEvent.TalkingRequested")
         }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
@@ -1750,6 +1744,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         }
         AiPageEvent::PaneSimpleToggled(_) => on_list!("event:AiPageEvent.PaneSimpleToggled"),
         AiPageEvent::AutoModeAllOff => on_list!("event:AiPageEvent.AutoModeAllOff"),
+        AiPageEvent::OpenToggled => on_list!("event:AiPageEvent.OpenToggled"),
         AiPageEvent::PaneLevelChosen(_, _) => on_list!("event:AiPageEvent.PaneLevelChosen"),
         AiPageEvent::PaneSetToggled { .. } => on_list!("event:AiPageEvent.PaneSetToggled"),
         AiPageEvent::SetAdded(_) => on_list!("event:AiPageEvent.SetAdded"),

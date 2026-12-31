@@ -617,7 +617,9 @@ impl Workspace {
     }
 
     fn agents_answered(&mut self, response: Response, window: &Window, cx: &mut Context<Self>) {
-        self.look_at_talking(cx);
+        // While the user's one switch is on, a pane that came since is told
+        // to the gate (`open_mode`).
+        self.open_looks(cx);
         // With the agents, while there are panes on SSH hosts: whether the
         // hooks of those hosts reach Mimir can change with a connection
         // (the core asks no host for it).
