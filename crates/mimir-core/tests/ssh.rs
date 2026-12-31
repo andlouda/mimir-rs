@@ -5913,15 +5913,9 @@ fn echo_service() -> u16 {
 }
 
 /// A port on this machine that nothing listens on, and that no other test
-/// gets, also not one of another run of this program beside this one: it is
-/// leased until the program ends (`mimir_testkit::ports`). It once came from
-/// a count of its own that two runs shared without knowing: a forward of the
-/// one was the listener the other found where it said that nothing listens.
+/// gets, in this checkout or another one, while this program runs.
 fn free_port() -> u16 {
-    let lease = mimir_testkit::ports::lease();
-    let port = lease.port();
-    std::mem::forget(lease);
-    port
+    mimir_testkit::ports::lease_for_good()
 }
 
 /// What comes back when `word` is sent to this port of this machine;
