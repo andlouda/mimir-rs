@@ -1521,12 +1521,12 @@ impl Host for LocalHost {
     }
 
     /// Read from `/proc` of this machine, of the program in the box of the
-    /// pane where it has one, and bounded for the same reason as
-    /// `shell_waits`.
+    /// pane where it has one. Bounded, and in a place of the pane's own: it
+    /// looks at what the programs there have open.
     fn agent_in_front(&self, process: u32) -> Answer<'_, Result<InFront, HostError>> {
         Box::pin(async move {
             let look = move || {
-                Ok(crate::lineage::bounded(move || {
+                Ok(crate::lineage::bounded_in(process, move || {
                     let pane = program_of_pane(process)?;
                     crate::agent_front::look(pane.program, &pane.terminals)
                 }))
@@ -1539,7 +1539,7 @@ impl Host for LocalHost {
     fn terminal_unread(&self, process: u32) -> Answer<'_, Result<Option<u64>, HostError>> {
         Box::pin(async move {
             let look = move || {
-                Ok(crate::lineage::bounded(move || {
+                Ok(crate::lineage::bounded_in(process, move || {
                     let pane = program_of_pane(process)?;
                     crate::agent_front::unread(pane.program, &pane.terminals)
                 }))

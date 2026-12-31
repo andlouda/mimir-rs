@@ -180,6 +180,14 @@ fn parent_in_proc(process: u32) -> Option<u32> {
     crate::lineage::seen_in_proc(process).map(|seen| seen.parent)
 }
 
+impl HookState {
+    /// Whether the agent waits for the user: a permission or a question.
+    /// Sitting idle at its own prompt is no such wait.
+    pub(crate) fn asks_the_user(&self) -> bool {
+        self.state == Some(AgentState::Waiting)
+    }
+}
+
 /// What the core keeps of the hooks of the agent of a pane. Nothing an
 /// agent or the user said.
 #[derive(Debug, Clone, PartialEq, Eq)]

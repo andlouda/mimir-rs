@@ -55,13 +55,15 @@ const EMPTY_LOOKS: u8 = 2;
 
 /// Fixed words for the answers: nothing of the text, nothing of the pane.
 pub(crate) const NO_AGENT: &str =
-    "no agent program is proven to read the terminal of the pane: nothing was sent";
+    "no agent program is proven to read the terminal of the pane, or it waits for an answer of \
+     the user's: nothing was sent";
 pub(crate) const NOT_TEXT: &str =
     "this text holds a character that is no text for an agent, or is too long: nothing was sent";
 pub(crate) const NOT_READ: &str =
     "the text is in the pane, but the agent did not read it in time: Enter was not sent";
 pub(crate) const AGENT_CHANGED: &str =
-    "the text is in the pane, but another program sits at the terminal now: Enter was not sent";
+    "the text is in the pane, but another program sits at the terminal now or the agent asks the \
+     user something: Enter was not sent";
 pub(crate) const ONE_AT_A_TIME: &str =
     "another text for the agent of this pane is still on its way: nothing was sent";
 
@@ -107,15 +109,15 @@ pub(super) struct Asked {
     pub(super) back: mpsc::WeakSender<Envelope>,
 }
 
-/// The agent that is proven to read the terminal right now.
-async fn proven(host: &dyn Host, root: &Root) -> Option<AgentInFront> {
-    let asked = async {
-        let first = first_of(host, root.clone()).await.ok().flatten()?;
-        host.agent_in_front(first).await.ok()
-    };
-    match timeout(REMOTE_PATIENCE, asked).await.ok().flatten() {
-        Some(InFront::Agent(agent)) => Some(agent),
-        Some(InFront::Other | InFront::Unknown) | None => None,
+/// The agent that is proven to read the terminal right now, and that does
+/// not wait for an answer of the user's. Asked of the core itself, which
+/// knows what the hooks told it until this moment (finding M2).
+async fn proven(back: &mpsc::WeakSender<Envelope>, pane: PaneId) -> Option<AgentInFront> {
+    match typed(back, Request::AgentInFront { pane }).await {
+        Response::AgentInFront {
+            front: InFront::Agent(agent),
+        } => Some(agent),
+        _ => None,
     }
 }
 
@@ -181,7 +183,7 @@ pub(super) async fn carry_out(asked: Asked, _turn: Talk) -> Response {
             return error(ErrorCode::Invalid, NOT_TEXT);
         }
     }
-    let Some(agent) = proven(host.as_ref(), &root).await else {
+    let Some(agent) = proven(&back, pane).await else {
         return error(ErrorCode::Unavailable, NO_AGENT);
     };
     if let Some(text) = text {
@@ -216,7 +218,7 @@ pub(super) async fn carry_out(asked: Asked, _turn: Talk) -> Response {
         return error(ErrorCode::Unavailable, NOT_READ);
     }
     // The very process the text went to, and nobody else.
-    if proven(host.as_ref(), &root).await != Some(agent) {
+    if proven(&back, pane).await != Some(agent) {
         return error(ErrorCode::Unavailable, AGENT_CHANGED);
     }
     let entered = Request::Input {

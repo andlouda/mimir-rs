@@ -106,6 +106,16 @@ impl State {
         }
     }
 
+    /// Whether the agent of a pane waits for an answer of the user's, as its
+    /// hooks told it: now, and not as the window heard it in its last round
+    /// (finding M2 of the review of `w-auto6`). `false` for an agent without
+    /// hooks: nothing is known of its dialogs.
+    pub(super) fn agent_asks_the_user(&self, pane: PaneId) -> bool {
+        self.hook_states
+            .get(&pane)
+            .is_some_and(hooks::HookState::asks_the_user)
+    }
+
     /// What the hooks of a pane say now, for a round
     /// ([`hooks::reconcile::seen_at`]).
     pub(super) fn hooked_now(&self, pane: PaneId) -> Option<agent::Hooked> {

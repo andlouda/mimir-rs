@@ -4365,7 +4365,11 @@ impl State {
                     let _ = reply.send(unknown(pane));
                     return;
                 }
-                let asked = self.agent_root(pane);
+                // While it waits for an answer of the user's, nobody else
+                // may give one: it reads, and it is not said so.
+                let asked = self
+                    .agent_root(pane)
+                    .filter(|_| !self.agent_asks_the_user(pane));
                 tokio::spawn(async move {
                     let response = match asked {
                         Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
