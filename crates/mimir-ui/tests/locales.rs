@@ -771,3 +771,17 @@ fn what_came_of_a_preset_claims_no_more_than_mimir_sets() {
         assert!(english.contains("what mimir can set holds"), "{english}");
     }
 }
+
+/// The surface has one switch, "AI may work", and two kinds of panes. Fails
+/// if a text speaks of the mode the core has under them.
+#[test]
+fn no_text_names_the_auto_mode() {
+    for locale in ["en", "de"] {
+        for (key, text) in entries(locale) {
+            let text = text.to_lowercase().replace('-', " ");
+            for word in ["auto mode", "automod", "automatikmodus"] {
+                assert!(!text.contains(word), "{locale}, {key}: {text}");
+            }
+        }
+    }
+}
