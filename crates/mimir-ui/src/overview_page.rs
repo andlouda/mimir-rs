@@ -133,7 +133,9 @@ const DIRECTORY_WIDTH: f32 = INDENT * 9.;
 const PROGRAM_WIDTH: f32 = INDENT * 5.;
 const TMUX_WIDTH: f32 = INDENT * 2.5;
 const FOLDER_WIDTH: f32 = INDENT * 6.;
-const STATE_WIDTH: f32 = INDENT * 7.;
+/// Room for the longest single mark, "isolated elsewhere": a mark that says
+/// who reaches a pane is not cut.
+const STATE_WIDTH: f32 = INDENT * 9.;
 const PROJECT_WIDTH: f32 = INDENT * 7.;
 const AGENT_STATE_WIDTH: f32 = INDENT * 8.;
 /// 13 cells: room for its name, "Unteragenten".
