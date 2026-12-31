@@ -23,7 +23,7 @@
 //!   press.
 
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
+    div, prelude::*, px, AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
     Stateful, Window,
 };
 
@@ -97,6 +97,7 @@ impl Workspace {
         let plates = corner::plates(&identity, false).map(|plates| plates.ml(pad));
         let whole = div()
             .debug_selector(|| "corner".into())
+            .relative()
             .w(px(width))
             .h_full()
             .flex_none()
@@ -104,16 +105,15 @@ impl Workspace {
             .flex()
             .items_center()
             .pl(pad)
-            // The edge of the sidebar, drawn on to the top of the window.
-            .border_r_1()
-            .border_color(rgb(theme::LINE))
             .child(corner::mark(logo))
             .children(named.then(corner::word))
             .children(plates)
             // What is left between them and the control takes hold of the
             // window, where Mimir draws its bar.
             .child(div().flex_1())
-            .child(Self::toggles_sidebar(corner::toggle(), cx));
+            .child(Self::toggles_sidebar(corner::toggle(), cx))
+            // The edge of the sidebar, drawn on to the top of the window.
+            .child(corner::hairline());
         Corner {
             parts: vec![whole.into_any_element()],
             taken: width / scale,

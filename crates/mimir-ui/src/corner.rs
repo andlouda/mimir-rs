@@ -62,7 +62,7 @@ use crate::shortcuts;
 use crate::sidebar::{self, NAME};
 use crate::tags;
 use crate::theme::{
-    m, AgentState, INDENT, LINE, ON_LAMP, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE, SURFACE_RAISED,
+    m, AgentState, GAP, INDENT, LINE, ON_LAMP, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE, SURFACE_RAISED,
     TEXT, TEXT_MUTED, WAITING,
 };
 use crate::window_bar::Framing;
@@ -79,8 +79,9 @@ pub const TOGGLE_SIGN: &str = "\u{25e7}";
 /// Between the two plates, and between the mark, the plates and the lamp
 /// where the sidebar is put away.
 pub const BESIDE: f32 = PAD_SMALL;
-/// The hairline at the end of the corner.
-const HAIRLINE: f32 = 1.;
+/// How wide the hairline at the end of the corner is: a pixel at every
+/// text size, like every hairline.
+const HAIRLINE: f32 = GAP;
 /// The sides the mark is drawn at, in pixels of the screen: the 64 of its
 /// picture divided by a whole number, from the largest.
 const LOGO_SIDES: [f32; 3] = [64., 32., 16.];
@@ -328,6 +329,22 @@ pub fn toggle() -> Stateful<Div> {
         .tooltip(tags::hover(toggle_lines(true)))
 }
 
+/// The hairline at the end of the corner: the edge of the sidebar, drawn on
+/// to the top of the window. It lies over the last pixel of the corner,
+/// which has to be `relative` for it. A line of its own and no border of
+/// the corner: GPUI paints a border as a rectangle over the whole element,
+/// and where the window is drawn in software every painted pixel costs.
+pub fn hairline() -> Div {
+    div()
+        .debug_selector(|| "corner-edge".into())
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(HAIRLINE))
+        .bg(rgb(LINE))
+}
+
 /// The corner where the sidebar is put away: a square as wide as the strip
 /// is high (`row`) with the mark alone, and the hairline that sets it apart
 /// from the first tab. All of it is the control that brings the sidebar
@@ -336,17 +353,17 @@ pub fn folded(row: Pixels, logo: f32) -> Stateful<Div> {
     div()
         .id("corner")
         .debug_selector(|| "corner".into())
+        .relative()
         .w(row)
         .h_full()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .border_r_1()
-        .border_color(rgb(LINE))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(SURFACE_RAISED)))
         .child(mark(logo))
+        .child(hairline())
         .tooltip(tags::hover(toggle_lines(false)))
 }
 
