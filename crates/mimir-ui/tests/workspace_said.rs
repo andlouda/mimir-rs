@@ -47,6 +47,7 @@ fn raise(setup: &mut Setup, kind: MessageKind) {
         MessageKind::Note => setup.event(Event::VaultLocked {
             why: mimir_proto::VaultLockReason::Idle,
         }),
+        MessageKind::BoxSenders => setup.event(Event::BoxSendersUnnamed { pane: PaneId(2) }),
         _ => setup
             .workspace
             .update(setup.cx, |workspace, cx| match kind {
@@ -252,6 +253,35 @@ fn a_closed_stall_is_said_again_when_the_core_hangs_again(cx: &mut TestAppContex
     close_by_key(&mut setup);
     raise(&mut setup, MessageKind::CoreStalled);
     assert_eq!(notice_of(&mut setup), Some(words));
+}
+
+/// The box of a pane names no sender any more. Fails if two panes share one
+/// bar, if closing one closes the other, if it is said again of a pane it is
+/// said of, or if the word stays when its pane is gone; and if the bar names
+/// anything but the pane.
+#[gpui::test]
+fn that_a_box_names_no_sender_is_said_for_each_pane_and_goes_with_it(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let words = |pane: u64| {
+        let text = mimir_ui::text("notice.box_senders_unnamed", "en");
+        text.replace("%{pane}", &pane.to_string())
+    };
+    // Of a pane the window does not have nothing is said.
+    for pane in [1, 2, 2, 7] {
+        setup.event(Event::BoxSendersUnnamed { pane: PaneId(pane) });
+    }
+    setup.cx.run_until_parked();
+    let kind = MessageKind::BoxSenders;
+    assert_eq!(said(&mut setup), [(kind, words(1)), (kind, words(2))]);
+    let is_failure = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.notice_is_failure());
+    assert!(!is_failure, "a program in the box brings it about");
+    press(&mut setup, &kind.close_selector(0));
+    assert_eq!(said(&mut setup), [(kind, words(2))]);
+    setup.event(Event::PaneClosed { pane: PaneId(2) });
+    setup.cx.run_until_parked();
+    assert!(said(&mut setup).iter().all(|(said, _)| *said != kind));
 }
 
 /// The line over a pane that takes no input: closed, and back with the next

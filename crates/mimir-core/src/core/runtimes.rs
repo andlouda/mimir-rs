@@ -8,6 +8,7 @@ use mimir_proto::{Event, PaneId, PaneRunsIn, PaneRuntime, PlainWhy, Response, Wh
 use tokio::sync::oneshot;
 
 use super::boxed_panes::BoxedInTmux;
+use super::hands::Hands;
 use super::State;
 use crate::audit::{AuditEntry, PANE_OPENED};
 use crate::host::{Host, RunsIn, Wanted};
@@ -27,6 +28,8 @@ pub(super) struct Runtimes {
     started: HashMap<PaneId, RunsIn>,
     /// What tmux said of the first processes of its panes.
     pub(super) boxed: Arc<BoxedInTmux>,
+    /// Which boxes name no sender any more.
+    pub(super) hands: Hands,
 }
 
 impl Runtimes {
@@ -66,6 +69,7 @@ impl Runtimes {
 
     pub(super) fn forget(&mut self, pane: PaneId) {
         self.started.remove(&pane);
+        self.hands.forget(pane);
     }
 }
 

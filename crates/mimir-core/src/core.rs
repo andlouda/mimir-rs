@@ -4817,6 +4817,7 @@ impl State {
             found,
             unanswered,
             answered,
+            without_hand,
         }) = found
         else {
             // The round died. Nothing is known, and nothing stays
@@ -4831,6 +4832,7 @@ impl State {
             }
             return;
         };
+        self.hands_looked_at(&answered, &without_hand);
         // A pane that was closed while the round ran is neither listed nor
         // remembered.
         let mut found: Vec<agent::InPane> = found
@@ -9550,6 +9552,7 @@ mod boxed_panes;
 mod by_key;
 mod closed;
 mod entered;
+mod hands;
 mod pane_root;
 mod past_sessions;
 mod peer_inside;

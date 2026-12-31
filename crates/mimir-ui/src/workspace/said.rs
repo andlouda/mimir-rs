@@ -31,6 +31,9 @@ pub enum MessageKind {
     Start,
     /// Something the user is told that is no failure.
     Note,
+    /// The box of a pane names no sender any more, each pane on its own. No
+    /// failure of Mimir's: a program in the box brings it about.
+    BoxSenders,
     /// What holds for the whole run, each on its own.
     Standing,
 }
@@ -38,13 +41,14 @@ pub enum MessageKind {
 impl MessageKind {
     /// Every kind, in the order they are read. Below [`MessageKind::DataUnusable`]
     /// there is one place, and the first kind with something to say has it.
-    pub const ALL: [MessageKind; 7] = [
+    pub const ALL: [MessageKind; 8] = [
         MessageKind::DataUnusable,
         MessageKind::CoreFailed,
         MessageKind::CoreStalled,
         MessageKind::Failure,
         MessageKind::Start,
         MessageKind::Note,
+        MessageKind::BoxSenders,
         MessageKind::Standing,
     ];
 
@@ -56,6 +60,7 @@ impl MessageKind {
             MessageKind::Failure => "failure",
             MessageKind::Start => "start",
             MessageKind::Note => "note",
+            MessageKind::BoxSenders => "box-senders",
             MessageKind::Standing => "standing",
         }
     }
@@ -79,6 +84,12 @@ impl MessageKind {
     fn closes_anywhere(self) -> bool {
         matches!(self, MessageKind::Failure | MessageKind::Note)
     }
+
+    /// Whether it is said in the colour of a failure. Everything else is said
+    /// on chrome that is picked out.
+    fn is_failure(self) -> bool {
+        !matches!(self, MessageKind::Note | MessageKind::BoxSenders)
+    }
 }
 
 impl Workspace {
@@ -92,6 +103,10 @@ impl Workspace {
             MessageKind::Note => &self.note,
             MessageKind::Start => return self.start_notices.iter().map(String::as_str).collect(),
             MessageKind::Standing => return self.standing.iter().map(String::as_str).collect(),
+            MessageKind::BoxSenders => {
+                let said = self.box_senders.iter();
+                return said.map(|(_, words)| words.as_str()).collect();
+            }
         };
         if self.said_closed.contains(&kind) {
             return Vec::new();
@@ -131,8 +146,7 @@ impl Workspace {
     /// Whether what the window says is about something that went wrong.
     /// What stands for the whole run is said in that colour too.
     pub fn notice_is_failure(&self) -> bool {
-        self.said_in_line()
-            .is_some_and(|kind| kind != MessageKind::Note)
+        self.said_in_line().is_some_and(MessageKind::is_failure)
     }
 
     /// Tells the user about something that went wrong.
@@ -211,6 +225,8 @@ impl Workspace {
             MessageKind::Failure => self.notice = None,
             MessageKind::Note => self.note = None,
             MessageKind::Start => take_first(&mut self.start_notices, words),
+            // The core says it once for a pane, so it does not come back.
+            MessageKind::BoxSenders => self.box_senders.retain(|(_, said)| said != words),
             MessageKind::Standing => {
                 take_first(&mut self.standing, words);
                 self.standing_closed.insert(words.to_owned());
@@ -315,12 +331,10 @@ impl Workspace {
 
     /// The one bar for a message: its words, and the control that closes it.
     fn message_bar(kind: MessageKind, nth: usize, words: &str, cx: &mut Context<Self>) -> Div {
-        // The colour of a failure is for failures. Anything else is said on
-        // chrome that is picked out.
-        let background = if kind == MessageKind::Note {
-            theme::SURFACE_RAISED
-        } else {
+        let background = if kind.is_failure() {
             FAILURE_BACKGROUND
+        } else {
+            theme::SURFACE_RAISED
         };
         let close = || {
             let words = words.to_owned();

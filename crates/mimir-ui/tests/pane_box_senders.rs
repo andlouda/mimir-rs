@@ -15,6 +15,8 @@ use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use mimir_core::host::{Host, LocalHost};
+use mimir_core::{TmuxServer, TmuxSocket};
 use mimir_testkit::programs::running_with as running;
 use mimir_testkit::skip;
 
@@ -475,6 +477,42 @@ async fn a_hand_that_stands_still_keeps_no_box() {
     assert_eq!(python_says(&place, &code, &[]).await, "stopped.\n");
     let word = format!("7{}", std::process::id());
     ends_with_its_pane(&place, &code, &word, "stopped.").await;
+}
+
+/// Ends the hand once a line was typed.
+const ENDS_IT: &str = r#"
+print("begun.", flush=True)
+sys.stdin.readline()
+os.kill(hand(), signal.SIGKILL)
+signal.pause()
+"#;
+
+/// Fails if the core does not see, from outside, that a box has lost its
+/// hand, or sees it of one that has it: the user would not be told, or told
+/// for nothing (`has_no_hand` in `crates/mimir-core/src/pane_box/inside.rs`).
+#[tokio::test(flavor = "multi_thread")]
+async fn that_the_hand_is_gone_is_seen_from_outside() {
+    let Some(place) = with_python() else { return };
+    let home = place.variable("HOME").expect("a home");
+    let code = format!("{HEARS}{ENDS_IT}");
+    std::fs::write(Path::new(&home).join("try.py"), code).expect("written");
+    let (pty, mut events) = place.start("exec python3 -I \"$HOME/try.py\"");
+    until(&mut events, "begun.").await;
+    let outer = pty.process_id().expect("it runs");
+    // No session is asked for: the server is one that is not there.
+    let server = TmuxServer {
+        socket: TmuxSocket::Path(place.0.path().join("no-server")),
+        ..TmuxServer::default()
+    };
+    let host = LocalHost::new("/bin/sh".into(), server, Vec::new());
+    let nobody: [u32; 0] = [];
+    assert_eq!(host.boxes_without_hand(vec![outer]).await, nobody);
+    pty.write(b"\n".to_vec()).await.expect("typed");
+    let began = Instant::now();
+    while host.boxes_without_hand(vec![outer]).await != [outer] {
+        assert!(began.elapsed() < PATIENCE, "nobody sees that it is gone");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Looks for the device by which a program serves a file system of its own

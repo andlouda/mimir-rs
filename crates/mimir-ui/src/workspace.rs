@@ -796,6 +796,9 @@ pub struct Workspace {
     standing: Vec<String>,
     /// The standing notices the user closed in this run.
     standing_closed: HashSet<String>,
+    /// The panes whose box names no sender any more, each with its words,
+    /// until the user closes them or the pane goes (`runtimes`).
+    box_senders: Vec<(PaneId, String)>,
     /// The kinds whose words the user closed although what they say still
     /// holds (`said`). Nothing but the bars reads this.
     said_closed: HashSet<MessageKind>,
@@ -1503,6 +1506,7 @@ impl Workspace {
             start_notices: Vec::new(),
             standing: Vec::new(),
             standing_closed: HashSet::new(),
+            box_senders: Vec::new(),
             said_closed: HashSet::new(),
             vault_shut_by_start: false,
             core_stalled: None,
@@ -3256,6 +3260,7 @@ impl Workspace {
                 }
             }
             Event::PaneRuns { runs } => self.pane_runs_in(runs, cx),
+            Event::BoxSendersUnnamed { pane } => self.say_senders_unnamed(pane, cx),
             // Mimir's own words for a connection that was not made; the
             // end of the pane comes right after.
             Event::PaneUnreached { pane, failure } => {
@@ -3922,6 +3927,7 @@ impl Workspace {
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.vault_waits_no_longer(id);
+        self.box_senders.retain(|(pane, _)| *pane != id);
         self.not_kept.remove(&id);
         self.unclaimed.remove(&id);
         self.was_isolated.remove(&id);

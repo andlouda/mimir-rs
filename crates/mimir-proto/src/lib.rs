@@ -3490,6 +3490,13 @@ pub enum Event {
     PaneRuns {
         runs: PaneRunsIn,
     },
+    /// The box of this pane has nobody (any more) who names the sender of a
+    /// message between its programs: whoever receives one hears 0. The box
+    /// hides and allows what it did before. Said once for each pane. It
+    /// carries the pane and nothing else. Goes to the window only.
+    BoxSendersUnnamed {
+        pane: PaneId,
+    },
     /// A pane on a host did not get its connection: why, in Mimir's own
     /// words. Said once, right before `PaneExited`, and only when the
     /// step in which `ssh` makes the connection ended without it; never

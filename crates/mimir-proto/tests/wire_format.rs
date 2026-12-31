@@ -276,6 +276,11 @@ fn events() {
         }),
         json!({"type": "pane_runs", "runs": {"pane": 3, "runtime": "box"}})
     );
+    // That its box names no sender any more: the pane and nothing else.
+    assert_eq!(
+        as_json(&Event::BoxSendersUnnamed { pane: PaneId(3) }),
+        json!({"type": "box_senders_unnamed", "pane": 3})
+    );
     // A login in a pane waits for the vault, or waits no longer: the pane
     // and nothing else, no profile, no host, no question of ssh.
     assert_eq!(

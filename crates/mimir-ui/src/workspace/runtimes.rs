@@ -27,6 +27,18 @@ impl Workspace {
         }
     }
 
+    /// The box of a pane names no sender any more: said for each pane on its
+    /// own (`super::said`), and gone with the pane.
+    pub(super) fn say_senders_unnamed(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let is_said = self.box_senders.iter().any(|(said, _)| *said == pane);
+        if is_said || !self.panes.contains_key(&pane) {
+            return;
+        }
+        let words = t!("notice.box_senders_unnamed", pane = pane.0).into_owned();
+        self.box_senders.push((pane, words));
+        cx.notify();
+    }
+
     /// Asks the core what every pane runs in, for the page Settings.
     pub(super) fn ask_runtimes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let response = self.client.send(Request::PaneRuntimes {});
