@@ -25,7 +25,7 @@
 
 use mimir_proto::control::{Level, Levels};
 
-use super::{AccessSettings, Clicked, Gate, Yes, PANE_PERMISSION};
+use super::{AccessSettings, Clicked, Gate, LevelSince, Yes, PANE_PERMISSION};
 use crate::audit::AuditEntry;
 use crate::limits::register::{Moment, Word};
 use crate::limits::{
@@ -215,6 +215,7 @@ impl Gate {
                     if state.settings.levels.allows(*level) {
                         news.push(*item);
                     }
+                    state.levels_since.remove(level);
                     state.settings.levels = with_level(state.settings.levels, *level, false);
                 }
             }
@@ -371,6 +372,10 @@ impl Gate {
         if !self.give_on_machine_in_turn(&gives, clicked) {
             return false;
         }
+        let since = LevelSince {
+            at: (self.clock)(),
+            by_the_user: yes.is_some(),
+        };
         let mut state = self.state();
         if let Some(yes) = yes.filter(|yes| !yes.is_last_in(&state)) {
             drop(state);
@@ -383,6 +388,7 @@ impl Gate {
         for item in levels.iter().chain(also) {
             if let MachineItem::Level(level) = item {
                 state.settings.levels = with_level(state.settings.levels, *level, true);
+                state.levels_since.insert(*level, since);
             }
             state.noted[item.at()] = look.told.then(|| look.count(*item));
         }

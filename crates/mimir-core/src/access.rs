@@ -414,6 +414,7 @@ mod elsewhere;
 mod held_up;
 mod hops;
 mod kept_limits;
+mod level_since;
 mod levels;
 mod limits;
 mod local_mode;
@@ -451,6 +452,7 @@ pub use auto_mode::{
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
+pub use level_since::LevelSince;
 pub use auto_mode::{
     is_talk, read_talk_mark, TalkMark, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING,
 };
@@ -1817,6 +1819,8 @@ struct State {
     /// What this run has on. What of it is in force the register of what the
     /// user took away says as well: [`Gate::settings`], never this.
     settings: AccessSettings,
+    /// Since when each level is on (`level_since`), for the page "AI" alone.
+    levels_since: BTreeMap<Level, LevelSince>,
     /// How often each of it was taken when it went on (`machine`).
     noted: machine::Noted,
     /// What was taken on the machine and is not in the log yet
@@ -2256,6 +2260,7 @@ impl Gate {
             clock: Arc::new(clock),
             state: Arc::new(Mutex::new(State {
                 settings: AccessSettings::default(),
+                levels_since: BTreeMap::new(),
                 noted: machine::Noted::default(),
                 unlogged: Vec::new(),
                 told_missing: Vec::new(),
