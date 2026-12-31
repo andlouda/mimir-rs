@@ -2614,21 +2614,6 @@ fn the_setup_shows_the_plan_and_writes_nothing_before_the_yes(cx: &mut TestAppCo
     assert!(!painted(&mut setup, "hooks-host-0-confirm"));
 }
 
-#[gpui::test]
-fn an_isolated_pane_is_not_switched(cx: &mut TestAppContext) {
-    use mimir_ui::workspace::ToggleSimpleCommands;
-    let mut setup = open_two(cx);
-    setup.cx.dispatch_action(ToggleIsolation);
-    let events = told(&mut setup);
-
-    setup.cx.dispatch_action(ToggleSimpleCommands);
-
-    assert_eq!(*events.borrow(), []);
-    // Said for this, not only what isolating the pane said.
-    let why = mimir_ui::text("notice.simple_isolated", "en").replace("%{pane}", "2");
-    assert_eq!(notice_of(&mut setup), Some(why));
-}
-
 /// The rest of owner's decision D6: a pane isolated by the user has its
 /// shell already, and that shell goes on writing its history. The window
 /// says so where the pane is isolated, with what to type, and Mimir types

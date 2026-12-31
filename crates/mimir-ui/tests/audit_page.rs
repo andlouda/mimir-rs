@@ -3282,6 +3282,30 @@ fn every_word_of_an_entry_of_the_user_is_said_in_words_in_both_languages() {
     }
 }
 
+/// Fails if an entry of text for an agent does not say what named that agent:
+/// the proof of this machine with its path, or the host.
+#[test]
+fn an_entry_of_text_for_an_agent_says_what_named_it() {
+    let line = |by: &str| {
+        let mut row = entry(
+            at(14, 0, 0),
+            "claude-code",
+            "write_text",
+            Some(1),
+            Some(4),
+            LogOutcome::Done,
+        );
+        row.allowed_by = Some(by.to_owned());
+        mimir_ui::audit_page::line_of(&row, None).outcome
+    };
+    let proven = line("pane_talking:proof:/usr/bin/codex");
+    assert!(proven.contains("/usr/bin/codex") && proven.contains("proven"));
+    let unnamed = line("pane_talking:proof");
+    assert!(unnamed.contains("proven"), "{unnamed}");
+    let host = line("pane_talking:host");
+    assert!(host.contains("host") && !host.contains("proven"), "{host}");
+}
+
 /// Fails if the user's own entries name the window by its word in the log, if a
 /// client that calls itself so is taken for it, or if a preset that comes with
 /// Mimir is named by its id.

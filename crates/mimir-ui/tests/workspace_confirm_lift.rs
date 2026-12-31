@@ -1,6 +1,6 @@
-//! The workspace: lifting the isolation of a pane and letting simple AI
-//! commands run unasked never happen at one key press or click
-//! (`docs/SPEC.md`, "Aufheben braucht eine Bestätigung"; finding T2 of the
+//! The workspace: lifting the isolation of a pane never happens at one key
+//! press or click, nor does anything else that gives an AI more
+//! (`docs/SPEC.md`,"Aufheben braucht eine Bestätigung"; finding T2 of the
 //! threat model, 24 December 2026). The window asks first, says what AI
 //! clients will reach, takes a yes only after the rest of every question,
 //! and tells its owner how the yes came, for the audit log. The bar has an
@@ -14,7 +14,6 @@
 include!("support/workspace.rs");
 
 use mimir_core::access::{AnswerWay, DeveloperMode, PaneSite, Widening};
-use mimir_ui::workspace::ToggleSimpleCommands;
 
 fn lift_asked(setup: &mut Setup) -> Option<Widening> {
     setup
@@ -231,40 +230,34 @@ fn no_takes_the_bar_away_at_once(cx: &mut TestAppContext) {
     assert_eq!(decided(&events), []);
 }
 
-/// Fails if `toggle_simple_commands_of` asks the gate to switch on without
-/// asking `lift_is_confirmed` first. Switching off is one press.
+/// Before, this guarded that simple commands run unasked only after the bar.
+/// Nothing in the window lets them any more (31 December 2026): it guards
+/// that the one event left for it only takes. Fails if the event of the page
+/// "AI" gives where the gate says that they ask.
 #[gpui::test]
-fn one_key_press_does_not_let_simple_commands_run_unasked(cx: &mut TestAppContext) {
+fn nothing_in_the_window_lets_simple_commands_run_unasked(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::AiPageEvent;
     let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ai_page().cloned())
+        .expect("the page is shown");
     let events = told(&mut setup);
-
-    setup.cx.dispatch_action(ToggleSimpleCommands);
-    setup.cx.dispatch_action(ToggleSimpleCommands);
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::PaneSimpleToggled(2)));
     setup.cx.run_until_parked();
+    assert_eq!(*events.borrow(), []);
+    assert_eq!(lift_asked(&mut setup), None);
 
-    assert_eq!(decided(&events), []);
-    assert_eq!(
-        lift_asked(&mut setup),
-        Some(Widening::SimpleCommandsUnasked { pane: 2 })
-    );
-    let_the_bar_rest(&mut setup);
-    press(&mut setup, "lift-confirm");
-    assert_eq!(
-        decided(&events),
-        [
-            confirmed_by_click(Widening::SimpleCommandsUnasked { pane: 2 }),
-            simple_commands_asked(2, true, PaneSite::Local),
-        ]
-    );
-
-    // The gate says it is on; asking again is one key press, and the
-    // window asks nobody.
+    // The gate says it is on, from an earlier run: asking again is one
+    // click, and the window asks nobody.
     gate_says(&mut setup, &[2], DeveloperMode::default());
-    setup.cx.dispatch_action(ToggleSimpleCommands);
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::PaneSimpleToggled(2)));
+    setup.cx.run_until_parked();
     assert_eq!(lift_asked(&mut setup), None);
     assert_eq!(
-        events.borrow().last(),
-        Some(&simple_commands_asked(2, false, PaneSite::Local))
+        *events.borrow(),
+        [simple_commands_asked(2, false, PaneSite::Local)]
     );
 }
 
@@ -423,6 +416,7 @@ fn a_level_that_waits_for_the_vault_is_not_asked_about(cx: &mut TestAppContext) 
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     setup.cx.simulate_resize(size(px(1200.), px(9000.)));
     setup.cx.run_until_parked();
+    unfold_ai(&mut setup);
     assert!(setup.cx.debug_bounds("ai-levels-wait").is_some());
     assert!(setup.cx.debug_bounds("ai-levels-vault").is_some());
     let events = told(&mut setup);

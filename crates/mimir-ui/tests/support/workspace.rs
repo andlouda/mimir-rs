@@ -1691,6 +1691,12 @@ fn press(setup: &mut Setup, name: &str) {
     setup.cx.run_until_parked();
 }
 
+/// Folds the details of the page "AI" out: the window opens it with the one
+/// switch alone (31 December 2026), and everything else is behind this.
+fn unfold_ai(setup: &mut Setup) {
+    press(setup, "ai-details");
+}
+
 /// Clicks into a field of the profile editor and types into it.
 fn type_into_ssh_field(setup: &mut Setup, field: &str, text: &str) {
     press(setup, &format!("ssh-field-{field}"));
@@ -3734,7 +3740,7 @@ fn agent_box() -> SshProfile {
 /// The word the tag of a server says, in the language of the tests.
 const SERVER_TAG: &str = "Server";
 /// The word the tag of an isolated pane says, in the language of the tests.
-const ISOLATED_TAG: &str = "isolated";
+const ISOLATED_TAG: &str = "closed";
 /// The sign that stands for it in a header too narrow for the word
 /// (owner's decision D9), with the word on hover.
 const ISOLATED_SIGN: &str = "⊘";

@@ -2167,10 +2167,13 @@ impl AiPage {
     /// in. The scroll handle does that while the frame is laid out.
     fn bring_into_view(&self, stop: Stop) {
         match self.place.get(&stop) {
-            // The first block says what is true right now, and the first
-            // switch is in the one after it: with either the page is at its
-            // very top.
+            // The first block says what is true right now, and the one
+            // switch and the fold stand right under it: with any of them the
+            // page is at its very top.
             Some(0 | 1) => self.scroll.set_offset(point(px(0.), px(0.))),
+            Some(_) if matches!(stop, Stop::Open | Stop::Details) => {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            }
             Some(block) => self.scroll.scroll_to_item(*block),
             None => {}
         }

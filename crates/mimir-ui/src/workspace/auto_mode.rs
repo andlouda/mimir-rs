@@ -233,7 +233,8 @@ impl Workspace {
             cx.notify();
         }
         // A bar that asks to switch it on goes with it.
-        let asks_for_it = matches!(self.lift_asked(), Some(Widening::AutoMode { .. }));
+        let asks_for_it = matches!(self.lift_asked(), Some(Widening::AutoMode { .. }))
+            || self.lift_asks_to_open();
         if asks_for_it {
             self.drop_lift(cx);
         }

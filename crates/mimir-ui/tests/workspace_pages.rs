@@ -811,6 +811,11 @@ fn a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here(cx: &mut 
     use mimir_ui::ai_page::AiPageEvent;
     let mut setup = open(cx);
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    // Folded in are all but the one switch; the window is made tall enough
+    // for what comes out.
+    assert!(setup.cx.debug_bounds("ai-access").is_none());
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
+    unfold_ai(&mut setup);
     let events = told(&mut setup);
 
     press(&mut setup, "ai-access");
@@ -847,6 +852,7 @@ fn copy_on_the_page_about_ai_puts_the_command_into_the_clipboard(cx: &mut TestAp
     // The page is long; the window is made tall enough to show the command.
     setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
     setup.cx.run_until_parked();
+    unfold_ai(&mut setup);
 
     press(&mut setup, "ai-copy");
 
@@ -1000,8 +1006,8 @@ fn a_pane_is_isolated_in_the_window_and_the_window_says_so(cx: &mut TestAppConte
     // of the label).
     let tags_2 = sidebar_tags_of(&mut setup, 2);
     let tags_1 = sidebar_tags_of(&mut setup, 1);
-    assert!(tags_2.iter().any(|tag| tag == "isolated"), "{tags_2:?}");
-    assert!(!tags_1.iter().any(|tag| tag == "isolated"), "{tags_1:?}");
+    assert!(tags_2.iter().any(|tag| tag == ISOLATED_TAG), "{tags_2:?}");
+    assert!(!tags_1.iter().any(|tag| tag == ISOLATED_TAG), "{tags_1:?}");
     // The gate is still told that the pane exists: it has to count it.
     assert_eq!(panes_for_the_gate(&mut setup).len(), 2);
 
@@ -1406,6 +1412,7 @@ fn the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does(cx: &mut 
     setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
     setup.cx.run_until_parked();
     assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
+    unfold_ai(&mut setup);
     setup.core.take();
     let events = told(&mut setup);
     let button = setup.cx.debug_bounds("ai-open-log").unwrap();
@@ -3717,30 +3724,21 @@ fn escape_gives_up_a_drag_in_the_sidebar_and_does_not_reach_the_pane(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pane(
+fn simple_commands_the_core_still_lets_run_are_marked_and_no_key_asks_for_them(
     cx: &mut TestAppContext,
 ) {
-    use mimir_core::access::{DeveloperMode, PaneSite};
-    use mimir_ui::workspace::ToggleSimpleCommands;
+    use mimir_core::access::DeveloperMode;
     let mut setup = open_two(cx);
     let events = told(&mut setup);
 
-    setup.cx.dispatch_action(ToggleSimpleCommands);
-    // Not at one key press: the window asks the user first (finding T2).
-    assert_eq!(decided(&events), []);
-    confirm_lift(&mut setup);
-
-    // The window only asks; the core decides. No mark before it has.
-    assert_eq!(
-        decided(&events),
-        [
-            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 2 }),
-            simple_commands_asked(2, true, PaneSite::Local)
-        ]
-    );
+    // The key it had asks for nothing and switches nothing.
+    setup.cx.simulate_keystrokes("ctrl-shift-x");
+    assert_eq!(*events.borrow(), []);
+    assert_eq!(asked_to_lift(&mut setup), None);
     assert!(painted_at(&mut setup, "pane-simple-2").is_none());
+    setup.core.take();
 
-    // The core says it is on: header, sidebar and the line at the bottom
+    // The core says it is on, from an earlier run: header, sidebar and the line at the bottom
     // say so, for pane 2 only.
     gate_says(&mut setup, &[2], DeveloperMode::default());
     assert!(painted_at(&mut setup, "pane-simple-2").is_some());
@@ -3762,12 +3760,8 @@ fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pan
         .expect("the window says it");
     assert!(said.contains('2'), "{said}");
 
-    // The same key asks to switch it off again.
-    setup.cx.dispatch_action(ToggleSimpleCommands);
-    assert_eq!(
-        events.borrow().last(),
-        Some(&simple_commands_asked(2, false, PaneSite::Local))
-    );
+    // It goes where the core says so; the way to that is on the page "AI"
+    // (`the_page_about_ai_lists_the_panes_…`).
     gate_says(&mut setup, &[], DeveloperMode::default());
     assert!(painted_at(&mut setup, "pane-simple-2").is_none());
     assert!(painted_at(&mut setup, "sidebar-simple-2").is_none());
@@ -3776,47 +3770,10 @@ fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pan
 }
 
 #[gpui::test]
-fn the_context_menu_of_a_pane_switches_simple_ai_commands(cx: &mut TestAppContext) {
-    use mimir_core::access::{DeveloperMode, PaneSite};
-    let mut setup = open_two(cx);
-    let events = told(&mut setup);
-    let at = setup.grid(1).center();
-    setup
-        .cx
-        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    setup
-        .cx
-        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    let entry = painted_at(&mut setup, "menu-simple-commands").expect("the entry");
-    setup.cx.simulate_click(entry.center(), Modifiers::none());
-    // Not at one click: the window asks the user first (finding T2).
-    assert_eq!(decided(&events), []);
-    confirm_lift(&mut setup);
-
-    assert_eq!(
-        decided(&events),
-        [
-            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 1 }),
-            simple_commands_asked(1, true, PaneSite::Local)
-        ]
-    );
-    // The pane's view knows what the core said, for the words of its menu.
-    gate_says(&mut setup, &[1], DeveloperMode::default());
-    let told_view = setup.workspace.read_with(setup.cx, |workspace, cx| {
-        workspace
-            .pane_view(PaneId(1))
-            .expect("the pane")
-            .read(cx)
-            .simple_commands_unasked()
-    });
-    assert!(told_view);
-}
-
-#[gpui::test]
-fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
+fn the_overview_shows_where_simple_commands_still_run_and_has_no_key_for_it(
     cx: &mut TestAppContext,
 ) {
-    use mimir_core::access::{DeveloperMode, PaneSite};
+    use mimir_core::access::DeveloperMode;
     use mimir_ui::overview_page::PaneMark;
     let mut setup = open_two(cx);
     gate_says(&mut setup, &[2], DeveloperMode::default());
@@ -3841,26 +3798,19 @@ fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
         Some(vec![PaneMark::SimpleCommandsUnasked])
     );
 
-    // The cursor stands on the first row: the key asks for pane 1, and
-    // the window asks the user first (finding T2).
-    setup.cx.simulate_keystrokes("ctrl-shift-x");
-    assert_eq!(decided(&events), []);
-    confirm_lift(&mut setup);
-    assert_eq!(
-        decided(&events),
-        [
-            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 1 }),
-            simple_commands_asked(1, true, PaneSite::Local)
-        ]
-    );
-    // The page stays, with the keyboard.
+    // Its key is gone (31 December 2026): on neither row does it ask or
+    // switch anything, and the page stays with the keyboard.
+    setup.cx.simulate_keystrokes("ctrl-shift-x down ctrl-shift-x");
+    assert_eq!(*events.borrow(), []);
+    assert_eq!(asked_to_lift(&mut setup), None);
     assert!(overview_has_keyboard(&mut setup));
-    // On the row of pane 2 it asks to switch it off.
-    setup.cx.simulate_keystrokes("down ctrl-shift-x");
-    assert_eq!(
-        events.borrow().last(),
-        Some(&simple_commands_asked(2, false, PaneSite::Local))
-    );
+}
+
+/// What the bar at the bottom asks about, if it stands.
+fn asked_to_lift(setup: &mut Setup) -> Option<mimir_core::access::Widening> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_asked())
 }
 
 #[gpui::test]
@@ -4583,6 +4533,7 @@ fn the_page_about_ai_lists_the_panes_and_its_switches_do_what_the_keys_do(cx: &m
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough for all of it.
     setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
+    unfold_ai(&mut setup);
     assert_eq!(
         pane_rows_of(&mut setup),
         [
@@ -4596,7 +4547,9 @@ fn the_page_about_ai_lists_the_panes_and_its_switches_do_what_the_keys_do(cx: &m
     press(&mut setup, "ai-pane-1-isolated");
     assert_eq!(isolated(&mut setup), [1]);
     assert_eq!(pane_rows_of(&mut setup)[0].1, PaneReach::Isolated);
-    // The other switch only asks the gate, as the key does.
+    // Where simple commands still run unasked the row has the way back, and
+    // only asks the gate. Nowhere is there a way on (31 December 2026).
+    assert!(painted_at(&mut setup, "ai-pane-1-simple").is_none());
     press(&mut setup, "ai-pane-2-simple");
     assert_eq!(
         *events.borrow(),
@@ -4611,35 +4564,11 @@ fn the_page_about_ai_lists_the_panes_and_its_switches_do_what_the_keys_do(cx: &m
     assert!(pane_rows_of(&mut setup)[1].2, "until the gate says it");
     gate_says(&mut setup, &[], DeveloperMode::default());
     assert!(!pane_rows_of(&mut setup)[1].2);
+    assert!(painted_at(&mut setup, "ai-pane-2-simple").is_none());
 
     // A pane that is gone is listed no longer.
     setup.event(Event::PaneClosed { pane: PaneId(1) });
     assert_eq!(pane_rows_of(&mut setup).len(), 1);
-}
-
-#[gpui::test]
-fn a_locked_vault_is_said_where_simple_commands_would_be_switched_on(cx: &mut TestAppContext) {
-    use mimir_ui::workspace::ToggleSimpleCommands;
-    let mut setup = open_two(cx);
-    let locked = mimir_ui::ai_page::AiState {
-        seals: Some(mimir_core::seal::SealState::Locked),
-        ..access_on()
-    };
-    setup.workspace.update(setup.cx, |workspace, cx| {
-        workspace.set_ai_state(locked, 1_766_160_000_000, cx)
-    });
-    let events = told(&mut setup);
-
-    setup.cx.dispatch_action(ToggleSimpleCommands);
-
-    assert_eq!(*events.borrow(), [], "the gate would refuse it");
-    let said = setup
-        .workspace
-        .read_with(setup.cx, |workspace, _| {
-            workspace.notice().map(str::to_owned)
-        })
-        .expect("the window says why");
-    assert!(said.contains("vault"), "{said}");
 }
 
 // The highest level of a pane (docs/SPEC.md, "Höchste Stufe je Pane").
@@ -4710,6 +4639,7 @@ fn a_level_chosen_on_the_page_is_the_gates_to_set_and_raising_one_needs_the_open
     gate_says_levels(&mut setup, &[(2, Level::Navigate)], Some(SealState::Locked));
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
+    unfold_ai(&mut setup);
     let events = told(&mut setup);
 
     // Lowering never waits for the vault.

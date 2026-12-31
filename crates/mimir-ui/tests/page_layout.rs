@@ -366,9 +366,8 @@ fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {
     assert!(jumped.top() < top.top(), "{jumped:?}, before {top:?}");
     cx.simulate_keystrokes("tab");
     let main = bounds(cx, "ai-main");
-    // The first stop there: the actions for all levels stand before level 1
-    // (30 December 2026).
-    let first = bounds(cx, "ai-levels-all-on");
+    // The first stop there: the no for all levels.
+    let first = bounds(cx, "ai-levels-all-off");
     assert!(
         first.top() >= main.top() && first.bottom() <= main.bottom(),
         "{first:?} in {main:?}"
@@ -378,9 +377,14 @@ fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {
         access.top() < main.top(),
         "{access:?}: Tab went to the start"
     );
-    // One back is the main switch, at the top of the page.
+    // One back is the main switch, in view again. It stood at the top of the
+    // page before the one switch did (31 December 2026).
     cx.simulate_keystrokes("shift-tab");
-    assert_eq!(bounds(cx, "ai-access"), top);
+    let access = bounds(cx, "ai-access");
+    assert!(
+        access.top() >= main.top() && access.bottom() <= main.bottom(),
+        "{access:?} in {main:?}"
+    );
 }
 
 /// Block U1. Fails when the keyboard stays on a switch that a jump scrolled
@@ -399,11 +403,12 @@ fn enter_after_a_jump_presses_nothing_that_was_left_behind(cx: &mut TestAppConte
     });
     let mut pressed = 0;
     for way in ["key", "list"] {
-        // On the main switch: Enter presses it.
+        // On the main switch, behind the one switch and the fold: Enter
+        // presses it.
         cx.focus(&page);
         resize(cx, SECTIONS_FROM + 100., LOW);
         cx.simulate_keystrokes("ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup");
-        cx.simulate_keystrokes("tab tab enter");
+        cx.simulate_keystrokes("tab tab tab enter");
         pressed += 1;
         assert_eq!(seen.borrow().len(), pressed, "{way}: {:?}", seen.borrow());
         if way == "key" {
