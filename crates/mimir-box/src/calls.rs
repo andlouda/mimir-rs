@@ -22,6 +22,7 @@ use rustix::fs::OFlags;
 
 use crate::binds::Stand;
 use crate::files::address_through;
+use crate::hand::{Hand, Handed, Job};
 use crate::members::said_in;
 use crate::message::{address_at, errno, Sent, MESSAGE};
 use crate::reach::{self, About, Around, Place, Verdict};
@@ -322,7 +323,10 @@ impl Call {
         let made = if connects {
             self.connect(instead.as_deref())
         } else {
-            match self.send(instead.as_deref(), listener) {
+            // A message through a file is the outer process's own to send:
+            // the hand opens no path.
+            let hand = through.is_none().then_some(&around.hand);
+            match self.send(instead.as_deref(), listener, hand) {
                 Sending::Over(answer) => Outcome::Done(answer),
                 Sending::Gone => Outcome::Gone,
                 Sending::More => Outcome::Waits(Box::new(self), Reason::Time(Duration::ZERO)),
@@ -427,8 +431,24 @@ impl Call {
 
     /// Sends what is left, to `instead` where that is another address than the
     /// one that was written.
-    fn send(&mut self, instead: Option<&[u8]>, listener: BorrowedFd<'_>) -> Sending {
+    ///
+    /// Over a socket of this machine the `hand` of the box makes the call,
+    /// where there is one, so that whoever receives hears who sent
+    /// (`crate::hand`). It gets what this process would have sent with: the
+    /// same descriptor, the same address, the bytes that were just read.
+    /// Where it does not take a message, this process sends it as ever.
+    fn send(
+        &mut self,
+        instead: Option<&[u8]>,
+        listener: BorrowedFd<'_>,
+        hand: Option<&Hand>,
+    ) -> Sending {
         let is_a_stream = self.about.kind == libc::SOCK_STREAM;
+        let hand = hand.filter(|_| self.about.domain == libc::AF_UNIX);
+        // Who sends, by its number in the box. Asked before the first look
+        // below at whether the call still waits: so it is the number of who
+        // asked, and stays that for as long as the call waits.
+        let sender = hand.and_then(|hand| Some((hand, hand.number_of(self.process)?)));
         let What::Send(sent) = &mut self.what else {
             return Sending::Over(Err(libc::EACCES));
         };
@@ -457,7 +477,23 @@ impl Call {
                 all_flags & !libc::MSG_OOB
             };
             let address = instead.or(sent.address.as_deref());
-            match sys::send(self.socket.as_fd(), &bytes, flags, address, &sent.beside) {
+            let handed = sender.map_or(Handed::NotTaken, |(hand, sender)| {
+                hand.send(&Job {
+                    socket: self.socket.as_fd(),
+                    bytes: &bytes,
+                    flags,
+                    to: address,
+                    carried: &sent.carried,
+                    sender,
+                })
+            });
+            let went = match handed {
+                Handed::Went(went) => went.map_err(io::Error::from_raw_os_error),
+                Handed::NotTaken => {
+                    sys::send(self.socket.as_fd(), &bytes, flags, address, &sent.beside)
+                }
+            };
+            match went {
                 Ok(went) => {
                     sent.gone += went;
                     // What goes beside the bytes has gone with the first.

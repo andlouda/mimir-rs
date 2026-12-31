@@ -9,8 +9,10 @@ rust-version.workspace = true
 # Only `signalfd` and `sigprocmask` with their two helpers, which `rustix`
 # does not offer publicly (docs/VERSIONS.md).
 libc.workspace = true
-# The features the box needs beyond those of the workspace.
-rustix = { workspace = true, features = ["event", "mount", "pipe", "pty", "thread"] }
+# The features the box needs beyond those of the workspace. `net` for the
+# hand in the box (`src/hand.rs`): a pair of sockets, and messages with
+# descriptors and with the sender beside them.
+rustix = { workspace = true, features = ["event", "mount", "net", "pipe", "pty", "thread"] }
 
 # Not the lints of the workspace: those forbid `unsafe` with no way around.
 # Here it is denied, and one file (`src/sys.rs`) allows it, with a reason at

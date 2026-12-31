@@ -19,14 +19,14 @@ use crate::sys;
 const PIECE: usize = 256 << 10;
 /// The longest single message. The kernel's own bound is the room of the
 /// socket, a few hundred thousand bytes on an ordinary machine.
-const LONGEST_MESSAGE: usize = 1 << 20;
+pub(crate) const LONGEST_MESSAGE: usize = 1 << 20;
 /// The most the kernel takes in one call, whatever is asked
 /// (`MAX_RW_COUNT`): of a longer one it says that this much went.
 const MOST_IN_ONE_CALL: usize = 0x7fff_f000;
 /// The most a call carries beside its bytes.
 const MOST_BESIDE: usize = 64 << 10;
 /// The most descriptors that go with a message, as the kernel has it.
-const MOST_CARRIED: usize = 253;
+pub(crate) const MOST_CARRIED: usize = 253;
 /// The most parts one message is made of, as the kernel has it.
 const MOST_PARTS: usize = 1024;
 /// The longest address there is.
@@ -272,6 +272,10 @@ impl Sent {
 /// whoever makes the call: the outer process, and its user and group. So the
 /// record says no more than none would, and nothing of what the program wrote
 /// in it is believed.
+///
+/// Where the hand of the box makes the call (`crate::hand`), this record is
+/// not handed on at all: the hand writes one of its own, with the number the
+/// kernel has for who asked. The check here holds for both.
 fn as_the_kernel_says(said: &[u8], own_number: Option<u32>) -> Result<[u8; 12], i32> {
     let number = number_at(said, 0).filter(|_| said.len() == 12);
     let number = number.ok_or(libc::EINVAL)?;

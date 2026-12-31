@@ -108,16 +108,18 @@ fn start_with(
 
 /// Starts the first process inside the box. `enter` is done in it before it
 /// becomes the program: there it still has the rights over the new
-/// namespaces, and afterwards no more.
+/// namespaces, and afterwards only the one `enter` keeps for its hand
+/// (`crate::walls::enter`, `crate::hand`).
 ///
 /// `kept` stay open in it under their numbers: the two ends through which it
-/// hands the guard over (`crate::guard`). Everything else this process has
+/// hands the guard over (`crate::guard`), and the end through which its hand
+/// hears the outer process (`crate::hand`). Everything else this process has
 /// open is closed there.
 pub(crate) fn start_first(
     command: &mut Command,
     enter: fn() -> Result<(), (u8, Errno)>,
     told: OwnedFd,
-    kept: [OwnedFd; 2],
+    kept: Vec<OwnedFd>,
 ) -> io::Result<Child> {
     start_with(command, move || {
         for one in &kept {
@@ -227,12 +229,37 @@ fn set_of(which: &[Signal]) -> libc::sigset_t {
 fn hold_back(which: &[Signal], how: libc::c_int) -> io::Result<()> {
     let set = set_of(which);
     // SAFETY: `set` is whole and lives through the call; the old set is not
-    // asked for. This process has one thread, for which `sigprocmask` is
-    // defined.
+    // asked for. The outer process has one thread here, for which
+    // `sigprocmask` is defined. The first process inside has its hand beside
+    // the thread that calls (`crate::hand`): there the call changes the
+    // calling thread alone, as on every Linux (`sigprocmask(2)`, "C
+    // library/kernel differences"), and the hand holds every signal back
+    // itself.
     if unsafe { libc::sigprocmask(how, &set, std::ptr::null_mut()) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+/// Holds every signal back for the thread that calls, and for no other: the
+/// hand of a box (`crate::hand`) takes none, so that each one is read by the
+/// first thread of its process.
+pub(crate) fn hold_back_everything() -> io::Result<()> {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigfillset` writes the whole set and cannot fail with a valid
+    // pointer; the set is whole by the second call and lives through it, and
+    // the old one is not asked for. `pthread_sigmask` changes the calling
+    // thread alone.
+    let failed = unsafe {
+        libc::sigfillset(set.as_mut_ptr());
+        libc::pthread_sigmask(libc::SIG_SETMASK, set.as_ptr(), std::ptr::null_mut())
+    };
+    if failed == 0 {
+        Ok(())
+    } else {
+        // It returns the number of the error, and sets none.
+        Err(io::Error::from_raw_os_error(failed))
     }
 }
 

@@ -32,6 +32,7 @@ use rustix::mount::{
 };
 use rustix::pty::OpenptFlags;
 use rustix::rand::GetRandomFlags;
+use rustix::thread::CapabilitySet;
 
 use crate::other_ways::Mounts;
 use crate::plan::{Hide, Laid, Laying, LetIn, Own, Plan};
@@ -735,6 +736,10 @@ fn open_terminal() -> io::Result<(OwnedFd, OwnedFd)> {
 /// processes of this box. From here on it gains no right, and it goes when
 /// the outer process goes.
 ///
+/// Of the rights it has over the box it keeps one over the `exec` that
+/// follows ([`keep_one_right`]), for its hand. Every other one ends there, as
+/// before.
+///
 /// Runs between `fork` and `exec`: system calls only. A failure says which
 /// step it was.
 pub(crate) fn enter() -> Result<(), (u8, Errno)> {
@@ -747,5 +752,21 @@ pub(crate) fn enter() -> Result<(), (u8, Errno)> {
     mount(c"proc", c"/proc", c"proc", INERT, None::<&CStr>).map_err(at(Step::Proc))?;
     // Away from the terminal of the pane.
     rustix::process::setsid().map_err(at(Step::Start))?;
-    rustix::thread::set_no_new_privs(true).map_err(at(Step::Start))
+    rustix::thread::set_no_new_privs(true).map_err(at(Step::Start))?;
+    keep_one_right().map_err(at(Step::Guard))
+}
+
+/// Keeps the right to name who sent a message (`CAP_SYS_ADMIN` over the
+/// namespaces of the box, `unix(7)`) over the `exec` that follows: only what
+/// a process hands on by itself outlasts one (`capabilities(7)`, the ambient
+/// set). The first process inside leaves it to one thread, its hand, and
+/// gives it up in the thread that starts the program before anything is
+/// started (`crate::hand::begin_inside`).
+///
+/// System calls only.
+fn keep_one_right() -> Result<(), Errno> {
+    let mut sets = rustix::thread::capabilities(None)?;
+    sets.inheritable |= CapabilitySet::SYS_ADMIN;
+    rustix::thread::set_capabilities(None, sets)?;
+    rustix::thread::configure_capability_in_ambient_set(CapabilitySet::SYS_ADMIN, true)
 }

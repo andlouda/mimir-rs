@@ -22,7 +22,9 @@
 //! got later) is the guard's ([`guard`]): a filter over the first process
 //! inside and everything below it ([`filter`]), answered by the outer
 //! process, which judges ([`reach`], [`ports`], [`files`], [`members`]) and
-//! makes the call itself ([`calls`], with [`message`] and [`binds`]).
+//! makes the call itself ([`calls`], with [`message`] and [`binds`]). A
+//! message over a socket of this machine it has sent by a thread of the first
+//! process inside, so that whoever receives hears who sent ([`hand`]).
 //!
 //! This crate knows no path of Mimir's and no text for the user: which places
 //! are hidden is the caller's to say ([`Plan`]), and so is the sentence.
@@ -30,6 +32,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
@@ -42,6 +45,7 @@ mod calls;
 mod files;
 mod filter;
 mod guard;
+mod hand;
 mod left_behind;
 mod members;
 mod message;
@@ -289,9 +293,14 @@ fn start_inside(
     let (Some(words), Some(kept)) = (hand_over.words(), hand_over.theirs.take()) else {
         return Err(at_guard(io::ErrorKind::InvalidData.into()));
     };
+    // The pair through which the hand inside hears this process: who sent a
+    // message is then true in the box (`hand`).
+    let (hand, hears) = hand::pair().map_err(at_guard)?;
+    let mut kept = Vec::from(kept);
     let mut command = Command::new("/proc/self/exe");
     command
         .env(guard::HANDED, words)
+        .env(hand::HANDED, hears.as_raw_fd().to_string())
         .arg0("mimir")
         .args(&job.first)
         .arg(directory)
@@ -306,6 +315,9 @@ fn start_inside(
     // afterwards this one can begin no other (`sys::leave_the_numbers`).
     let stem = guard::Stem::begin().map_err(at_guard)?;
     sys::leave_the_numbers().map_err(|error| Refused::at(Step::Namespaces, error))?;
+    // This process's copy of the end inside goes with the command, like the
+    // others: the hand then hears when the outer process is gone.
+    kept.push(hears);
     let started = sys::start_first(&mut command, walls::enter, tells, kept);
     // With the command go this process's copies of the terminal inside, so
     // that its end is heard, and of the pipe.
@@ -322,7 +334,11 @@ fn start_inside(
     // first one inside waits for it. Without it there is no box.
     let guarded = hand_over.take(child.id()).and_then(|taken| {
         let by_name = job.plan.by_name.clone();
-        taken.go_on(reach::Around::of(child.id(), laid, by_name)?, stem)
+        let mut around = reach::Around::of(child.id(), laid, by_name)?;
+        // Asked while the first one inside stands still, like everything
+        // else that is known of the box.
+        around.hand = hand::Hand::of(child.id(), hand);
+        taken.go_on(around, stem)
     });
     match guarded {
         Ok(watch) => Ok((child, watch)),
@@ -339,8 +355,20 @@ fn start_inside(
 /// So a machine on which the guard does not come about is known before a pane
 /// is to open in a box.
 pub fn end_inside() -> Result<u8, Refused> {
-    guard::raise().map_err(|error| Refused::at(Step::Guard, error))?;
+    stand_under_the_guard()?;
     Ok(0)
+}
+
+/// What every first process inside does before anything else. It begins its
+/// hand and gives up, in this thread, the one right it was started with
+/// ([`hand::begin_inside`]): what this thread starts has no right over the
+/// box, as ever. Then it puts the filter over this thread and hands the guard
+/// over ([`guard::raise`]). The hand is another thread, begun before the
+/// filter: it is not under it, and it starts nothing.
+fn stand_under_the_guard() -> Result<(), Refused> {
+    let at_guard = |error: io::Error| Refused::at(Step::Guard, error);
+    hand::begin_inside().map_err(at_guard)?;
+    guard::raise().map_err(at_guard)
 }
 
 /// What the first process inside does: it starts the program in
@@ -359,9 +387,10 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
             io::ErrorKind::InvalidInput.into(),
         ));
     };
-    // Before anything else: from here on this process, and everything it
-    // starts, reaches only what the outer process allows (`guard`).
-    guard::raise().map_err(|error| Refused::at(Step::Guard, error))?;
+    // Before anything else: from here on this thread, and everything it
+    // starts, has no right over the box and reaches only what the outer
+    // process allows (`guard`).
+    stand_under_the_guard()?;
     // Nobody in the box attaches to this process: it could be made to forget
     // that it ends with the outer one. The mark goes with `exec`, so the
     // program can be looked into as anywhere.
@@ -376,7 +405,10 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
     let _ = std::env::set_current_dir(directory)
         .or_else(|error| home.map_or(Err(error), std::env::set_current_dir));
     let mut command = Command::new(name);
-    command.args(arguments).env_remove(guard::HANDED);
+    command
+        .args(arguments)
+        .env_remove(guard::HANDED)
+        .env_remove(hand::HANDED);
     let child = sys::start_on_its_terminal(&mut command, &HANDED_ON)
         .map_err(|error| Refused::at(Step::Program, error))?;
     let child = i32::try_from(child.id())
