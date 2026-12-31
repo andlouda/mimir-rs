@@ -1093,3 +1093,20 @@ Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rech
 - Mimirs Hook fragt (`rm`): Enter und Text des Clients fragen; nach dem eigenen Enter des Nutzers geht das nächste wieder durch. Eine Frage des Agenten selbst hält nichts auf.
 
 **Entscheidung:** 700 ms und 120 ms bleiben. Nicht probiert: eine langsame Leitung, ein echter Host, ein echter Agent mit Anmeldung, eine Verbindung, die mitten im Aufruf abreißt (nur im Test).
+
+## Echtes Claude Code ohne Konto, und wann sein Dialog steht (1. Januar 2027)
+
+**Aufbau.** Claude Code 2.1.358 (eine Kopie des Programms in einem eigenen Home) gegen eine nachgemachte Messages-Schnittstelle auf `127.0.0.1` (`target/m2/pipe-l12/hand/fakeapi.py`): Auf "RUN …" antwortet sie mit einem Aufruf von `Bash`. Kein Konto, kein Schlüssel, nichts geht nach außen. Mimir im Testmodus unter einem unsichtbaren X11, Hooks über die Seite "Hooks" eingerichtet, ein KI-Client über `mimir mcp`. Dasselbe auf einem Test-`sshd`, dessen Weg jedes Stück 0,3 s aufhält.
+
+**Beobachtet.**
+
+- Text und Enter eines Clients kommen an, hier und auf dem Host mit tmux. Über den langsamen Weg dauert ein Aufruf etwa zwölf Sekunden.
+- Den eigenen Dialog des Agenten ("Do you want to create new.txt?") beantwortet das Enter eines Clients ohne Frage.
+- Claude Code startet in einem Verzeichnis mit Zeilenvorschub im Namen und nennt es so in `cwd`. Der Hook fragt dann, ohne dass Mimir von einer Prüfung hört; im Protokoll steht nur sein letztes Wort.
+- **Der Dialog steht, während der Hook `PermissionRequest` noch läuft.** Mit einem Hook, der sechs Sekunden wartet, war er nach einer Sekunde zu sehen. Auf dem Host lagen zwischen `PreToolUse` und `PermissionRequest` im Protokoll 1,1 s.
+- Kein Enter eines Clients beantwortete eine Frage von Mimirs Hook: Verzeichnis mit Zeilenvorschub, Aufruf über 64 KiB, angehaltenes Mimir (`mimir_late`), Ersetzen des Hooks selbst, Host ohne gehörte Prüfung. **Eine Ausnahme**, in der Spezifikation genannt: Wird der Hook getötet, nachdem der Kern "keine Entscheidung" gezählt hat, geht das Enter durch.
+- "Stufe des Panes senken", "Stufe des Clients senken", "Client entfernen" und "Trennen", geklickt, als der Text schon auf dem Schirm des Hosts stand: In allen vier Fällen kam kein Enter an, der zweite Eintrag im Protokoll sagt "abgelehnt".
+
+**Kosten der Zeile, mit der der Hook sein letztes Wort sagt.** Je 60 Aufrufe in einem Pane, abwechselnd, Testbau, Hook vorher gegen nachher: `rm -rf x` (fragt) Median 13,8 gegen 17,0 ms, 90 % unter 22 und 28 ms. `ls` (keine Zeile) 11,7 gegen 13,5 ms, 90 % unter 28 und 26 ms, also etwa die Streuung der Messung.
+
+**Entscheidung.** Auf Hosts mit prüfenden Hooks hält der Beginn eines geprüften Aufrufs das Enter eines Clients (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas").
