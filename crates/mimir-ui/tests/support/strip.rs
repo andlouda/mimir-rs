@@ -149,7 +149,12 @@ fn fills_in(setup: &mut Setup, within: Bounds<Pixels>) -> Vec<Hsla> {
             .painted_quads()
             .iter()
             .filter_map(|quad| {
-                let filled = quad.bounds.map(|value| Pixels::from(value.0 / scale));
+                // What of it is seen: GPUI paints a line at one edge as the whole
+                // rectangle behind a mask.
+                let filled = quad
+                    .bounds
+                    .intersect(&quad.content_mask.bounds)
+                    .map(|value| Pixels::from(value.0 / scale));
                 let inside = filled.left() >= within.left() - slack
                     && filled.right() <= within.right() + slack
                     && filled.top() >= within.top() - slack

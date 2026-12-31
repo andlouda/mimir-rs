@@ -239,10 +239,18 @@ fn a_slot_that_just_got_another_tab_takes_no_click(cx: &mut TestAppContext) {
     let first = slot_of(&mut setup, 1).expect("a slot").center();
     assert_eq!(setup.active(), Some(PaneId(3)));
 
-    // The agent of pane 1 ends: the tab of pane 2 stands where it stood.
-    agents(&mut setup, vec![hooked_in(2, AgentState::Working)]);
-    let moved = slot_of(&mut setup, 2).expect("a slot");
-    assert!(moved.contains(&first), "pane 2 took the first slot");
+    // The agent of pane 1 ends: the tab of pane 2 stands where it stood. In
+    // small steps, so that the click comes right after the picture that moved
+    // it and not at the end of a whole round.
+    *setup.core.states.borrow_mut() = vec![hooked_in(2, AgentState::Working)];
+    let step = Duration::from_millis(10);
+    let mut steps = 0;
+    while !slot_of(&mut setup, 2).is_some_and(|slot| slot.contains(&first)) {
+        assert!(steps < 500, "pane 2 never took the first slot");
+        steps += 1;
+        setup.cx.executor().advance_clock(step);
+        setup.cx.run_until_parked();
+    }
 
     setup.cx.simulate_click(first, Modifiers::none());
     setup.cx.run_until_parked();
@@ -446,10 +454,7 @@ fn at_rest_the_strip_fills_nothing_but_the_tab_of_the_pane_with_the_keyboard(
             fill_background: false,
         })
     });
-    setup
-        .workspace
-        .update(setup.cx, |_, cx: &mut gpui::Context<Workspace>| cx.notify());
-    setup.cx.run_until_parked();
+    redraw(&mut setup);
     let fills = fills_in(&mut setup, strip);
     assert!(!fills.is_empty(), "the tab of pane 2 is raised");
     assert!(
