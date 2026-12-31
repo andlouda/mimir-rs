@@ -570,6 +570,7 @@ fn the_least_width_is_the_same_whatever_the_sidebar_shows(cx: &mut TestAppContex
             "tag.server",
             "tag.isolated",
             "tag.withheld",
+            "tag.unchecked",
             "tag.simple_unasked",
             "tag.auto_mode",
         ] {

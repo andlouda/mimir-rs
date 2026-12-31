@@ -562,8 +562,9 @@ pub enum WorkspaceEvent {
         profile: Option<String>,
         session: String,
     },
-    /// The vault was opened or locked: what its seals let through is to be
-    /// read anew (`docs/SPEC.md`, "Siegel über Einträge").
+    /// The vault was opened, locked or changed (another format, another
+    /// key, a way more or less, its seals made anew): what its seals let
+    /// through is to be read anew (`docs/SPEC.md`, "Siegel über Einträge").
     VaultChanged,
 }
 
@@ -1887,8 +1888,10 @@ impl Workspace {
         }
         // The marks of the panes a seal keeps back follow at once: opening
         // the vault takes them away without a restart.
-        // So do those of the panes isolated in another window.
+        // So do those of the panes isolated in another window. What the mark
+        // says hangs on the state of the vault as well (`withheld_mark`).
         let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes
+            || self.ai_state.seals != state.seals
             || self.ai_state.isolated_elsewhere != state.isolated_elsewhere;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
         if before.levels_wait.is_some() && state.levels_wait.is_none() {
@@ -4768,8 +4771,11 @@ impl Workspace {
                 proof: proof.clone(),
             },
         };
+        // Whether what the seals let through may be another afterwards, also
+        // where the vault is as open or as locked as before.
+        let changes_vault = event.changes_vault();
         // Made anew, the seals let through what the user confirms from now
-        // on: the page "AI" reads them anew.
+        // on: the page says so.
         let seals_anew = matches!(event, VaultPageEvent::SealsAnewRequested { .. });
         let response = self.client.send(request);
         cx.spawn_in(window, async move |this, cx| {
@@ -4876,13 +4882,11 @@ impl Workspace {
                         this.load_profiles(window, cx);
                         None
                     }
-                    // The seals are made anew: the page says so, and what
-                    // they let through is read anew for the page "AI".
+                    // The seals are made anew: the page says so.
                     Response::Done if seals_anew => {
                         if let Some((page, _)) = &this.vault {
                             page.update(cx, |page, cx| page.seals_made_anew(cx));
                         }
-                        cx.emit(WorkspaceEvent::VaultChanged);
                         this.load_profiles(window, cx);
                         None
                     }
@@ -4892,6 +4896,13 @@ impl Workspace {
                         None
                     }
                 };
+                // The one place that says so for everything the page asked
+                // for: the marks of the panes and the page "AI" are read
+                // anew. `load_profiles` says it only where the vault went
+                // from open to locked or back.
+                if changes_vault && refusal.is_none() {
+                    cx.emit(WorkspaceEvent::VaultChanged);
+                }
                 // A wrong master password, or one not tried yet, changes
                 // how long the next one waits: the page reads it again.
                 // Every other answer that changes the vault reads the state
@@ -6420,9 +6431,8 @@ impl Workspace {
             .contains(&pane)
             .then(tags::isolated_tag)
             .or_else(|| self.isolated_elsewhere_tag(pane));
-        // Kept back by a seal until the vault is open: a mark of its own,
-        // never the user's isolation.
-        let withheld = self.is_withheld(pane).then(tags::withheld_tag);
+        // Kept back by a seal: a mark of its own, never the user's isolation.
+        let withheld = self.withheld_mark(pane);
         // Where no AI comes at all, a level says nothing.
         let reached = server.is_none() && isolated.is_none() && withheld.is_none();
         let level = self
@@ -7932,7 +7942,7 @@ impl Workspace {
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(isolated))
             .chain(self.isolated_elsewhere_tag(pane))
-            .chain(self.is_withheld(pane).then(tags::withheld_tag))
+            .chain(self.withheld_mark(pane))
     }
 
     /// Whether the header of an isolated pane is too narrow for the word
