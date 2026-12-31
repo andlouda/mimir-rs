@@ -1458,6 +1458,32 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// Seen in the built program on 31 December 2026: "anderswo isol…". The
+    /// production change this fails for: a mark, or the column, being changed
+    /// so that one mark alone does not fit. A cell is half an indent.
+    #[test]
+    fn every_single_mark_fits_the_column_of_the_state() {
+        let marks = [
+            "open",
+            "minimized",
+            "isolated",
+            "isolated_elsewhere",
+            "simple_unasked",
+            "auto_mode",
+            "server",
+            "ended",
+            "unreachable",
+            "failed",
+        ];
+        for mark in marks {
+            for language in ["de", "en"] {
+                let says = crate::text(&format!("overview.state_{mark}"), language);
+                let room = says.chars().count() as f32 * INDENT / 2.;
+                assert!(room <= STATE_WIDTH, "{language}: {says}");
+            }
+        }
+    }
     use mimir_proto::WaitsFor;
 
     fn shell(pane: u64, label: &str, directory: Option<&str>) -> PaneFacts {
