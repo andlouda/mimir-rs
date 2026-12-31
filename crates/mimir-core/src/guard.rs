@@ -56,9 +56,10 @@ pub use own_rules::{
 };
 
 pub use mimir_judge::call::{
-    auto_leaves_out, hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar,
-    Call, Decision, Verdict, DIRECTORY, HOME, HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD,
-    MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
+    asked_line, auto_leaves_out, hook_output, is_directory, judged_fields, reason, verdict,
+    verdict_only_bar, Call, Decision, Verdict, ASKED, DIRECTORY, HOME, HOOKS_FOLLOW_AUTO_MODE,
+    MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE,
+    PLACED_VERSION, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -395,6 +396,51 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         .at_homes(homes.iter().map(String::as_str)),
         mode,
     }
+}
+
+/// The most bytes of a line that says the hook asked ([`read_asked_line`]):
+/// a mark, a word of a rule and the few bytes around them.
+const MAX_ASKED_LINE: usize = 256;
+
+/// What the checking hook says once its last word on a call is a question
+/// ([`asked_line`]): the pane it is about, by its mark, and the rule.
+#[derive(Debug)]
+pub struct AskedLine {
+    /// `None` for a mark that is none: no pane is found for the line.
+    pub mark: Option<PaneMark>,
+    /// One of [`RULES`].
+    pub rule: &'static str,
+}
+
+/// Reads a line (without its line break) as the word of the checking hook
+/// that it has Claude Code ask its user (`docs/SPEC.md`, "Der Agent fragt
+/// gerade selbst etwas"; finding M1 of the review of `d5067bfd..52146341`).
+/// Strict: version 1, the member [`ASKED`] with a rule of [`RULES`], at most
+/// a mark besides, and nothing else. `None` for every other line; the
+/// readers of checks and of events take it then.
+///
+/// Whoever can write to the socket can send such a line. All it does is have
+/// Mimir ask its user once more: it never lets anything through.
+pub fn read_asked_line(line: &[u8]) -> Option<AskedLine> {
+    if line.len() > MAX_ASKED_LINE {
+        return None;
+    }
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
+        return None;
+    };
+    let Some(Value::String(rule)) = fields.remove(ASKED) else {
+        return None;
+    };
+    let rule = RULES.iter().find(|known| **known == rule).copied()?;
+    if fields.remove("v").and_then(|v| v.as_u64()) != Some(1) {
+        return None;
+    }
+    let mark = match fields.remove("mark") {
+        Some(Value::String(mark)) => PaneMark::parse(&mark),
+        Some(_) => return None,
+        None => None,
+    };
+    fields.is_empty().then_some(AskedLine { mark, rule })
 }
 
 /// Whether a line too long to be read begins the way a check does.

@@ -618,6 +618,11 @@ enum Envelope {
         mode: Option<PermissionMode>,
         at_ms: u64,
     },
+    /// The checking hook of an agent in this pane said that its last word on
+    /// a call is a question, with the rule: Claude Code asks its user
+    /// because of Mimir, whoever made the hook ask
+    /// (`hook_server::answer_check`).
+    HookAsked { pane: PaneId, rule: &'static str },
     /// A line of the record of the agents was proven for this pane and is
     /// in the log of hooks: the core keeps what its level lets it keep.
     Record {
@@ -752,6 +757,14 @@ impl CoreLink {
                     at_ms,
                 })
                 .await;
+        }
+    }
+
+    /// Tells the core that the checking hook of the agent of a pane has
+    /// Claude Code ask its user, and by which rule.
+    pub(crate) async fn hook_asked(&self, pane: PaneId, rule: &'static str) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core.send(Envelope::HookAsked { pane, rule }).await;
         }
     }
 
@@ -2386,6 +2399,7 @@ async fn serve(
                     }
                 }
             }
+            Some(Envelope::HookAsked { pane, rule }) => state.hook_asked(pane, rule),
             Some(Envelope::Record {
                 site,
                 pane,
@@ -5673,6 +5687,9 @@ impl State {
         if !self.panes.contains_key(&pane) {
             return None;
         }
+        // For the dialog that may follow: whose question it is
+        // ([`State::own_question_heard`]).
+        self.check_counted(pane, verdict.decision == Decision::None);
         let counts = self
             .check_counts
             .entry(pane)
