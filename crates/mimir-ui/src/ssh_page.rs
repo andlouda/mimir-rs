@@ -1124,7 +1124,7 @@ fn column_width(texts: impl Iterator<Item = usize>, most: usize) -> f32 {
 /// How wide an action with these words is: the words, the room beside them
 /// and the frame, as [`page::button_look`] sets them.
 fn action_width(label: &str) -> f32 {
-    cells(label) as f32 * CELL + 2. * (PAD + OUTLINE)
+    cells(label) as f32 * CELL + page::BUTTON_FRAME
 }
 
 /// The room a row keeps for its actions: enough for the widest of what can

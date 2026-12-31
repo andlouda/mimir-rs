@@ -118,8 +118,8 @@ use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    m, TextSize, INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
-    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    m, TextSize, CONTROL_GAP, INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE,
+    PROSE_SIZE, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
 mod band;

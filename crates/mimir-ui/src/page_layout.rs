@@ -17,7 +17,10 @@
 //! so it is right beside an open sidebar and an open agent panel as well.
 //! The content starts at the left edge at every step: nothing jumps when
 //! the width changes, and the list of the sections does not stand right
-//! beside the sidebar, where two lists would read as one.
+//! beside the sidebar, where two lists would read as one. What stands
+//! beside the content ends at the right edge of the page; how wide each
+//! column is, and where the room of a wide window goes, is one rule for
+//! every page in [`columns`].
 //!
 //! # A page declares its sections
 //!
@@ -36,9 +39,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    actions, canvas, div, point, prelude::*, px, rgb, AnyElement, Canvas, Context, Div, Focusable,
-    KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Size, Stateful,
-    Window,
+    actions, canvas, div, point, prelude::*, px, rgb, Canvas, Context, Div, Focusable, KeyBinding,
+    MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Size, Stateful, Window,
 };
 use rust_i18n::t;
 
@@ -46,8 +48,8 @@ use crate::page::{self, Tone, RAIL_WIDTH, WIDE_FROM};
 use crate::page_parts::{self, Status};
 use crate::shortcuts;
 use crate::theme::{
-    self, m, GAP, INDENT, LINE, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT,
-    TEXT_MUTED, TEXT_SMALL,
+    self, m, CONTROL_CLEAR, GAP, INDENT, LINE, PAD, PAD_SMALL, ROW_HEIGHT, SPACE_APART,
+    SPACE_NEAR, SPACE_TIGHT, SPACE_WIDE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_MUTED, TEXT_SMALL,
 };
 
 actions!(
@@ -67,17 +69,18 @@ const NEXT_KEYS: &str = "ctrl-pagedown";
 const PREVIOUS_KEYS: &str = "ctrl-pageup";
 const EXPLAIN_KEYS: &str = "f1";
 
-// The one scale of room on a page. Each step is at least half as much again
-// as the one before, so that what belongs together is seen and not read.
+// The room on a page, by what it separates: steps of the one scale of the
+// theme ([`crate::theme::space`]), so that what belongs together is seen
+// and not read. What a control gets is named there as well.
 
 /// Between the lines of one entry: its name, its level, what it does.
-pub const LINE_GAP: f32 = PAD_SMALL;
+pub const LINE_GAP: f32 = SPACE_TIGHT;
 /// Between two paragraphs about the same thing.
-pub const PARAGRAPH_GAP: f32 = PAD;
+pub const PARAGRAPH_GAP: f32 = SPACE_NEAR;
 /// Between two entries of a list.
-pub const ENTRY_GAP: f32 = 2. * PAD;
+pub const ENTRY_GAP: f32 = SPACE_APART;
 /// Above the name of a section.
-pub const SECTION_GAP: f32 = 4. * PAD;
+pub const SECTION_GAP: f32 = SPACE_WIDE;
 
 /// The most a line of prose gets wide: about 75 characters.
 pub const READING_WIDTH: f32 = INDENT * 32.;
@@ -502,27 +505,18 @@ pub fn with_keys<P: LaidOut, E: InteractiveElement>(root: E, cx: &mut Context<P>
     }))
 }
 
-/// The part of a page that scrolls, as wide as the room there is and no
-/// wider than its measure. Its blocks are its only children. It sets no
-/// background: a cleared window is black already.
+/// The part of a page that scrolls, as wide as the room the side columns
+/// leave and no wider than its measure ([`columns::main_column`]). Its
+/// blocks are its only children. It sets no background: a cleared window is
+/// black already.
 pub fn main_part(name: &'static str, scroll: &ScrollHandle, measure: f32) -> Stateful<Div> {
-    div()
-        .id(name)
-        .debug_selector(move || name.into())
-        .flex_1()
-        .min_w_0()
+    let part = div().id(name).debug_selector(move || name.into());
+    columns::main_column(part, measure)
         .h_full()
-        .max_w(m(measure))
         .flex()
         .flex_col()
         .overflow_y_scroll()
         .track_scroll(scroll)
-}
-
-/// What stands under the band: the main part, and at its right, one after
-/// the other, what the step of the page puts beside it.
-pub fn body(main: Stateful<Div>, beside: impl IntoIterator<Item = AnyElement>) -> Div {
-    div().flex_1().min_h_0().flex().child(main).children(beside)
 }
 
 /// A block of a page of text and switches: as wide as its measure, never
@@ -554,11 +548,10 @@ pub fn section_list<P: LaidOut>(
     // of a mark, so that the names keep one edge.
     let used = layout.marks_used();
     let marked = !used.is_empty();
-    let mut list = div()
-        .id(name)
-        .debug_selector(move || name.into())
-        .w(m(SECTIONS_WIDTH))
-        .flex_none()
+    // A side column of the page: it ends at the right edge and has the
+    // width of [`columns::SECTIONS`].
+    let list = div().id(name).debug_selector(move || name.into());
+    let mut list = columns::side_column(list, columns::SECTIONS)
         .h_full()
         .px(m(PAD))
         .py(m(2. * PAD))
@@ -660,7 +653,8 @@ pub fn explained<P: LaidOut>(
         .flex_none()
         .flex()
         .flex_col()
-        .gap(m(LINE_GAP))
+        // The button stands clear of the words it belongs to.
+        .gap(m(CONTROL_CLEAR))
         .child(words(if open { whole(text) } else { short }))
         .child(div().flex().child(more_button(name, open, cx)))
 }
@@ -707,6 +701,9 @@ pub fn standing(on: &[String], off: &[String]) -> String {
 
 mod bar;
 pub use bar::section_bar;
+
+pub mod columns;
+pub use columns::body;
 
 #[cfg(test)]
 mod tests;

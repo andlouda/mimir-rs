@@ -24,7 +24,8 @@ impl SettingsPage {
             .flex_wrap()
             .justify_end()
             .items_center()
-            .gap(m(PAD_SMALL))
+            // The sizes are neighbours like any two controls.
+            .gap(m(CONTROL_GAP))
             .child(
                 div()
                     .flex_none()

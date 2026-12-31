@@ -477,16 +477,15 @@ impl SettingsPage {
     fn preset_choices(&self, shown: &Shown, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.presets_focus.is_focused(window);
         let choices = shown.state.choices();
-        let mut row = div()
+        // The room between the presets and around their row is that of every
+        // row of controls.
+        let mut row = page_parts::controls()
             .debug_selector(|| "settings-presets".into())
             .track_focus(&self.presets_focus)
             .key_context(PRESETS_CONTEXT)
             .on_action(cx.listener(Self::previous_preset))
             .on_action(cx.listener(Self::next_preset))
-            .on_action(cx.listener(Self::apply_preset))
-            .flex()
-            .flex_wrap()
-            .gap(m(PAD_SMALL));
+            .on_action(cx.listener(Self::apply_preset));
         for (index, id) in choices.into_iter().enumerate() {
             let is_compared = shown.compared.as_ref() == Some(&id);
             // Where nothing is compared yet the first one has the frame, so
@@ -557,14 +556,10 @@ fn action(name: &'static str, label: String, tone: Tone) -> Stateful<Div> {
     page::long_button_look(button, tone, false)
 }
 
-/// Buttons side by side, wrapping where there is no room.
+/// Buttons side by side, wrapping where there is no room
+/// ([`page_parts::controls`]).
 fn actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
-    div()
-        .py(m(PAD_SMALL))
-        .flex()
-        .flex_wrap()
-        .gap(m(PAD_SMALL))
-        .children(buttons)
+    page_parts::controls().children(buttons)
 }
 
 /// One line of what holds, on its hairline. What differs from the preset has

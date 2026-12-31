@@ -111,6 +111,12 @@
 use gpui::{px, rems, Pixels, Rems, Window};
 use serde::{Deserialize, Serialize};
 
+pub mod space;
+pub use space::{
+    BUTTON_PAD, CONTROL_CLEAR, CONTROL_GAP, HIT_MIN, SPACE_APART, SPACE_NEAR, SPACE_ROOMY,
+    SPACE_TIGHT, SPACE_WIDE,
+};
+
 /// The background of the terminal, as `mimir_term::palette` has it. Chrome
 /// colours are chosen against it. It is black and nothing else, because a
 /// cleared window is black: where Mimir draws in software it leaves the
@@ -189,9 +195,10 @@ pub const PROSE_HEADING: f32 = 17.;
 pub const ROW_HEIGHT: f32 = 24.;
 /// The gap between panes; the hairline is [`LINE`] showing through.
 pub const GAP: f32 = 1.;
-/// Between the edge of a surface and its text.
+/// Between the edge of a surface and its text. A step of the one scale of
+/// room ([`space`]), under the name chrome always had for it.
 pub const PAD: f32 = 8.;
-/// Between things that belong together.
+/// Between things that belong together. The first step of that scale.
 pub const PAD_SMALL: f32 = 4.;
 /// One step of indentation in a list, two cells of the terminal's type.
 pub const INDENT: f32 = 17.;

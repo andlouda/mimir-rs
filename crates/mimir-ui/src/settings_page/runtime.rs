@@ -104,12 +104,7 @@ impl SettingsPage {
                     .child(label.into_owned())
             })
             .collect();
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .gap(m(PAD_SMALL))
-            .py(m(PAD_SMALL))
-            .children(buttons);
+        let buttons = page_parts::controls().children(buttons);
         // The section was thirty lines of prose under three buttons. Each
         // part has its name on a hairline now, in the order it had: what new
         // panes get, which open panes have no box, and what holds whatever

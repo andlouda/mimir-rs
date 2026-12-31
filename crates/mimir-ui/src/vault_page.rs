@@ -7214,7 +7214,7 @@ fn cells(text: &str) -> usize {
 /// How wide an action with these words is: the words, the room beside them
 /// and the frame, as [`page::button_look`] sets them.
 pub fn action_width(label: &str) -> f32 {
-    cells(label) as f32 * CELL + 2. * (PAD + OUTLINE)
+    cells(label) as f32 * CELL + page::BUTTON_FRAME
 }
 
 /// The room every row keeps for its action: enough for the question that
