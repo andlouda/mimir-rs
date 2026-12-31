@@ -6,7 +6,8 @@ use gpui::{
 };
 use mimir_ui::page::{self, key_pieces, Tone, BAND_HEIGHT};
 use mimir_ui::theme::{
-    self, m, TextSize, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT_LINE, TEXT_SIZE,
+    self, m, TextSize, CONTROL_GAP, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SIDEBAR_WIDTH,
+    TEXT_LINE, TEXT_SIZE,
 };
 
 fn pieces(shortcut: &str) -> Vec<String> {
@@ -134,7 +135,8 @@ impl Render for Band {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(m(PAD_SMALL))
+                // Two controls of a group stand apart as the pages set it.
+                .gap(m(CONTROL_GAP))
                 .children(
                     parts
                         .iter()

@@ -379,11 +379,17 @@ fn in_a_wide_window_the_notes_stand_beside_the_content(cx: &mut TestAppContext) 
     // bottom of the page.
     assert!(near(rail.top(), band.bottom()), "{rail:?}, {band:?}");
     assert!(near(rail.bottom(), room.bottom()), "{rail:?}, {room:?}");
-    assert!(rail.right() <= room.right(), "{rail:?}, {room:?}");
-    // Between them the list of the sections; nothing stands far away at
-    // the other edge of a wide window.
+    // The rail ends at the right edge of the page (since 31 December 2026;
+    // before, the columns followed the content at once and the rest of a
+    // wide window stayed empty at their right).
+    assert!(near(rail.right(), room.right()), "{rail:?}, {room:?}");
+    // Before it the list of the sections, right of the content and not
+    // over it; the two columns stand side by side.
     let sections = bounds(cx, "settings-sections");
-    assert!(near(sections.left(), main.right()), "{sections:?}");
+    assert!(
+        sections.left() >= main.right() - px(0.5),
+        "{sections:?}, {main:?}"
+    );
     assert!(near(rail.left(), sections.right()), "{rail:?}");
     assert!(near(rail.size.width, px(RAIL_WIDTH)), "{rail:?}");
     assert!(
