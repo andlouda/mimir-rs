@@ -449,6 +449,7 @@ pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub(crate) use auto_mode::hooks_may_leave_out;
 pub use auto_mode::{is_talk, read_talk_mark, TalkMark, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING};
+pub use auto_mode::OWED_KIND as OPEN_SWITCH_OWED_KIND;
 pub use auto_mode::{
     names_from_pane, use_gate_for_hooks, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS, AUTO_ENDS,
     AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,

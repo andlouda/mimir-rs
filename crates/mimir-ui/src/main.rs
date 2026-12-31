@@ -2466,7 +2466,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 access.disconnect_if_off();
                             }
                             let gate = Arc::clone(&access.gate);
-                            gate_work.push(move || gate.log_auto_ends());
+                            // With what the end of the switch owes the
+                            // register: at once, not with the next minute
+                            // (finding L5 of the review of
+                            // `d5067bfd..52146341`).
+                            gate_work.push(move || gate.log_machine_takings());
                         }
                         if let (false, Some(access)) = (beside, &access) {
                             gate_work.settle(&access.gate, shows_it());

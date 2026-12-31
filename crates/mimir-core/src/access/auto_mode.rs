@@ -51,6 +51,7 @@ use crate::talk_permit::TalkPermit;
 
 mod asked;
 mod births;
+mod debt;
 mod given;
 mod ground;
 mod open;
@@ -65,6 +66,7 @@ pub use asked::{
     QUESTION_REFUSED,
 };
 pub(super) use births::Born;
+pub use debt::OWED_KIND;
 use given::Given;
 pub(crate) use ground::hooks_may_leave_out;
 pub use ground::use_gate_for_hooks;
@@ -187,6 +189,9 @@ pub(super) struct AutoPanes {
     /// Levels that are to be taken on the machine again
     /// ([`Gate::take_owed_levels`]).
     owed_levels: Vec<Level>,
+    /// What is written down of that debt, for a run that ends without a
+    /// word ([`debt`]).
+    debt: debt::Debt,
     /// What lets the texts for agents go in that are on their way, by pane
     /// ([`talking`]).
     permits: Vec<(u64, TalkPermit)>,

@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use mimir_core::access::{
     AccessSettings, AnswerWay, Gate, PaneSite, Ticket, UserChange, Widening, OPEN_OFF,
-    WIDENING_REST_MS,
+    OPEN_SWITCH_OWED_KIND, WIDENING_REST_MS,
 };
 use mimir_core::limits::MachineItem;
+use mimir_core::seal::Seals;
 use mimir_proto::control::{Level, Levels, ReadWhat, RefusalCode, ServerMessage, Tool};
 
 #[path = "support/swept_gate.rs"]
@@ -189,6 +190,102 @@ fn a_level_that_was_off_for_the_machine_is_off_for_it_again() {
     // The others were off for this run alone.
     let run = MachineItem::Level(Level::Run);
     assert!(!swept.gate.machine_in_force().is_taken(run));
+}
+
+/// The levels the entry of the debt names on the disk.
+fn owed_on_disk(swept: &Swept) -> Vec<u64> {
+    let listing = swept
+        .store
+        .list::<serde_json::Value>(OPEN_SWITCH_OWED_KIND)
+        .expect("the entries are listed");
+    let mut owed = Vec::new();
+    for entry in listing.live() {
+        let levels = entry.value.as_ref().and_then(|value| value["levels"].as_array());
+        owed.extend(levels.into_iter().flatten().filter_map(serde_json::Value::as_u64));
+    }
+    owed
+}
+
+/// The gate of a run that begins over what the last one left: the same
+/// store and the same vault, and nothing of its memory.
+fn next_run(swept: &Swept) -> Gate {
+    let gate = Gate::with_clock(swept.window.clone(), swept.log.clone(), || 2_000_000);
+    gate.set_settings_unticketed(AccessSettings::default());
+    gate.use_seals(Seals::new(swept.place.clone()));
+    gate.use_store(swept.store.clone(), swept.directory.path().to_owned());
+    gate
+}
+
+/// Finding L4 of the review of `d5067bfd..52146341`: the yes gave the level
+/// back in the register at once, and that it is to be taken again stood in
+/// memory alone. The production change this fails for: a run that ends
+/// without a word while the switch is on leaving a level on for the machine
+/// that the user had switched off there; the debt being written only after
+/// the register gave the level back; or staying written once it is paid.
+#[test]
+fn a_level_that_was_off_for_the_machine_is_off_again_after_a_run_that_ended_without_a_word() {
+    let swept = swept_with(AccessSettings::default());
+    let navigate = MachineItem::Level(Level::Navigate);
+    let number = u64::from(Level::Navigate.number());
+    swept.gate.take_on_machine(&[navigate]);
+    // The yes alone, before anything is given: the debt stands already.
+    says_yes(&swept, 1);
+    assert!(swept.gate.machine_in_force().is_taken(navigate));
+    assert_eq!(owed_on_disk(&swept), vec![number]);
+    assert!(access_goes_on(&swept));
+    assert!(levels_go_on(&swept));
+    assert!(the_switch_goes_on(&swept));
+    assert!(!swept.gate.machine_in_force().is_taken(navigate));
+    assert_eq!(owed_on_disk(&swept), vec![number]);
+
+    // The run ends here, without a word. The next one pays the debt at its
+    // first look at what it owes.
+    let next = next_run(&swept);
+    next.log_machine_takings();
+    assert!(next.machine_in_force().is_taken(navigate));
+    assert!(!next.settings().levels.navigate);
+    assert_eq!(owed_on_disk(&swept), Vec::<u64>::new());
+    // And it is paid once: a run after that owes nothing.
+    let after = next_run(&swept);
+    after.log_machine_takings();
+    assert_eq!(owed_on_disk(&swept), Vec::<u64>::new());
+}
+
+/// The same entry where the switch ends in order: there while something is
+/// owed, gone once it is paid, and never there for a yes that gave nothing
+/// back on the machine. Finding L5: after a vault lock the debt waited for
+/// the next minute, in memory alone. The production change this fails for:
+/// the entry staying for good (the next run would take a level the user gave
+/// back since), or being written for every yes.
+#[test]
+fn the_debt_is_written_down_only_while_it_is_owed() {
+    let navigate = MachineItem::Level(Level::Navigate);
+    let number = u64::from(Level::Navigate.number());
+    type End = fn(&Gate);
+    let ends: [(&str, End); 2] = [
+        ("off", |gate| {
+            gate.set_open(false);
+        }),
+        ("vault", |gate| gate.vault_was_locked()),
+    ];
+    for (how, ends) in ends {
+        let swept = swept_with(AccessSettings::default());
+        swept.gate.take_on_machine(&[navigate]);
+        ai_may_work(&swept, 1);
+        assert_eq!(owed_on_disk(&swept), vec![number], "{how}");
+        ends(&swept.gate);
+        // What the window does behind a vault lock, and what "off" did.
+        swept.gate.log_machine_takings();
+        assert!(swept.gate.machine_in_force().is_taken(navigate), "{how}");
+        assert_eq!(owed_on_disk(&swept), Vec::<u64>::new(), "{how}");
+    }
+
+    // Nothing was off for the machine: nothing is owed, and nothing written.
+    let swept = swept_with(AccessSettings::default());
+    ai_may_work(&swept, 1);
+    assert_eq!(owed_on_disk(&swept), Vec::<u64>::new());
+    swept.gate.set_open(false);
+    assert_eq!(owed_on_disk(&swept), Vec::<u64>::new());
 }
 
 /// Findings L3 and L4: the switch on, and nothing works. The production

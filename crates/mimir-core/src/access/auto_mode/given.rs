@@ -16,7 +16,9 @@
 //! It is memory of this run, like the switch. One thing outlives it: a level
 //! the user had switched off for the machine was given back there by the yes,
 //! so it is taken there again. That writes, so it is owed and done where
-//! waiting keeps nobody ([`Gate::take_owed_levels`]).
+//! waiting keeps nobody ([`Gate::take_owed_levels`]). The debt itself is
+//! written down at the yes, so that a run that ends without a word leaves it
+//! to the next one ([`super::debt`]).
 
 use mimir_proto::control::Level;
 
@@ -57,6 +59,15 @@ impl State {
     /// The user switched a level on again: nothing of it is owed any more.
     pub(in crate::access) fn level_is_given_anew(&mut self, level: Level) {
         self.auto.owed_levels.retain(|owed| *owed != level);
+        self.debt_is_given_anew(level);
+    }
+
+    /// The levels the yes gave back on the machine, or is about to: those
+    /// the register has to take again when the switch ends, also where this
+    /// run does not see that end ([`super::debt`]).
+    pub(super) fn held_by_the_switch(&self) -> Vec<Level> {
+        let beside = self.auto.beside.iter().flat_map(|given| &given.held);
+        beside.chain(&self.auto.given.held).copied().collect()
     }
 }
 
@@ -83,6 +94,11 @@ impl Gate {
             levels,
         };
         self.state().auto.beside = Some(given);
+        // Written down before the register gives any of them back: a run
+        // that ends without a word leaves the debt behind (finding L4 of the
+        // review of `d5067bfd..52146341`). Where that cannot be written the
+        // debt holds for this run, as before.
+        self.keep_debt();
     }
 
     /// The switch the yes was for did not go on: what went on beside it goes
@@ -114,13 +130,18 @@ impl Gate {
     /// Takes on the machine again what the user had taken there before the
     /// yes. May wait. Not with a turn at the disk in hand.
     pub(in crate::access) fn take_owed_levels(&self) {
+        // What a run before this one left owed is owed by this one.
+        self.debt_from_before();
         let owed = std::mem::take(&mut self.state().auto.owed_levels);
-        if owed.is_empty() {
-            return;
+        if !owed.is_empty() {
+            let items: Vec<MachineItem> = owed.iter().copied().map(MachineItem::Level).collect();
+            // Like every taking of the machine: kept at least for this run,
+            // and tried again where it could not be written
+            // (`limits_not_kept`).
+            let kept = self.take_on_machine(&items);
+            self.debt_was_taken(&owed, kept);
         }
-        let items: Vec<MachineItem> = owed.into_iter().map(MachineItem::Level).collect();
-        // Like every taking of the machine: kept at least for this run, and
-        // tried again where it could not be written (`limits_not_kept`).
-        let _ = self.take_on_machine(&items);
+        // What is written down of it goes once it stands on the machine.
+        self.keep_debt();
     }
 }

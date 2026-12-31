@@ -933,6 +933,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::ApprovalSets,
         PlaceKind::OwnPresets,
         PlaceKind::ActivePreset,
+        PlaceKind::OpenSwitchOwed,
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
