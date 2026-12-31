@@ -144,11 +144,13 @@ async fn a_yes_is_for_one_run_of_that_line() {
         );
     }
 
-    // Used up: the third call asks anew.
+    // Used up: the third call asks anew. The question is put by a task of its
+    // own, behind the answer: it is there once its answer is heard.
     assert_eq!(
         self::code(&run(&swept, HARD).await),
         Some(RefusalCode::Asked)
     );
+    heard(&swept, QUESTION_ALLOWED, 2).await;
     assert_eq!((carried(&swept), questions(&swept)), (1, 2));
 }
 

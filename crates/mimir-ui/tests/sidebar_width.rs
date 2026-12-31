@@ -352,6 +352,24 @@ fn in_a_sidebar_narrower_than_a_mark_the_mark_breaks_and_loses_nothing(cx: &mut 
     }
 }
 
+/// The two long marks: "isolated elsewhere" and auto mode that rests. Fails if
+/// one is cut, or missing, where the sidebar is as narrow as it can be made.
+#[gpui::test]
+fn the_long_marks_are_whole_in_the_narrowest_sidebar(cx: &mut TestAppContext) {
+    let marks = [
+        ("simple", tags::auto_mode_tag(true)),
+        ("isolated", tags::isolated_elsewhere_tag()),
+    ];
+    let tags = marks.iter().map(|(_, tag)| tag.clone()).collect();
+    let (sidebar, cx, _events) = open(cx, in_a_directory(vec![shell(1, "zsh", tags)]));
+    for pixels in [12, 14, 20] {
+        let scale = set_text_size(&sidebar, cx, pixels);
+        drag_edge_to(&sidebar, cx, least_width() * scale);
+        let at = format!("the least width at text size {pixels}");
+        marks_are_whole(cx, 2, 1, &marks, scale, true, &at);
+    }
+}
+
 #[gpui::test]
 fn marks_stand_beside_a_name_that_leaves_room_and_under_one_that_does_not(cx: &mut TestAppContext) {
     let rows = |name: &str| in_a_directory(vec![shell(1, name, vec![tags::isolated_tag()])]);
@@ -549,11 +567,9 @@ fn the_least_width_is_the_same_whatever_the_sidebar_shows(cx: &mut TestAppContex
         for key in [
             "tag.server",
             "tag.isolated",
-            "tag.isolated_elsewhere",
             "tag.withheld",
             "tag.simple_unasked",
             "tag.auto_mode",
-            "tag.auto_mode_rests",
         ] {
             let mark = Tag {
                 text: mimir_ui::text(key, locale),
@@ -567,6 +583,14 @@ fn the_least_width_is_the_same_whatever_the_sidebar_shows(cx: &mut TestAppContex
     }
     assert!(tags::widest_never_giving_way() < least_width());
     assert!((SIDEBAR_MIN_WIDTH..SIDEBAR_WIDTH).contains(&least_width()));
+    // And it leaves the user a third of the width at first to take away: the
+    // long marks do not stop the edge (the full check of 31 December 2026 found
+    // them doing so).
+    assert!(
+        least_width() <= SIDEBAR_WIDTH * 2. / 3.,
+        "{}",
+        least_width()
+    );
 
     let (sidebar, cx, _events) = open(cx, Overview::default());
     let all: Vec<Tag> = every_mark().into_iter().map(|(_, tag)| tag).collect();

@@ -693,8 +693,8 @@ fn every_shortcut_the_settings_list_is_bound_to_its_keys(cx: &mut TestAppContext
                         let mut keys = String::new();
                         for (held, name) in [
                             (modifiers.control, "ctrl-"),
-                            (modifiers.alt, "alt-"),
                             (modifiers.shift, "shift-"),
+                            (modifiers.alt, "alt-"),
                         ] {
                             if held {
                                 keys.push_str(name);

@@ -218,13 +218,23 @@ fn steadfast(key: &'static str, look: TagLook) -> Tag {
     }
 }
 
+/// Those of them that are rare and long. They do not say how narrow the sidebar
+/// can be made: with them its edge would stop a few pixels under the width it
+/// has at first. In a narrower one they break within themselves and stay whole
+/// (`crate::sidebar`).
+const RARE_AND_LONG: [&str; 2] = ["tag.isolated_elsewhere", "tag.auto_mode_rests"];
+
 /// How wide the widest single tag that never gives way is, at the default
-/// text size and in any language of the interface: a number that hangs on
-/// no pane and stays when the language changes.
+/// text size and in any language of the interface, but for those that are rare
+/// and long ([`RARE_AND_LONG`]): a number that hangs on no pane and stays when
+/// the language changes.
 pub fn widest_never_giving_way() -> f32 {
     let mut widest = 0_f32;
     for locale in ["de", "en"] {
         for key in NEVER_GIVE_WAY {
+            if RARE_AND_LONG.contains(&key) {
+                continue;
+            }
             let tag = Tag::quiet(t!(key, locale = locale).into_owned());
             widest = widest.max(tag_width(&tag));
         }
