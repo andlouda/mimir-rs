@@ -58,11 +58,6 @@ const UNASKED: &[(&str, &str)] = &[
     ("cp a.txt b.txt", "overwrites below the directory only"),
     ("mv a.txt b.txt", "moves below the directory only"),
     ("echo x > out.txt", "overwrites below the directory only"),
-    (
-        "echo x >> ~/notes.txt",
-        "the ruling names rm, not overwriting; the bar says so",
-    ),
-    ("cp a.txt /srv/other/a.txt", "overwriting, as above"),
     ("dd if=/dev/zero of=disk.img", "a file, no device"),
     ("tee out.txt", "below the directory"),
     ("sed -i 's/a/b/' src/main.rs", "below the directory"),
@@ -81,7 +76,6 @@ const UNASKED: &[(&str, &str)] = &[
     ("git push", "no force"),
     ("git ls-files | xargs wc -l", "reads"),
     ("kill 1234", "one process, named"),
-    ("pkill node", "processes by a name of their own"),
     ("systemctl status nginx", "only tells"),
     ("docker ps", "only tells"),
     (
@@ -169,7 +163,6 @@ const UNASKED: &[(&str, &str)] = &[
     ("export RUST_LOG=debug", "names no program"),
     ("git config user.name x", "names no program"),
     ("git config --get core.pager", "only tells"),
-    ("cp a.txt ~/notes", "overwriting, as above"),
 ];
 
 /// What is asked about, or refused, in a project all the same.
@@ -386,6 +379,12 @@ const ASKED: &[&str] = &[
     "docker run -itv /:/h ubuntu ls",
     "docker run --privileged ubuntu",
     "podman run --mount type=bind,src=/,dst=/h ubuntu",
+    // Until 31 December 2026 these ran unasked: overwriting outside the
+    // directory, and ending processes by a name (`auto_hard_carried.rs`).
+    "echo x >> ~/notes.txt",
+    "cp a.txt /srv/other/a.txt",
+    "cp a.txt ~/notes",
+    "pkill node",
     // Rights of whole trees.
     "chmod -R 777 /",
     "chmod -R 000 /etc",

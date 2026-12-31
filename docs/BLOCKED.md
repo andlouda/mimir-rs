@@ -5826,3 +5826,14 @@ Regeln in `docs/SPEC.md`, "Ohne Maus", "Warum es nur Einmal gibt", "Die letzte A
 - **Offen:** Trägt die Umgebung `TMUX_TMPDIR`, scheitert ein eigenes tmux in der Box, weil das Verzeichnis dort nur lesbar ist; ohne die Variable liegt sein Socket im eigenen `/tmp` und es geht.
 - **Gemessen am 31. Dezember 2026:** Mimirs eigene Fensterleiste verfehlt auf dem Pi in einem Fenster über Full HD das Ziel der Eingabe (73 statt 38 ms unter Last). **Entscheidung:** Die Vorgabe lässt dort die Leiste des Systems stehen. **Frage an den Eigentümer:** Reicht das, oder ist ihm die Leiste das langsamere Tippen wert? Er schaltet sie in den Einstellungen selbst ein, sofort und ohne Neustart.
 - **Gesehen, offen:** Zeigt ein KI-Client auf ein schmales Pane und hat "KI zeigt hierher" im Kopf keinen Platz, fallen auch alle Kennzeichen dahinter weg ("Box", "tx", der Agent), weil die Reihe am ersten endet, das nicht passt (`tags::fitting`). Älter als dieser Stapel.
+
+## Automodus nach der Prüfung von `cee393bc` (Zweig `w-auto4`, 31. Dezember 2026; ohne Compiler geschrieben)
+
+Regeln in `docs/SPEC.md`, "Automodus eines Panes". Jede Entscheidung ist die strengere; der Eigentümer kann jede zurücknehmen.
+
+- **Frage:** Fragt Überschreiben außerhalb des Verzeichnisses ohne `rm`? **Entscheidung (geändert):** ja, mit jedem Programm; frei bleiben das Verzeichnis, was darunter liegt, `/tmp` und `/var/tmp`. Bis dahin liefen `cp a.txt ~/notes` und `echo x >> ~/notes.txt` ohne Frage. **Folge:** Ein Agent, der in ein zweites Projekt schreibt, fragt dafür jedes Mal.
+- **Frage:** Darf `pkill node` ohne Frage laufen? **Entscheidung (geändert):** nein. Ohne Frage endet nur, was mit seiner Nummer auf der Zeile steht. Auch `kill $!` fragt.
+- **Frage:** Was gilt für eine Befehlszeile, die ein Programm in einer Option oder Variablen bekommt? **Entscheidung:** Sie wird wie jede andere beurteilt; nur was dann fragen würde oder nicht zu lesen ist, fragt. Unbekannte Schlüssel hinter `git -c` und unbekannte Optionen hinter `ssh -o` fragen (etwa `git -c safe.directory=…`).
+- **Frage:** Gilt das auch für den prüfenden Hook und Panes ohne Automodus? **Entscheidung:** nein; dort bliebe es bei "nicht einfach". Dafür müssten die Listen der Skripte auf den Hosts mitwachsen (dieselbe offene Frage wie oben, "Sollen die neuen Formen der festen Liste auch ohne Automodus gelten?").
+- **Frage:** Wird ein Ja aufgehoben, wenn niemand sagen kann, wo die Shell steht? **Entscheidung:** nein; der Aufruf wartet dort auf die Antwort.
+- **Nicht gelesen wird weiter:** Programmtext in einer eigenen Sprache (`awk`, `sed`, `perl -e`), was ein Skript tut, das jemand aufruft, und Verzeichnisse, die ein Programm neu anlegt (`mkdir`, `git clone x /srv/y`, `git worktree add ../x`).

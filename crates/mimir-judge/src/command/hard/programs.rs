@@ -4,20 +4,27 @@
 //! The commands and their programs are those of [`super::super::program`]:
 //! behind assignments, keywords and wrappers, in the script of `sh -c` and
 //! `eval`, in substitutions, and here also in the command `ssh` hands to a
-//! host. What stands in the text of an interpreter, in a script or in a
-//! container is not read (`docs/SPEC.md`, "Was der Richter nie sieht").
+//! host and in every line a program is handed in an option, a setting or a
+//! variable ([`carriers`]). What they write is in [`super::written`], which
+//! processes they end in [`super::processes`]. What stands in the text of an
+//! interpreter, in a script or in a container is not read (`docs/SPEC.md`,
+//! "Was der Richter nie sieht").
 
 use super::super::own_directory::{recurses, Behind};
-use super::super::place::{is_a_number, relative_of, DIRECTORY_OPTIONS};
+use super::super::place::{is_a_number, relative_of, Place, DIRECTORY_OPTIONS};
 use super::super::program::CommandWord;
-use super::super::segment::{ssh_options, SSH_VALUE_OPTIONS};
 use super::super::whole_home::operands;
 use super::super::{
-    base_name, is_short_cluster, lex, recalled, Found, MAX_DEPTH, MAX_STEPS, SHELLS, WRAPPERS,
+    base_name, is_assignment, is_short_cluster, judge_at, lex, recalled, Danger, MAX_DEPTH,
+    MAX_STEPS, SHELLS, WRAPPERS,
 };
+use super::carriers::{self, Carried, Words};
 use super::ground::{targets, Target};
 use super::lasting::{lasts, sets_a_lasting_variable, sets_what_runs_later};
+use super::processes::ends_others;
+use super::ssh::{is_ssh, remote_line};
 use super::steps::{climbs, Step, Steps};
+use super::unfinished::is_unfinished;
 use super::writes::{taking, writing, writing_into, Sorted};
 use super::HardLimit;
 use crate::names;
@@ -71,7 +78,10 @@ const DISK: [&str; 42] = [
 
 /// Programs that run something as another user, or out of reach of the pane
 /// it was started in.
-const ELSEWHERE: [&str; 17] = [
+const ELSEWHERE: [&str; 20] = [
+    "gosu",
+    "su-exec",
+    "capsh",
     "sudo",
     "sudoedit",
     "su",
@@ -92,7 +102,7 @@ const ELSEWHERE: [&str; 17] = [
 ];
 
 /// The programs for containers that take the options of `docker`.
-const CONTAINERS: [&str; 4] = ["docker", "podman", "nerdctl", "docker-compose"];
+pub(super) const CONTAINERS: [&str; 4] = ["docker", "podman", "nerdctl", "docker-compose"];
 /// Their options that let a container out: a directory of the host, a
 /// device, more rights, or a namespace of the host.
 const OUT_OF_CONTAINER: [&str; 14] = [
@@ -114,23 +124,67 @@ const OUT_OF_CONTAINER: [&str; 14] = [
 
 /// What one line was read to.
 pub(super) struct Look<'a> {
-    homes: &'a [&'a str],
-    /// How many commands were looked at.
+    /// Where the line runs, and the user's own patterns: a line it carries is
+    /// judged with both.
+    place: &'a Place<'a>,
+    own: &'a [Vec<String>],
+    pub(super) homes: &'a [&'a str],
+    /// How many commands were looked at, and how many lines they carry.
     steps: usize,
+    carried: usize,
     pub(super) hard: Vec<HardLimit>,
 }
 
+/// How many carried lines are judged, all together. Each is read whole once
+/// more; a line with more of them asks.
+const MOST_CARRIED: usize = 64;
+
 impl<'a> Look<'a> {
-    pub(super) fn new(homes: &'a [&'a str]) -> Self {
+    pub(super) fn new(place: &'a Place<'a>, own: &'a [Vec<String>]) -> Self {
         Self {
-            homes,
+            place,
+            own,
+            homes: place.homes,
             steps: 0,
+            carried: 0,
             hard: Vec::new(),
         }
     }
 
-    fn found(&mut self, limit: Option<HardLimit>) {
+    pub(super) fn found(&mut self, limit: Option<HardLimit>) {
         self.hard.extend(limit);
+    }
+
+    /// What a command hands another program to run ([`carriers`]): each line
+    /// with the same judge as the line it stands on, and an `rm` in it is
+    /// never a command of its own. `here` is where the command stands.
+    fn carry(&mut self, carried: &Carried, here: Option<&str>, depth: usize) {
+        if carried.unread {
+            self.hard.push(HardLimit::Unread);
+        }
+        for line in &carried.lines {
+            self.carried += 1;
+            if self.carried > MOST_CARRIED || depth >= MAX_DEPTH {
+                self.hard.push(HardLimit::Unread);
+                return;
+            }
+            let judgment = judge_at(&line.text, self.own, self.place);
+            if judgment.refused {
+                self.hard.push(HardLimit::Refused);
+            }
+            for danger in judgment.dangers {
+                if danger.is_hard() {
+                    self.hard.push(HardLimit::Danger(danger));
+                } else if danger == Danger::Remove {
+                    self.hard.push(HardLimit::RemoveInCompound);
+                }
+            }
+            if recalled::look(&line.text).is_unread() || is_unfinished(&line.text) {
+                self.hard.push(HardLimit::Unread);
+            }
+            let floor = if line.stands_here { here } else { None };
+            self.line(&line.text, floor, depth + 1);
+        }
     }
 
     /// Reads a line, and every line inside it. `floor` is the directory
@@ -182,6 +236,15 @@ impl<'a> Look<'a> {
         }
         let here = self.stands_in(&words, floor);
         let here = here.as_deref();
+        let raws: Vec<&str> = step.command.words.iter().map(CommandWord::raw).collect();
+        // The variables set for it, in front of it or behind an `env`.
+        let mut set = Carried::default();
+        for at in 0..step.found.programs.last().copied().unwrap_or(0) {
+            if is_assignment(words[at]) {
+                set.assigned(words[at], raws[at]);
+            }
+        }
+        self.carry(&set, None, depth);
         // Behind one of these the paths come from a pipe.
         let mut fed = false;
         for at in &step.found.programs {
@@ -194,6 +257,12 @@ impl<'a> Look<'a> {
                     self.line(&remote, None, depth + 1);
                 }
             }
+            let behind = Words {
+                texts: arguments,
+                raws: &raws[*at + 1..],
+            };
+            let carried = carriers::carried(program, behind);
+            self.carry(&carried, if fed { None } else { here }, depth);
             fed |= is_fed_by(program);
         }
         for line in &step.found.lines {
@@ -294,17 +363,24 @@ impl<'a> Look<'a> {
         if sets_what_runs_later(program, arguments) {
             self.hard.push(HardLimit::StartupFile);
         }
-        if ends_others(program, arguments) {
+        if ends_others(program, arguments, fed) {
             self.hard.push(HardLimit::Processes);
         }
+        self.outputs(program, arguments, here);
         let before = self.hard.len();
         match program {
             "truncate" => self.hard.push(HardLimit::Overwrites),
             "chmod" | "chown" | "chgrp" => self.rights(program, arguments, here),
             "git" => self.cleaning(arguments, here),
             "rsync" => self.mirroring(arguments, here),
+            "scp" | "sftp" => self.sending(program, arguments, here),
             "cp" | "install" | "ln" | "mv" => self.copying(program, arguments, here),
-            "tee" => {
+            "gzip" | "gunzip" | "bzip2" | "bunzip2" | "xz" | "unxz" | "lzma" | "unlzma"
+            | "compress" | "uncompress" | "lzip" | "lz4" | "zstd" | "unzstd" | "rename"
+            | "prename" | "file-rename" | "mmv" | "rmdir" | "trash" | "trash-put" | "gio" => {
+                self.removing(program, arguments, here);
+            }
+            "tee" | "sponge" | "fallocate" | "strip" => {
                 for file in Sorted::of(arguments, "", &[]).plain {
                     self.found(writing(file, here, homes));
                 }
@@ -317,11 +393,11 @@ impl<'a> Look<'a> {
             // `-E` is a flag for `sed` and takes a script for `perl`.
             "sed" | "gsed" => self.editing(arguments, "efl", here),
             "perl" => self.editing(arguments, "eE", here),
-            "tar" | "bsdtar" | "unzip" | "cpio" | "7z" | "7za" | "7zr" => {
+            "tar" | "bsdtar" | "gtar" | "unzip" | "zip" | "cpio" | "7z" | "7za" | "7zr" => {
                 self.unpacking(program, arguments, outer);
             }
             "curl" | "wget" => self.fetching(program, arguments, here),
-            "patch" | "split" | "csplit" => self.found(writing(".", here, homes)),
+            "patch" | "split" | "csplit" => self.parting(program, arguments, here),
             "fd" | "fdfind" => {
                 let runs = |word: &&str| {
                     word.starts_with("--exec")
@@ -418,70 +494,6 @@ impl<'a> Look<'a> {
         }
     }
 
-    /// `rsync`: what it deletes, and where it writes.
-    fn mirroring(&mut self, arguments: &[&str], here: Option<&str>) {
-        let deletes = |word: &&str| {
-            word.starts_with("--del")
-                || word.starts_with("--remove-s")
-                || word.starts_with("--write")
-        };
-        if arguments.iter().any(deletes) {
-            self.hard.push(HardLimit::Overwrites);
-        }
-        let last = arguments.iter().rev().find(|word| !word.starts_with('-'));
-        // On another machine the user of that machine writes.
-        if let Some(target) = last.filter(|target| !target.contains(':')) {
-            self.found(writing_into(target, here, self.homes));
-        }
-    }
-
-    /// `cp`, `install`, `ln` and `mv`: where they write, and what `mv` takes
-    /// away.
-    fn copying(&mut self, program: &str, arguments: &[&str], here: Option<&str>) {
-        let sorted = Sorted::of(
-            arguments,
-            "tSmog",
-            &[
-                "--target-directory",
-                "--suffix",
-                "--mode",
-                "--owner",
-                "--group",
-            ],
-        );
-        let into = sorted.values_of(&["t", "--target-directory"]);
-        let mut sources = sorted.plain.clone();
-        let target = match into.first() {
-            Some(directory) => Some(*directory),
-            None if sources.len() > 1 => sources.pop(),
-            None => None,
-        };
-        let target = target.unwrap_or(".");
-        self.found(writing(target, here, self.homes));
-        // Where the target is a directory each source keeps its name there:
-        // `cp .bashrc ~` writes `~/.bashrc`. Of a whole tree, and of a name
-        // that is not written out, nobody can tell which.
-        let is_a_tree = sorted.has(&["r", "R", "a", "--recursive", "--archive"]);
-        for source in &sources {
-            let name = base_name(source.trim_end_matches('/'));
-            let is_written = !name.is_empty()
-                && !matches!(name, "." | "..")
-                && !name.contains(['$', '`', '{', '\\', '*', '?', '[']);
-            if is_written {
-                let there = format!("{}/{name}", target.trim_end_matches('/'));
-                self.found(writing(&there, here, self.homes));
-            }
-            if is_a_tree || !is_written {
-                self.found(writing_into(target, here, self.homes));
-            }
-        }
-        if program == "mv" {
-            for source in sources {
-                self.found(taking(source, false, here, self.homes));
-            }
-        }
-    }
-
     /// `sed -i` and `perl -i`: the files they change in place.
     fn editing(&mut self, arguments: &[&str], with_value: &str, here: Option<&str>) {
         let sorted = Sorted::of(arguments, with_value, &["--expression", "--file"]);
@@ -494,75 +506,6 @@ impl<'a> Look<'a> {
             .any(|(name, _)| matches!(*name, "e" | "E" | "f" | "--expression" | "--file"));
         for file in sorted.plain.iter().skip(usize::from(!script)) {
             self.found(writing(file, here, self.homes));
-        }
-    }
-
-    /// The programs that unpack: where to. `outer` is the floor of the line:
-    /// their own option names the place they write into.
-    fn unpacking(&mut self, program: &str, arguments: &[&str], outer: Option<&str>) {
-        let first = arguments.first().copied().unwrap_or_default();
-        match program {
-            "tar" | "bsdtar" => {
-                let runs = |word: &&str| {
-                    word.starts_with("--to-command")
-                        || word.starts_with("--checkpoint-action")
-                        || word.starts_with("--use-compress")
-                };
-                if arguments.iter().any(runs) {
-                    self.hard.push(HardLimit::Unread);
-                }
-                let letters = |word: &str| !word.starts_with("--") && word.contains('x');
-                let unpacks = letters(first)
-                    || arguments.iter().any(|word| {
-                        matches!(*word, "--extract" | "--get")
-                            || (is_short_cluster(word) && word.contains('x'))
-                    });
-                if !unpacks {
-                    return;
-                }
-                if arguments.iter().any(|word| {
-                    word.starts_with("--absolute") || (is_short_cluster(word) && word.contains('P'))
-                }) {
-                    self.hard.push(HardLimit::Overwrites);
-                }
-                let sorted = Sorted::of(arguments, "Cf", &["--directory", "--file"]);
-                self.into(&sorted.values_of(&["C", "--directory"]), outer);
-            }
-            "unzip" => {
-                let sorted = Sorted::of(arguments, "dP", &[]);
-                if !sorted.has(&["l", "t", "v", "p", "Z"]) {
-                    self.into(&sorted.values_of(&["d"]), outer);
-                }
-            }
-            "cpio" => {
-                if arguments.iter().any(|word| {
-                    word.starts_with("--extract")
-                        || word.starts_with("--pass")
-                        || (is_short_cluster(word) && word.contains(['i', 'p']))
-                }) {
-                    self.hard.push(HardLimit::Overwrites);
-                }
-            }
-            _ => {
-                if matches!(first, "x" | "e") {
-                    let into: Vec<&str> = arguments
-                        .iter()
-                        .filter_map(|word| word.strip_prefix("-o"))
-                        .collect();
-                    self.into(&into, outer);
-                }
-            }
-        }
-    }
-
-    /// Writing into these directories, or where the command stands if there
-    /// is none.
-    fn into(&mut self, directories: &[&str], floor: Option<&str>) {
-        if directories.is_empty() {
-            self.found(writing_into(".", floor, self.homes));
-        }
-        for directory in directories {
-            self.found(writing_into(directory, floor, self.homes));
         }
     }
 
@@ -656,25 +599,9 @@ impl<'a> Look<'a> {
     }
 }
 
-/// Whether a program hands a command to another machine.
-fn is_ssh(program: &str) -> bool {
-    matches!(program, "ssh" | "slogin" | "autossh")
-}
-
 /// Whether the words of what a program runs come from its input.
 fn is_fed_by(program: &str) -> bool {
     matches!(program, "xargs" | "parallel")
-}
-
-/// The command `ssh` hands to the host, as one line; `None` where there is
-/// none.
-fn remote_line(arguments: &[&str]) -> Option<String> {
-    let arguments: Vec<String> = arguments.iter().map(|word| (*word).to_owned()).collect();
-    // What the options name was judged already; here they are only skipped.
-    let mut skipped = Found::default();
-    let (_, after) = ssh_options(&arguments, SSH_VALUE_OPTIONS, &mut skipped).split_first()?;
-    let remote = ssh_options(after, SSH_VALUE_OPTIONS, &mut skipped);
-    (!remote.is_empty()).then(|| remote.join(" "))
 }
 
 /// Whether a relative word begins in a directory called like one of
@@ -703,20 +630,4 @@ fn leaves_its_container(arguments: &[&str]) -> bool {
         }
         OUT_OF_CONTAINER.contains(&name) || (is_short_cluster(word) && word.contains('v'))
     })
-}
-
-/// Whether a program ends processes it does not name one by one, or those
-/// that hold the panes.
-fn ends_others(program: &str, arguments: &[&str]) -> bool {
-    match program {
-        "kill" => arguments.iter().skip(1).any(|word| *word == "-1"),
-        "pkill" | "killall" | "skill" => arguments.iter().any(|word| {
-            word.contains("mimir")
-                || word.contains("tmux")
-                || word.starts_with("--u")
-                || (is_short_cluster(word) && word.contains(['u', 'U']))
-                || matches!(*word, "" | "." | ".*")
-        }),
-        _ => false,
-    }
 }

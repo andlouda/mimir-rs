@@ -21,8 +21,10 @@ pub(super) const ALWAYS_ASKS: &str = "In auto mode a command still asks if it: h
      in; runs what is not on the line (!!, fc, source, eval or sh -c with a variable in it, \
      an open quote, a here-document other than cat > file <<'EOF' below that directory); \
      uses sudo, disks, tmux, a container with part of this machine, systemctl or crontab; writes \
-     into the system, startup files, ~/.local/bin, ~/.gitconfig or .git/hooks; or writes by a \
-     relative path behind a cd that is not cd ./x or cd with the whole path. Such a command does \
+     or deletes outside that directory and /tmp, or to .git/hooks; writes by a relative path \
+     behind a cd that is not cd ./x or cd with the whole path; ends processes but by number \
+     (kill 1234); or hands another program a command that would ask (git -c, ssh -o, git \
+     rebase -x, PAGER=). Such a command does \
      not hold you up: it is refused as asked, the user answers in Mimir's window, and the same \
      line called again within ten minutes of a yes runs once.";
 

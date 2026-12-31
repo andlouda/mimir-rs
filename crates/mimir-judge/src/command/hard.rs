@@ -15,7 +15,10 @@
 //! - what [`programs`] finds: more programs for disks, other users, jobs
 //!   that go on ([`lasting`]), containers with a part of the machine, trees
 //!   and files changed outside the directory or at a place nobody can name,
-//!   files that run later ([`writes`]);
+//!   files that run later ([`writes`], [`written`]), processes that are ended
+//!   without their number ([`processes`]);
+//! - every line a program is handed in an option, a setting or a variable, if
+//!   that line would ask or is not there to read ([`carriers`]);
 //! - a line that is not at its end ([`unfinished`]).
 //!
 //! Three forms are read instead of asked about, and only where nothing else
@@ -37,14 +40,20 @@
 use super::{judge_at, judge_shown, recalled, Danger, Pattern};
 use crate::limits::Limit;
 
+mod carriers;
 mod documents;
+mod git;
 mod ground;
 mod lasting;
+mod processes;
 mod programs;
 mod remove;
+mod ssh;
 mod steps;
 mod unfinished;
+mod variables;
 mod writes;
+mod written;
 
 pub use ground::Ground;
 pub use remove::rm_is_wide;
@@ -81,7 +90,7 @@ pub enum HardLimit {
     WalksTree,
     /// A relative path that can lead into Mimir's directories.
     OwnNames,
-    /// Processes nobody named one by one, or those that hold the panes.
+    /// Processes nobody named one by one by their numbers.
     Processes,
     /// The line waits for more.
     Unfinished,
@@ -138,7 +147,7 @@ impl HardLimit {
             HardLimit::Container => "a container with a part of this machine",
             HardLimit::SystemPath => "it writes into the system",
             HardLimit::StartupFile => "it writes a file that runs later",
-            HardLimit::Overwrites => "it writes to a place it does not write out",
+            HardLimit::Overwrites => "it writes or deletes outside the pane's directory",
             HardLimit::WalksTree => "it walks a tree nobody can name",
             HardLimit::OwnNames => "it may name Mimir's own files",
             HardLimit::Processes => "it ends processes it does not name",
@@ -211,7 +220,7 @@ pub fn auto_limits(command: &str, own: &[Vec<String>], ground: &Ground) -> Vec<H
     if defines_a_function(line) {
         hard.push(HardLimit::Lasts);
     }
-    let mut look = programs::Look::new(homes);
+    let mut look = programs::Look::new(&ground.place, own);
     look.line(line, floor, 0);
     hard.append(&mut look.hard);
     each_once(hard)
@@ -251,7 +260,7 @@ pub fn auto_limits_shown(line: &str, own: &[Vec<String>], ground: &Ground) -> Ve
         hard.push(HardLimit::Lasts);
     }
     let floor = ground.floor();
-    let mut look = programs::Look::new(ground.place.homes);
+    let mut look = programs::Look::new(&ground.place, own);
     for start in 0..tokens.len() {
         let rest = tokens[start..].join(" ");
         if judge_at(&rest, own, &ground.place).refused {
