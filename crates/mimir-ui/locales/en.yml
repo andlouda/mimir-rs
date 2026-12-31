@@ -1064,7 +1064,7 @@ ai.tool_list_pane_rights: "says for each pane a client may see whether simple co
 ai.panes_title: "What an AI may do in each pane"
 ai.panes_what: "The switches of the four levels hold for all panes. This says what holds in each single pane, and you can change it here. With a highest level you allow less in a pane than the switches do, never more. The switch for simple commands is a net, not a wall: it lets every command run that is simple by its form, so a script or a downloaded program as well; whoever steers a client has a shell in such a pane. The switch stays as long as the pane and its tmux session exist, also when Mimir restarts; in a pane on a host it holds only while SSH in the developer mode is on. The highest level stays with the session, also without a pane, until you lift it or a session on this machine is gone. With a vault the switch for simple commands holds only while the vault is open; a lower level always holds, and only raising it needs the open vault."
 ai.pane_level_title: "Highest level:"
-ai.pane_level_all: "4 as the switches"
+ai.pane_level_all: "4 as everywhere"
 ai.pane_level_read: "An AI may only read here, whatever the switches of the levels say."
 ai.pane_level_navigate: "An AI may only read and navigate here, whatever the switches of the levels say."
 ai.pane_level_write: "An AI may write here at most, whatever the switches of the levels say. Commands, Enter and closing are off."

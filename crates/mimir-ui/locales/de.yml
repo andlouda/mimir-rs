@@ -1064,7 +1064,7 @@ ai.tool_list_pane_rights: "sagt für jedes Pane, das ein Client sehen darf, ob e
 ai.panes_title: "Was die KI in jedem Pane darf"
 ai.panes_what: "Die Schalter der vier Stufen gelten für alle Panes. Hier steht, was in jedem einzelnen Pane gilt, und du kannst es hier ändern. Mit einer höchsten Stufe erlaubst du in einem Pane weniger als die Schalter, nie mehr. Der Schalter für einfache Befehle ist ein Netz, keine Mauer: Er lässt jeden Befehl laufen, der der Form nach einfach ist, also auch ein Skript oder ein heruntergeladenes Programm; wer einen Client lenkt, hat in so einem Pane eine Shell. Der Schalter bleibt, solange das Pane und seine tmux-Sitzung bestehen, auch über einen Neustart von Mimir; in einem Pane auf einem Host gilt er nur, solange im Entwicklermodus SSH an ist. Die höchste Stufe bleibt bei der Sitzung, auch ohne Pane, bis du sie aufhebst oder eine Sitzung dieses Rechners weg ist. Mit einem Tresor gilt der Schalter für einfache Befehle nur, solange der Tresor offen ist; eine niedrigere Stufe gilt immer, und nur zum Anheben braucht es den offenen Tresor."
 ai.pane_level_title: "Höchste Stufe:"
-ai.pane_level_all: "4 wie die Schalter"
+ai.pane_level_all: "4 wie überall"
 ai.pane_level_read: "Die KI darf hier nur lesen, gleich was die Schalter der Stufen sagen."
 ai.pane_level_navigate: "Die KI darf hier nur lesen und navigieren, gleich was die Schalter der Stufen sagen."
 ai.pane_level_write: "Die KI darf hier höchstens schreiben, gleich was die Schalter der Stufen sagen. Befehle, Enter und Schließen sind aus."

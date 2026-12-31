@@ -354,7 +354,7 @@ Diese Texte und Seiten hat bisher niemand am Bildschirm gesehen. Öffne sie und 
 | N.7 | Zeilen der Seite "Hooks", Schalter "autonom" im Profil, Hinweis "eingeschränktes Profil" bei echtem SSH | Fälle 7.8, 7.13, 4.24 | |
 | N.8 | "Bekannte Hosts" mit geändertem Schlüssel, breit und schmal | Fall 4.7/4.8 | |
 | N.9 | Frage nach dem Weg ("Dorthin verbinden?") | Fall 4.24 | |
-| N.10 | Bleibt der Schalter "einfache Befehle" nach normalem Beenden bei einer noch laufenden Sitzung? | Strg+Shift+X, Mimir schließen, starten | |
+| N.10 | Ist "KI darf arbeiten" nach jedem Start aus, und bleibt ein geschlossenes Pane geschlossen? | Strg+Shift+T, ein Pane schließen, Mimir beenden, starten | |
 | N.11 | "Einstellungen" unterhalb der Tastenkürzel: Zeile "Instanz", Kopierknopf, "Installiertes Programm", "Letztes Ende" | Seite ganz durchrollen | |
 | N.12 | "KI": höchste Stufe je Pane; die gerahmte Frage eines Clients | Fälle 8.14, 8.6 | |
 | N.13 | Feste Leiste bei unlesbarem Datenverzeichnis; Texte zu SSH-Schlüsseln, die nicht zum Tresor passen; Zeile auf "Hooks" dazu | Fall 12.5 | |
