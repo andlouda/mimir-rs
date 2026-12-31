@@ -5953,3 +5953,13 @@ Regeln in `docs/SPEC.md`, "Zwei Arten von Panes: offen und geschlossen". Der Sch
 - **Frage (M3):** Welche Installationsorte zählen? **Entscheidung:** die, die am 31. Dezember 2026 zu sehen oder aus den Paketen bekannt waren, je Adapter in einer Liste. Fehlt einer, fragt Mimir; die Liste ist dann zu ergänzen.
 - **Frage (L2):** Was tut `mimir mcp`, wenn seine Eingabe mitten in einem Aufruf endet? **Entscheidung:** Es lässt dem Aufruf, der gerade auf Mimir wartet, noch zwei Sekunden und trennt dann die Verbindung. **Folge:** Wer eine Liste von Anfragen in `mimir mcp` leitet und die Eingabe sofort schließt, bekommt schnelle Antworten wie bisher, aber keine mehr, für die der Nutzer gefragt werden muss.
 - **Offen:** Ob der Kern sehen kann, dass seine eigene Warteschlange den Text schon ans Terminal gegeben hat (heute wartet er 120 ms).
+
+## Zusammenführung von `w-vault-answer`, `w-space`, `w-open` und `w-x86` (31. Dezember 2026)
+
+- **Gefunden und behoben:** Ein Client, dessen Text mit Enter ankam, hörte "ohne Enter". Wer das glaubt, schickt noch eines, und das beantwortet die nächste Frage im Pane. `Change::TextWritten` sagt jetzt, ob ein Enter dabei war; Anleitung und Beschreibungen der Werkzeuge sagen, was in einem offenen Pane gilt. **Folge:** Ein laufendes `mimir mcp` aus einer älteren Version kennt das Feld nicht; Clients nach der Aktualisierung neu starten.
+- **Entscheidung:** Das Fenster hat kein Ereignis mehr, das eine einzelne Stufe oder "einfache Befehle ohne Frage" einschaltet. Beide konnte niemand mehr auslösen.
+- **Entscheidung:** Die Meldungen über ein offenes Pane sagen "offen" und "läuft ohne Frage" statt "Automodus"; für ein geschlossenes stand dort "KI-Befehle fragen wieder", was nicht stimmte: Es kommt keine KI hinein. **Offen:** Protokoll, Details der Seite "KI" und die Frage bei der festen Liste nennen weiter den Automodus.
+- **Frage an den Eigentümer:** Die Leiste vor "KI darf arbeiten" hat 17 Zeilen bei 1200 Pixeln und füllt ein Fenster von 640 x 480 ganz. Alles darin sind Grenzen. Kürzen ließe sich die Liste der Stufen (drei Absätze, die der letzte Punkt aufhebt).
+- **Frage an den Eigentümer:** Bei 1920 Pixeln stehen auf der Seite "KI" rund 680 Pixel leer zwischen Inhalt und Liste. Mit der Randspalte und ihrer Linie (Hooks, SSH, Tresor, Protokoll) liest es sich gut; auf "KI" steht die Liste allein. Eine Haarlinie an ihrem linken Rand würde reichen.
+- **Offen:** Unter "Protokoll" und "Tresor" stehen Knöpfe in Formularen noch 4 Pixel auseinander ("Diesen Schlüssel hinzufügen", "Abbrechen").
+- **Offen, älter:** Ein Pane, das der gesperrte Tresor zurückhielt, trägt nach dem Öffnen "Tresor zu" weiter, bis Mimir neu gelesen hat, daneben "geschlossen".

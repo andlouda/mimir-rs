@@ -1069,3 +1069,27 @@ Ein Blick auf die Pixel dauert rund 16 ms; feiner ist die Messung nicht. Ohne tm
 Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rechenzeit bei 15 bis 16 ms. Die Werte vom Vormittag (38 ms mit der Leiste des Systems, 73 ms mit Mimirs) sind heute Nachmittag bei beiden Leisten höher; der Build ohne Ecke streut ebenso, es liegt also am Rechner und nicht an der Ecke.
 
 **Entscheidung:** Die Ecke bleibt, sie kostet nichts Messbares. Die Leiste des Systems durch eine Regel zu verbergen ist auf dem Pi der schnelle Weg zu einem Fenster ohne sie: in Ruhe im Ziel (33 ms), unter voller Last an dessen Rand (50 ms). Mimirs eigene Leiste verfehlt es bei Full HD weiter; die Vorgabe bleibt `auto`.
+
+## Text und Enter an einen Agenten: von Hand, hier und über SSH, und unter Last
+
+**Datum:** 31. Dezember 2026
+
+**Frage:** Kommt das Enter nach dem Text an, einzeln und nur beim Agenten, auch wenn der Rechner beschäftigt ist? Über SSH wartet Mimir dafür feste 700 ms.
+
+**Befehl:** das gebaute Programm mit Testmodus unter einem eigenen X11, `mimir mcp` als Client der Stufe 4, der eine Schalter an. Der "Agent" ist eine Kopie von `python3` an einem Installationsort von Claude Code (`~/.local/share/claude/versions/1.0.0`), die das Terminal auf Tasten stellt, die Einfügemarken verlangt und jedes gelesene Stück mit Uhrzeit aufschreibt. Der "Host" ist ein eigener `sshd` auf 127.0.0.1. Last: zwölf Schleifen auf vier Kernen (Last 11,6).
+
+**Beobachtung:**
+
+| Pane | Texte mit Enter unter Last | Text zuerst, Enter allein | Abstand |
+| --- | --- | --- | --- |
+| dieser Rechner, tmux | 12 | 12 | 0,18 bis 0,28 s |
+| SSH mit tmux | 11 | 11 | 0,8 bis 1,2 s |
+| SSH ohne tmux | 11 | 11 | 0,8 bis 1,3 s |
+
+- Ein Agent, der vier Sekunden nicht liest: Das Enter bleibt aus, der Client hört es in Worten. Der Text steht dann in der Eingabe, und der nächste hängt sich an.
+- Das Pane 100 bis 200 ms nach dem Text geschlossen (Strg+Umschalt+I): kein Enter. Angehaltener Agent, Kopie von `bash` namens `claude`, hier und über SSH: `sudo true` mit Enter fragt.
+- Nach einem Neustart von Mimir mit einem Agenten in tmux: Eine Zeile mit Enter kommt an, für zwei Zeilen fragt Mimir.
+- `RUNS_FILE` unter `dash`, `bash` und `busybox sh`: Programm, Skript hinter einem Link und eine tote Nummer richtig.
+- Mimirs Hook fragt (`rm`): Enter und Text des Clients fragen; nach dem eigenen Enter des Nutzers geht das nächste wieder durch. Eine Frage des Agenten selbst hält nichts auf.
+
+**Entscheidung:** 700 ms und 120 ms bleiben. Nicht probiert: eine langsame Leitung, ein echter Host, ein echter Agent mit Anmeldung, eine Verbindung, die mitten im Aufruf abreißt (nur im Test).
