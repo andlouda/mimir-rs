@@ -586,6 +586,13 @@ print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
   check_call "a key: denied" Bash 'cat ~/.ssh/id_ed25519' deny ssh_files
   check_call "rm: asked" Bash 'rm -rf x' ask rm
   check_call "ls: no decision" Bash 'ls' none -
+  # The harmless call beside it does not end the question of the hook (docs/
+  # SPEC.md, "Der Agent fragt gerade selbst etwas"): only the end of the call
+  # that asked does, once its dialog was told, as Claude Code does it.
+  until_look "${LABEL}a call beside it leaves the question" "panes[$AGENT_PANE]['check']" "asking rm" 15
+  trigger "Notification permission_prompt"
+  agrees "the dialog of the hook: waiting" waiting "'permission'" 0 waiting
+  trigger "PostToolUse Bash $(printf '%s' 'rm -rf x' | od -An -tx1 | tr -d ' \n')"
   until_look "${LABEL}the sidebar counts the denial" "panes[$AGENT_PANE]['check']" "denied 1 ssh_files" 15
   check_call "rm again: asked" Bash 'rm -rf y' ask rm
   until_look "${LABEL}the sidebar says Mimir asks" "panes[$AGENT_PANE]['check']" "asking rm" 15
