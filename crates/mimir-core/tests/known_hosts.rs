@@ -687,7 +687,7 @@ fn a_removal_is_logged_first_and_leaves_a_file_for_the_user_alone() {
 async fn the_core_lists_its_own_file_and_what_the_others_say_for_the_hosts_of_the_profiles() {
     let files = Files::new(b"");
     let data = files.directory.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    mimir_testkit::private::create_dir_all(&data);
     let own = files.own();
     let own_text = format!("old.example ssh-ed25519 {}\n", ed25519(1));
     std::fs::write(&own, &own_text).unwrap();

@@ -147,7 +147,7 @@ fn a_damaged_device_file_is_an_error_and_stays_as_it_is() {
     ] {
         let outer = tempfile::tempdir().unwrap();
         let root = outer.path().join("store");
-        std::fs::create_dir(&root).unwrap();
+        mimir_testkit::private::create_dir_all(&root);
         let file = root.join("device");
         std::fs::write(&file, damaged).unwrap();
 
@@ -168,7 +168,7 @@ fn a_damaged_device_file_is_an_error_and_stays_as_it_is() {
 fn a_directory_in_place_of_the_device_file_is_an_error() {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("store");
-    std::fs::create_dir_all(root.join("device")).unwrap();
+    mimir_testkit::private::create_dir_all(&root.join("device"));
 
     let result = Store::open(&root);
 

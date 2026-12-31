@@ -8,7 +8,7 @@ use super::*;
 fn a_second_run_removes_nothing_while_the_first_one_uses_the_directory() {
     let place = tempfile::tempdir().unwrap();
     let path = place.path().join("run").join("ssh-keys");
-    std::fs::create_dir_all(path.join("0123")).unwrap();
+    mimir_testkit::private::create_dir_all(&path.join("0123"));
 
     let first = RuntimeDir::for_run(&path).unwrap();
     assert!(is_empty(&path), "what an earlier run left goes");
@@ -30,8 +30,18 @@ fn a_second_run_removes_nothing_while_the_first_one_uses_the_directory() {
     // Once nobody uses the directory, what is left there goes.
     drop((second, third));
     std::mem::forget(other_login);
-    let _next = RuntimeDir::for_run(&path).unwrap();
-    assert!(is_empty(&path));
+    // "Nobody" is true a moment later: another test of this program may just
+    // be starting `ssh-keygen`, and until its child has called `exec` it
+    // holds the descriptors of this process, the lock with them.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let _next = RuntimeDir::for_run(&path).unwrap();
+        if is_empty(&path) {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "what was left stays");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[test]

@@ -221,7 +221,7 @@ fn the_name_of_a_key_is_one_plain_line_and_a_key_needs_what_makes_it_one() {
 
 #[test]
 fn a_vault_of_the_first_format_is_moved_over_when_it_is_opened_and_keeps_its_secrets() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = mimir_testkit::private::tempdir();
     let id = password_of(PROFILE);
     first_format_vault(directory.path(), MASTER, &[(&id, PASSWORD)]);
     let head = || std::fs::read_to_string(directory.path().join("vault.json")).unwrap();

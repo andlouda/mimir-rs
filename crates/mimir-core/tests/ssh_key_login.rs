@@ -1528,7 +1528,7 @@ async fn leftovers_of_an_earlier_run_go_when_the_core_starts() {
         return;
     };
     let left = server.runtime().join("0123456789abcdef0123456789abcdef");
-    std::fs::create_dir_all(&left).unwrap();
+    mimir_testkit::private::create_dir_all(&left);
     std::fs::write(left.join("id_ed25519_sk"), fake_handle()).unwrap();
     let (core, _events) = core_for(
         &server,

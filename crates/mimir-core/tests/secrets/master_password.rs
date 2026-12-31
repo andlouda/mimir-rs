@@ -197,7 +197,7 @@ fn a_vault_without_a_master_password_takes_none_and_no_master_password_proves_an
 
 #[test]
 fn a_vault_of_the_first_format_takes_another_master_password_and_keeps_its_secrets() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = mimir_testkit::private::tempdir();
     let name = password_of(PROFILE);
     first_format_vault(directory.path(), MASTER, &[(&name, PASSWORD)]);
     let before = snapshot(directory.path());

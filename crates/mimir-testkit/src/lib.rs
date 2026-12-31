@@ -12,6 +12,8 @@
 //!   build has.
 //! - [`ports`] and [`sshd`]: a port no other test has, held as long as it
 //!   is used, and the throwaway SSH server on it.
+//! - [`private`]: a directory only this user can write in, whatever the
+//!   umask of the run.
 //! - [`tmux`]: the end of every tmux server a test starts.
 //!
 //! No program links this crate; it is a development dependency only. It
@@ -19,6 +21,7 @@
 //! its unit tests too.
 
 pub mod ports;
+pub mod private;
 pub mod programs;
 pub mod skip;
 pub mod sources;
