@@ -39,7 +39,14 @@ fn somebody_else() -> u32 {
     }
 }
 
-/// One message with nothing beside it.
+fn yes() -> bool {
+    true
+}
+
+/// Whoever asked still waits.
+static WAITS: fn() -> bool = yes;
+
+/// One message with nothing beside it, of somebody who still waits.
 fn job<'a>(socket: &'a UnixDatagram, bytes: &'a [u8], sender: u32) -> Job<'a> {
     Job {
         socket: socket.as_fd(),
@@ -48,6 +55,7 @@ fn job<'a>(socket: &'a UnixDatagram, bytes: &'a [u8], sender: u32) -> Job<'a> {
         to: None,
         carried: &[],
         sender,
+        still_asked: &WAITS,
     }
 }
 
@@ -217,6 +225,7 @@ fn a_piece_of_a_stream_goes_as_far_as_there_is_room() {
         to: None,
         carried: &[],
         sender: me(),
+        still_asked: &WAITS,
     };
     let Handed::Went(Ok(went)) = hand.send(&stream) else {
         panic!("the piece was not sent");
@@ -235,10 +244,37 @@ fn a_piece_of_a_stream_goes_as_far_as_there_is_room() {
                 full = true;
                 break;
             }
-            Handed::NotTaken => panic!("the hand is gone"),
+            other => panic!("{other:?}"),
         }
     }
     assert!(full, "a socket nobody reads from took everything");
+}
+
+/// Fails if a message is sent for somebody who is gone by the time its turn
+/// has come: the number of its sender may be another process's by then. To
+/// see it fail: take the look out of `Hand::send`.
+#[test]
+fn nothing_is_sent_for_whoever_no_longer_waits() {
+    let hand = a_hand();
+    let (from, to) = a_pair_that_asks();
+    let asked = std::cell::Cell::new(0);
+    let is_gone = || {
+        asked.set(asked.get() + 1);
+        false
+    };
+    let late = Job {
+        still_asked: &is_gone,
+        ..job(&from, b"late", me())
+    };
+    assert_eq!(hand.send(&late), Handed::Gone);
+    assert_eq!(asked.get(), 1);
+    assert!(nothing_arrived(&to));
+    // The hand is there for the next one.
+    assert_eq!(hand.send(&job(&from, b"next", me())), Handed::Went(Ok(4)));
+    assert_eq!(arrived(&to).0, b"next");
+    // Where there is no hand, nobody is asked: whoever sends then looks itself.
+    assert_eq!(Hand::nobody().send(&late), Handed::NotTaken);
+    assert_eq!(asked.get(), 1);
 }
 
 /// Fails if a hand that is gone is waited for, or asked again and again: the

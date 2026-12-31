@@ -77,11 +77,18 @@ pub(crate) struct Job<'a> {
     pub(crate) carried: &'a [OwnedFd],
     /// Who sends, by the number it has in the box ([`Hand::number_of`]).
     pub(crate) sender: u32,
+    /// Whether whoever asked still waits for this call. Asked once more
+    /// right before the message is given: a message may have waited for the
+    /// one before it, and the number of its sender names that process only
+    /// for as long as it waits.
+    pub(crate) still_asked: &'a dyn Fn() -> bool,
 }
 
 /// What came of a message that was given to the hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handed {
+    /// Whoever asked is gone: nothing was sent, and nobody is to send it.
+    Gone,
     /// The hand made the call, and this is how it went. Also "timed out"
     /// where it had all of the message and said nothing: it may have gone,
     /// so it is not sent a second time.
@@ -278,6 +285,9 @@ impl Hand {
         let Some(channel) = held.as_ref() else {
             return Handed::NotTaken;
         };
+        if !(job.still_asked)() {
+            return Handed::Gone;
+        }
         if give(channel, &head, name.unwrap_or_default(), job).is_err() {
             // The hand has not all of it, and with its end closed it never
             // will: it sends nothing of which a part is missing.

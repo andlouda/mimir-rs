@@ -448,7 +448,9 @@ impl Call {
         // Who sends, by its number in the box. Asked before the first look
         // below at whether the call still waits: so it is the number of who
         // asked, and stays that for as long as the call waits.
-        let sender = hand.and_then(|hand| Some((hand, hand.number_of(self.process)?)));
+        let (process, id) = (self.process, self.id);
+        let sender =
+            hand.and_then(|hand| hand.number_of(process).map(|sender| (hand, sender)));
         let What::Send(sent) = &mut self.what else {
             return Sending::Over(Err(libc::EACCES));
         };
@@ -485,6 +487,7 @@ impl Call {
                     to: address,
                     carried: &sent.carried,
                     sender,
+                    still_asked: &|| sys::still_asked(listener, id),
                 })
             });
             let went = match handed {
@@ -492,6 +495,7 @@ impl Call {
                 Handed::NotTaken => {
                     sys::send(self.socket.as_fd(), &bytes, flags, address, &sent.beside)
                 }
+                Handed::Gone => return Sending::Gone,
             };
             match went {
                 Ok(went) => {
