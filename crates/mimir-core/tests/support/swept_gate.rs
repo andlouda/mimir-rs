@@ -100,6 +100,9 @@ pub struct YesWindow {
     /// What happens while a text is on its way to the agent: called once,
     /// when it is handed over so many times more.
     pub while_talking: Mutex<Option<(usize, Happens)>>,
+    /// The core never answers a text for an agent: the agent has not read
+    /// it yet, or the host does not answer.
+    pub talk_stays: AtomicBool,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -180,7 +183,13 @@ impl Executor for YesWindow {
         };
         self.carried.lock().unwrap().push(tool);
         self.talked.lock().unwrap().push((pane, text, enter));
-        Box::pin(async move { Ok(Carried::Changed(change)) })
+        let stays = self.talk_stays.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if stays {
+                std::future::pending::<()>().await;
+            }
+            Ok(Carried::Changed(change))
+        })
     }
 
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {

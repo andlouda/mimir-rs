@@ -1053,12 +1053,15 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
             let of_the_isolation = ["isolated_panes", "record_clock"].contains(&named.as_str())
                 && source.name == "mimir-core/src/access/elsewhere.rs";
             // What lets a text go to an agent until the user takes it back: a
-            // flag and nothing else. The gate gives it and ends it.
+            // flag and nothing else. The gate gives it and ends it; where a
+            // call is carried out it is ended when the client goes (finding
+            // M2 of the review of `d5067bfd..52146341`).
             let of_the_talk = named == "talk_permit"
                 && [
                     "mimir-core/src/access.rs",
                     "mimir-core/src/access/auto_mode.rs",
                     "mimir-core/src/access/auto_mode/talking.rs",
+                    "mimir-core/src/access/open_call.rs",
                 ]
                 .contains(&&*source.name);
             assert!(

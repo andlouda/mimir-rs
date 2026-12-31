@@ -74,7 +74,8 @@
 //! - It gets no more of the agent's environment than Mimir's two variables
 //!   (`mimir_core::guard::CHECK_SHELL`).
 //! - It ends with 0 and writes nothing to standard error, within three
-//!   seconds whatever happens.
+//!   seconds whatever happens, and a third of one more where it tells the
+//!   Mimir of the pane that it asks ([`super::asked`]).
 //!
 //! # Only bar
 //!
@@ -267,6 +268,8 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     if let Some(so_far) = SO_FAR.lock().ok().and_then(|so_far| *so_far) {
         verdict = verdict.or_stricter(so_far);
     }
+    // A question: the Mimir of the pane hears of it first (`super::asked`).
+    super::asked::tell(&verdict);
     // Exactly one line, also for no decision: the shell around the hook
     // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
     let line = call::hook_output(&verdict).unwrap_or_else(|| "none".to_owned());
@@ -750,7 +753,7 @@ pub(super) fn reach_at_once(socket: &Path) -> Option<UnixStream> {
 
 /// What the Mimir at the other end says of the call in `line`, if it says
 /// it before `until`.
-fn verdict_from(mut stream: UnixStream, line: &[u8], until: Instant) -> Verdict {
+pub(super) fn verdict_from(mut stream: UnixStream, line: &[u8], until: Instant) -> Verdict {
     let left = until
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(1));

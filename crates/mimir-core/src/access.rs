@@ -448,6 +448,7 @@ pub use apply_preset::{
 pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub(crate) use auto_mode::hooks_may_leave_out;
+pub use auto_mode::OWED_KIND as OPEN_SWITCH_OWED_KIND;
 pub use auto_mode::{is_talk, read_talk_mark, TalkMark, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING};
 pub use auto_mode::{
     names_from_pane, use_gate_for_hooks, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS, AUTO_ENDS,
@@ -2538,8 +2539,15 @@ impl Gate {
             // Made one of the mode above.
             UserChange::DeveloperSwitch(..) => None,
             // Where it raises the level nothing is taken: of this one and
-            // what is written the lower holds.
-            UserChange::PaneLevel { pane, highest } => Some(Taken::Level(*pane, *highest)),
+            // what is written the lower holds. A lower one is a no for the
+            // text that is on its way to the agent there as well (finding M2
+            // of the review of `d5067bfd..52146341`).
+            UserChange::PaneLevel { pane, highest } => {
+                if !raises {
+                    state.end_talks(|of| of == *pane);
+                }
+                Some(Taken::Level(*pane, *highest))
+            }
             // Known from now on, before the next call: what is kept for
             // the session holds for the pane.
             UserChange::PanePlace {
@@ -2564,7 +2572,14 @@ impl Gate {
                 Some(Taken::SetRule(set.clone(), rule.clone()))
             }
             // As with a pane: of this one and what is written the lower holds.
+            // And no text of a client goes on to an agent on what was looked
+            // up before: of every client, for the gate does not ask first
+            // whose call is on its way. One that is hit says so, and its
+            // client calls again.
             UserChange::ClientLevel { client, highest } => {
+                if !raises {
+                    state.end_talks(|_| true);
+                }
                 Some(Taken::ClientLevel(client.clone(), *highest))
             }
             // The click writes it, and every check reads the entry anew.
@@ -2574,6 +2589,8 @@ impl Gate {
             // Gone for this run, also where its entry cannot be deleted.
             UserChange::ClientRemoved(client) => {
                 state.clients.removed(client);
+                // Nor does its Enter go in seconds later.
+                state.end_talks(|_| true);
                 None
             }
             UserChange::PaneForgotten(pane) => {
@@ -4489,6 +4506,7 @@ impl Gate {
         // prompt of a shell is a command from here on (`auto_mode::shell_line`).
         // The log keeps the name the client called it by.
         let command = self.as_a_command(&tool).await;
+        let is_a_command_now = matches!(command, Ok(Some(_)));
         let tool = match command {
             Ok(command) => command.unwrap_or(tool),
             Err(refusal) => {
@@ -4497,6 +4515,19 @@ impl Gate {
                 return Err(refusal);
             }
         };
+        // It was checked as text, of level 3. As the command it is from here
+        // on it needs the level of one, from the client and from the pane,
+        // before anything is put to the user or written as allowed; and the
+        // log names the level of what runs (finding L1 of the review of
+        // `d5067bfd..52146341`).
+        if is_a_command_now {
+            if let Err(refusal) = self.check_call(connection, &tool).await {
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
+                return Err(refusal);
+            }
+            record.level = tool.level().number();
+        }
 
         // Step 4c: a command, a text or the line before Enter is judged
         // before anything is recorded as allowed or asked.
@@ -4640,6 +4671,8 @@ impl Gate {
         // Given in one look with what it rests on, and ended with it.
         let talks_to = tool.pane().filter(|_| unasked == Some(Unasked::Talking));
         let permit = talks_to.and_then(|pane| self.state().permit_to_talk(pane));
+        // Ended as well where the client goes before the Enter went in.
+        let ends_with_the_client = permit.clone();
         Carrying::new(
             Box::pin(async move {
                 // From here on the window may have been told.
@@ -4693,6 +4726,7 @@ impl Gate {
             }),
             client,
             counted,
+            ends_with_the_client,
         )
     }
 

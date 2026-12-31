@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mimir_core::access::{PaneSite, ANSWERED_BEFORE, PANE_AUTO, QUESTION_ALLOWED};
 use mimir_core::audit::AuditOutcome;
-use mimir_proto::control::{RefusalCode, ServerMessage, Tool};
+use mimir_proto::control::{Level, RefusalCode, ServerMessage, Tool};
 use mimir_proto::InFront;
 
 #[path = "support/swept_gate.rs"]
@@ -274,4 +274,51 @@ async fn at_a_shell_on_a_host_it_is_the_same() {
         let as_text = outcome(&on_a_host(), text(PANE, &format!("{line}\r"))).await;
         assert_eq!(as_text, as_command, "{line:?}");
     }
+}
+
+/// Finding L1 of the review of `d5067bfd..52146341`: the level was checked
+/// for the text (3), and the command it became (4) went on. In a pane held to
+/// level 3 a line of the hard list was put to the user, whose yes led to a
+/// refusal, and the log said "allowed" before it said "refused". The
+/// production change this fails for: the line going on as a command without
+/// the level of one being asked of the pane and of the client.
+#[tokio::test]
+async fn the_line_needs_the_level_of_a_command() {
+    for line in ["sudo true\r", "ls -la\r"] {
+        let swept = at_a_shell();
+        assert!(swept.gate.set_pane_level(PANE, Level::Write));
+        let (asked, carried, code) = outcome(&swept, text(PANE, line)).await;
+        assert_eq!((asked, carried.len()), (0, 0), "{line:?}");
+        let as_command = outcome(&swept, run(line.trim_end_matches('\r'))).await;
+        assert_eq!((0, Vec::new(), code), as_command, "{line:?}");
+        assert!(code.is_some(), "{line:?}");
+        // And the log never said that it was let through.
+        let log = swept.log.0.lock().unwrap();
+        let let_through = log.iter().any(|entry| {
+            entry.tool == "write_text" && matches!(entry.outcome, AuditOutcome::Allowed)
+        });
+        assert!(!let_through, "{line:?}");
+    }
+}
+
+/// The same finding, in the log: a line that ran was written down with the
+/// level of text. The production change this fails for: the entries of a
+/// line that ran as a command naming another level than `run_command` has.
+#[tokio::test]
+async fn the_log_names_the_level_of_what_ran() {
+    let levels_of = async |sent: &str| -> Vec<Option<u8>> {
+        let swept = at_a_shell();
+        swept.call(text(PANE, sent)).await;
+        let log = swept.log.0.lock().unwrap();
+        let written = log.iter().filter(|entry| entry.tool == "write_text");
+        written.map(|entry| entry.level).collect()
+    };
+    let command = Some(Level::Run.number());
+    assert_eq!(levels_of("ls -la\r").await, vec![command, command]);
+    // Words without an Enter stay what they are.
+    let words = levels_of("not a command").await;
+    assert!(!words.is_empty());
+    assert!(words
+        .iter()
+        .all(|level| *level == Some(Level::Write.number())));
 }

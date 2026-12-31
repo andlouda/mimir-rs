@@ -34,7 +34,19 @@ pub(super) struct AgentMore {
     /// The panes in which the agent has asked the user something since the
     /// checking hook last said "ask" ([`State::own_question_heard`]).
     own_seen: std::collections::HashSet<PaneId>,
+    /// The panes whose agent the checking hook has judged a call of, or
+    /// said that it asked about one: Mimir's hook checks there.
+    checked: std::collections::HashSet<PaneId>,
+    /// For how many calls of a pane that may still be open the core counted
+    /// "no decision": a dialog about one of those is the agent's own
+    /// ([`State::dialog_unheard_of`]).
+    let_be: std::collections::HashMap<PaneId, u32>,
 }
+
+/// The rule of a question the core heard of from nobody: a dialog about a
+/// checked tool where Mimir's hook checks and no verdict stands for it. The
+/// word the shell around the hook asks with when the checker failed.
+const UNHEARD: &str = "checker_failed";
 
 impl State {
     /// A round begins: the questions to the hosts it goes on with.
@@ -137,13 +149,20 @@ impl State {
     /// if the question was seen and no other call is open that may still ask
     /// it. A verdict on another call never ends it.
     pub(super) fn own_question_heard(&mut self, pane: PaneId, event: &AgentEvent) {
+        let is_of_another = self
+            .hook_states
+            .get(&pane)
+            .is_some_and(|kept| kept.is_of_another(event));
+        if is_of_another {
+            return;
+        }
+        // First whether this very event is a question the core was told of
+        // by nobody: it stands from here on.
+        self.dialog_unheard_of(pane, event);
         if !self.own_question_stands(pane) {
             return;
         }
         let kept = self.hook_states.get(&pane);
-        if kept.is_some_and(|kept| kept.is_of_another(event)) {
-            return;
-        }
         if event.kind.asks_the_user() {
             if event.kind == AgentEventKind::AsksPermission {
                 self.agent_more.own_seen.insert(pane);
@@ -174,6 +193,100 @@ impl State {
         });
         if is_over {
             self.own_question_is_over(pane);
+        }
+    }
+
+    /// The checking hook judged a call of the agent of this pane, and the
+    /// core counted the verdict; `let_be`: it was "no decision".
+    pub(super) fn check_counted(&mut self, pane: PaneId, let_be: bool) {
+        self.agent_more.checked.insert(pane);
+        if let_be {
+            let calls = self.agent_more.let_be.entry(pane).or_default();
+            *calls = calls.saturating_add(1);
+        }
+    }
+
+    /// The checking hook says that its last word on a call is a question,
+    /// by whichever way it came to it: the question is Mimir's own from here
+    /// on, as if the core had judged so itself (finding M1 of the review of
+    /// `d5067bfd..52146341`). The rule of a question that stands already
+    /// stays.
+    pub(super) fn hook_asked(&mut self, pane: PaneId, rule: &str) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        self.agent_more.checked.insert(pane);
+        let counts = self
+            .check_counts
+            .entry(pane)
+            .or_insert_with(|| no_checks(pane));
+        if counts.asking.is_none() {
+            counts.asked = counts.asked.saturating_add(1);
+            counts.asking = Some(rule.to_owned());
+        }
+        self.own_question_comes(pane);
+    }
+
+    /// An event of the agent of a pane, for the question nobody told the
+    /// core of (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas",
+    /// "Woher der Kern von der Frage weiß"; finding M1 of the review of
+    /// `d5067bfd..52146341`).
+    ///
+    /// Where Mimir's hook checks, a dialog about a checked tool is the
+    /// agent's own only if the core counted "no decision" for a call that
+    /// may still be open. Otherwise the hook asked and the core did not hear
+    /// of it (it died, was ended, or never reached the core), and only the
+    /// user answers. On an SSH host the scripts of the hook do not say their
+    /// last word, and their own rules may ask where the core said nothing:
+    /// there every such dialog is Mimir's.
+    ///
+    /// A notice of the same dialog is no second one. A dialog about a tool
+    /// the hook is not asked about is the agent's own.
+    fn dialog_unheard_of(&mut self, pane: PaneId, event: &AgentEvent) {
+        match event.kind {
+            AgentEventKind::AsksPermission if !event.by_notice => {
+                // Used up, whichever call the dialog is about.
+                let let_be = self.agent_more.let_be.remove(&pane).unwrap_or(0);
+                let is_checked_tool = event
+                    .tool
+                    .as_deref()
+                    .is_none_or(|tool| crate::guard::TOOLS.contains(&tool));
+                let on_a_host = self.pane_hosts.contains_key(&pane);
+                let is_unheard = is_checked_tool
+                    && self.agent_more.checked.contains(&pane)
+                    && (let_be == 0 || on_a_host)
+                    && !self.own_question_stands(pane);
+                if is_unheard {
+                    let counts = self
+                        .check_counts
+                        .entry(pane)
+                        .or_insert_with(|| no_checks(pane));
+                    counts.asked = counts.asked.saturating_add(1);
+                    counts.asking = Some(UNHEARD.to_owned());
+                }
+            }
+            // A call that was let be is over.
+            AgentEventKind::CallEnded | AgentEventKind::CallFailed => {
+                if let Some(calls) = self.agent_more.let_be.get_mut(&pane) {
+                    *calls = calls.saturating_sub(1);
+                }
+            }
+            // No call of before is open any more.
+            AgentEventKind::Prompt
+            | AgentEventKind::SessionBegan
+            | AgentEventKind::SessionWentOn
+            | AgentEventKind::SessionEnded
+            | AgentEventKind::Idle
+            | AgentEventKind::TurnEnded => {
+                self.agent_more.let_be.remove(&pane);
+            }
+            AgentEventKind::AsksPermission
+            | AgentEventKind::CallBegan
+            | AgentEventKind::AsksInput
+            | AgentEventKind::OtherNotice
+            | AgentEventKind::SubagentBegan
+            | AgentEventKind::SubagentEnded
+            | AgentEventKind::HistoryShortens => {}
         }
     }
 
@@ -250,6 +363,8 @@ impl State {
         self.forget_agent_more(pane);
         self.agent_more.isolated.remove(&pane);
         self.agent_more.own_seen.remove(&pane);
+        self.agent_more.checked.remove(&pane);
+        self.agent_more.let_be.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question

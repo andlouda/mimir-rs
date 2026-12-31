@@ -1283,7 +1283,10 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // And one on 30 December 2026 for the same reason: what the limits of
     // the record left out.
     // And the reports of Mimir's own errors, on the same day.
-    assert_eq!(PlaceKind::ALL.len(), 60);
+    // One came on 31 December 2026: which levels the switch "AI may work"
+    // has to take on this machine again (finding L4 of the review of
+    // `d5067bfd..52146341`).
+    assert_eq!(PlaceKind::ALL.len(), 61);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");

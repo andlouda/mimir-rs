@@ -422,25 +422,163 @@ fn an_answer_that_is_no_verdict_makes_claude_code_ask() {
     }
 }
 
+/// The one line a listener was sent over the connection that waits in its
+/// queue, or `None` where nobody connected.
+fn sent_to(listener: &UnixListener) -> Option<Value> {
+    let (stream, _) = listener.accept().ok()?;
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut line = Vec::new();
+    let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
+    Some(serde_json::from_slice(&line).expect("a line of JSON"))
+}
+
+/// Until the review of `d5067bfd..52146341` (finding M1) nobody connected
+/// for either: the Mimir of the pane never heard that Claude Code asks
+/// because of this program, and let an AI client answer the dialog. The
+/// call is still asked of nobody; that it is asked about is told, with the
+/// rule and nothing of the call.
 #[test]
-fn input_too_large_or_unreadable_makes_claude_code_ask_without_asking_mimir() {
+fn input_too_large_or_unreadable_makes_claude_code_ask_and_mimir_hears_only_that() {
     let (_place, socket) = private_place();
     let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let long = "x".repeat(70 * 1024);
-    let (output, _) = check(Some(&socket), &event("Bash", &json!({ "command": long })));
+    let (output, took) = check(Some(&socket), &event("Bash", &json!({ "command": long })));
     let (said, reason) = told(&output).expect("a decision");
     assert_eq!(said, "ask");
     assert!(reason.contains("too_long"), "{reason}");
+    assert!(took < BOUND, "{took:?}");
+    assert_eq!(
+        sent_to(&listener),
+        Some(json!({"v": 1, "asked": "too_long", "mark": MARK}))
+    );
     let (output, _) = check(Some(&socket), b"{not json");
     let (said, reason) = told(&output).expect("a decision");
     assert_eq!(said, "ask");
     assert!(reason.contains("check_failed"), "{reason}");
-    // Nobody connected for either.
-    assert!(listener.accept().is_err());
-    // A tool the hook does not check: nothing.
+    assert_eq!(
+        sent_to(&listener),
+        Some(json!({"v": 1, "asked": "check_failed", "mark": MARK}))
+    );
+    // And nobody connected a second time for either.
+    assert_eq!(sent_to(&listener), None);
+    // A tool the hook does not check: nothing, and nothing is told.
     let (output, _) = check(Some(&socket), &event("WebFetch", &json!({"url": "x"})));
     assert_eq!(told(&output), None);
+    assert_eq!(sent_to(&listener), None);
+}
+
+/// A listener in the place of Mimir that answers every connection with
+/// `none`, and keeps every line it was sent.
+fn says_none_to_all(socket: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
+    let listener = UnixListener::bind(socket).unwrap();
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = std::sync::Arc::clone(&lines);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut line = Vec::new();
+            let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
+            if let Ok(sent) = serde_json::from_slice::<Value>(&line) {
+                kept.lock().unwrap().push(sent);
+            }
+            let _ = stream.write_all(b"none\n");
+        }
+    });
+    lines
+}
+
+/// Finding M1 of the review of `d5067bfd..52146341`: the Mimir of the pane
+/// said "none", Claude Code asked all the same, and Mimir never heard of it:
+/// the working directory of the call was none, or this program's own rules
+/// ask. The production change this fails for: the last word of this program
+/// not being told where it is a question, on any of its ways there; a call
+/// that is let be being told as one; or anything of the call in that line.
+#[test]
+fn whichever_way_the_hook_comes_to_ask_the_mimir_of_the_pane_is_told() {
+    let asked = |lines: &[Value]| -> Vec<Value> {
+        let told = lines.iter().filter(|line| line.get("asked").is_some());
+        told.cloned().collect()
+    };
+    // The working directory has a line break in it: nobody is asked about
+    // the call, and the question is told.
+    let (_place, socket) = private_place();
+    let lines = says_none_to_all(&socket);
+    let input = serde_json::to_vec(&json!({
+        "session_id": "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10",
+        "cwd": "/home/dev/pro\nject",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls marker-5c1e"},
+    }))
+    .unwrap();
+    let (output, took) = check(Some(&socket), &input);
+    assert_eq!(told(&output).expect("a decision").0, "ask");
+    assert!(took < BOUND, "{took:?}");
+    let lines_now = kept_when(&lines, 1);
+    assert_eq!(
+        lines_now,
+        vec![json!({"v": 1, "asked": "unreadable", "mark": MARK})]
+    );
+
+    // Mimir says "none" and this program's own rule asks: told as well,
+    // after the call was asked about, and with nothing of it.
+    let (_place, socket) = private_place();
+    let lines = says_none_to_all(&socket);
+    let command = json!({"command": "rm -rf marker-5c1e"});
+    let (output, _) = check(Some(&socket), &event("Bash", &command));
+    let (said, reason) = told(&output).expect("a decision");
+    assert_eq!(said, "ask");
+    // The rule Claude Code was told is the one Mimir is told.
+    let (_, rule) = reason.rsplit_once("rule ").expect("a rule");
+    let rule = rule.trim_end_matches(").");
+    let lines_now = kept_when(&lines, 2);
+    assert_eq!(
+        asked(&lines_now),
+        vec![json!({"v": 1, "asked": rule, "mark": MARK})]
+    );
+    assert!(lines_now[0].get("check").is_some(), "{lines_now:?}");
+    assert_eq!(lines_now.len(), 2, "{lines_now:?}");
+    let told_last = lines_now.last().expect("a line").to_string();
+    assert!(!told_last.contains("marker-5c1e"), "{told_last}");
+
+    // A call that is let be, and one that is denied: nothing is told.
+    for command in ["ls -la src", "cat ~/.ssh/id_ed25519"] {
+        let (_place, socket) = private_place();
+        let lines = says_none_to_all(&socket);
+        let (output, _) = check(
+            Some(&socket),
+            &event("Bash", &json!({ "command": command })),
+        );
+        assert_ne!(
+            told(&output).map(|(said, _)| said).as_deref(),
+            Some("ask"),
+            "{command}"
+        );
+        // A line that was sent all the same would be there by now.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(asked(&kept_when(&lines, 1)), Vec::<Value>::new());
+    }
+}
+
+/// What a listener was sent, once it has so many lines; what it has after
+/// five seconds otherwise.
+fn kept_when(lines: &std::sync::Mutex<Vec<Value>>, count: usize) -> Vec<Value> {
+    let begun = Instant::now();
+    loop {
+        let kept = lines.lock().unwrap().clone();
+        if kept.len() >= count || begun.elapsed() > Duration::from_secs(5) {
+            return kept;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

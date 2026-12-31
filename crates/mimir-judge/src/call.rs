@@ -579,6 +579,21 @@ pub fn reason(verdict: &Verdict) -> String {
     }
 }
 
+/// The member by which a line says that the checking hook has Claude Code
+/// ask its user ([`asked_line`]).
+pub const ASKED: &str = "asked";
+
+/// The line by which the checking hook tells the Mimir of its pane that its
+/// last word on a call is a question, by whichever way it came to it
+/// (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas"): the mark of the
+/// pane and the word of the rule, with its line break. Nothing of the call.
+pub fn asked_line(mark: &str, rule: &str) -> Vec<u8> {
+    let line = json!({"v": 1, "asked": known_rule(rule), "mark": mark});
+    let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
+    bytes.push(b'\n');
+    bytes
+}
+
 /// What the hook prints for Claude Code: the JSON of a decision, or
 /// nothing for no decision.
 pub fn hook_output(verdict: &Verdict) -> Option<String> {

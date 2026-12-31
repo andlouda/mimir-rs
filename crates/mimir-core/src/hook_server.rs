@@ -409,14 +409,20 @@ impl Checker {
         } else {
             Verdict::ask("rate")
         };
+        // The core hears of the verdict before the log is written: the log
+        // waits for the disk, and a question of the hook has to stand in the
+        // core before the dialog can (finding M1 of the review of
+        // `d5067bfd..52146341`). It only ever makes the core stricter.
+        let site = match profile {
+            Some(profile) => RecordSite::Host(profile.to_owned()),
+            None => RecordSite::Local,
+        };
+        let at_ms = now_ms();
+        if let Some(pane) = pane {
+            link.checked(site.clone(), pane, verdict, mode, at_ms).await;
+        }
         record_check(log, tool, &verdict, pane, profile).await;
         if let Some(pane) = pane {
-            let site = match profile {
-                Some(profile) => RecordSite::Host(profile.to_owned()),
-                None => RecordSite::Local,
-            };
-            let at_ms = now_ms();
-            link.checked(site.clone(), pane, verdict, mode, at_ms).await;
             link.record_check(site, pane, judged, verdict, at_ms).await;
         }
         verdict
@@ -510,6 +516,22 @@ where
     F: FnOnce(PaneMark) -> P,
     P: std::future::Future<Output = Option<PaneId>>,
 {
+    // The last word of the hook on a call, where that is a question: the
+    // core hears that Claude Code asks because of Mimir, by whichever way
+    // the hook came to it, before the hook answers Claude Code (finding M1
+    // of the review of `d5067bfd..52146341`). The core first, then the log.
+    if let Some(asked) = guard::read_asked_line(line) {
+        let verdict = Verdict::ask(asked.rule);
+        let pane = match asked.mark {
+            Some(mark) => find_pane(mark).await,
+            None => None,
+        };
+        if let Some(pane) = pane {
+            link.hook_asked(pane, verdict.rule).await;
+        }
+        record_check(log, "", &verdict, pane, profile).await;
+        return Some(verdict);
+    }
     match guard::read_check_line(line) {
         CheckLine::NotACheck => None,
         CheckLine::Unreadable(verdict) => {

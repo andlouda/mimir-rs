@@ -17,6 +17,7 @@ use tokio::time::timeout;
 
 use super::{AnswerWay, Carried, Clock, Refusal, Reply, State, LEFT_PATIENCE};
 use crate::audit::{AuditEntry, AuditOutcome, AuditSink};
+use crate::talk_permit::TalkPermit;
 
 /// How many tools may still be carried out for one client after it left,
 /// and for all together, before its next call is refused: a client that
@@ -233,7 +234,9 @@ impl Drop for LeftPlace {
 /// A tool that is being carried out (`Gate::carry`). Dropped before its
 /// answer is there, because the client of the call went, it goes on on a
 /// task of its own for at most [`LEFT_PATIENCE`]: the window does what it
-/// was told either way, and the log has to say what came of it.
+/// was told either way, and the log has to say what came of it. Text and
+/// Enter for an agent are the exception: what has not gone in by then does
+/// not go in any more (`permit`).
 pub(super) struct Carrying {
     /// `None` once it is done.
     work: Option<Reply<'static, Result<Carried, Refusal>>>,
@@ -241,6 +244,12 @@ pub(super) struct Carrying {
     /// came over no connection.
     client: Option<Client>,
     state: Arc<Mutex<State>>,
+    /// What lets its text and Enter go to an agent, where it is such a call
+    /// (`auto_mode::talking`). It ends when the client goes: nobody is left
+    /// to hear what came of the Enter, and the user who disconnects a client
+    /// means its Enter as well (finding M2 of the review of
+    /// `d5067bfd..52146341`).
+    permit: Option<TalkPermit>,
 }
 
 impl Carrying {
@@ -248,11 +257,13 @@ impl Carrying {
         work: Reply<'static, Result<Carried, Refusal>>,
         client: Option<Client>,
         state: Arc<Mutex<State>>,
+        permit: Option<TalkPermit>,
     ) -> Self {
         Self {
             work: Some(work),
             client,
             state,
+            permit,
         }
     }
 }
@@ -277,6 +288,13 @@ impl Drop for Carrying {
         let Some(work) = self.work.take() else {
             return;
         };
+        // The client went before the answer was there: nothing more of it
+        // goes into the pane. What is left of the work goes on below so that
+        // the log says what came of it, and finds the permit ended right
+        // before each write.
+        if let Some(permit) = self.permit.take() {
+            permit.end();
+        }
         // Without a runtime (Mimir ends) the work is dropped here, and the
         // log says that what became of it is not known.
         if let Ok(runtime) = Handle::try_current() {

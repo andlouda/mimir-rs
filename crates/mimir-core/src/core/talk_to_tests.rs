@@ -168,6 +168,15 @@ impl Setup {
         assert!(self.core.envelopes.send(told).await.is_ok());
     }
 
+    /// The checking hook says that its last word on a call is a question.
+    async fn hook_asked(&self, rule: &'static str) {
+        let told = Envelope::HookAsked {
+            pane: self.pane,
+            rule,
+        };
+        assert!(self.core.envelopes.send(told).await.is_ok());
+    }
+
     /// An event of a hook of the agent, about this call if one is named.
     async fn hook(&self, name: E, call: Option<&str>) {
         self.hook_of("0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10", name, call)
@@ -175,11 +184,16 @@ impl Setup {
     }
 
     async fn hook_of(&self, session: &str, name: E, call: Option<&str>) {
+        self.hook_about(session, "Bash", name, call).await;
+    }
+
+    /// The same about a call of this tool.
+    async fn hook_about(&self, session: &str, tool: &str, name: E, call: Option<&str>) {
         let event = HookEvent {
             name,
             session_id: Some(session.to_owned()),
             transcript_path: None,
-            tool_name: call.map(|_| "Bash".to_owned()),
+            tool_name: call.map(|_| tool.to_owned()),
             tool_use_id: call.map(str::to_owned),
             agent_id: None,
             notification_type: None,
@@ -453,4 +467,130 @@ async fn the_users_answer_ends_the_question_of_mimirs_hook() {
     assert_eq!(setup.front().await, InFront::Unknown);
     setup.hook(E::UserPromptSubmit, None).await;
     assert_eq!(setup.front().await, claude(), "the next prompt");
+}
+
+const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
+
+impl Setup {
+    /// An Enter of a client for the agent is refused, and none went in.
+    async fn enter_is_the_users(&self, what: &str) {
+        assert_eq!(self.front().await, InFront::Unknown, "{what}");
+        let enter = self
+            .core
+            .talk_to(self.pane, None, true, TalkPermit::new())
+            .await;
+        assert!(matches!(enter, Response::Error { .. }), "{what}: {enter:?}");
+        assert!(!read(&self.read).contains('\r'), "{what}");
+    }
+}
+
+/// Finding M1 of the review of `d5067bfd..52146341`: the hook asked where
+/// the core's own verdict was "none" or the core never heard of the call (a
+/// working directory that is none, a call too long, a core that was late,
+/// another Mimir's pattern, the hook's own path), and the Enter of a client
+/// was the yes. The production change this fails for: the core going by its
+/// own verdict alone, or a "none" for that call or one beside it wiping what
+/// the hook said last.
+#[tokio::test]
+async fn what_the_hook_says_it_asked_is_the_users_whatever_the_core_judged() {
+    for cores_own in [None, Some(Verdict::NONE)] {
+        let setup = Setup::new().await;
+        setup.works().await;
+        if let Some(verdict) = cores_own {
+            setup.verdict(verdict).await;
+        }
+        setup.hook_asked("unreadable").await;
+        setup.enter_is_the_users("before the dialog").await;
+        setup.verdict(Verdict::NONE).await;
+        setup.hook(E::PreToolUse, Some("t1")).await;
+        setup.hook(E::PermissionRequest, Some("t1")).await;
+        setup.enter_is_the_users("the dialog").await;
+        setup.hook(E::PostToolUse, Some("t1")).await;
+        assert_eq!(setup.front().await, claude(), "it is over");
+    }
+}
+
+/// The same where even that word did not come: the hook died, was ended or
+/// never reached the core, and the shell around it asked. The production
+/// change this fails for: a dialog about a checked tool being taken for the
+/// agent's own where Mimir's hook checks and no verdict stands for the call;
+/// a verdict for a call that is over long ago counting for it; or a "none"
+/// being used for two dialogs.
+#[tokio::test]
+async fn a_dialog_the_core_heard_no_verdict_for_is_the_users_where_the_hook_checks() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    // A call that was let be, and is over: Mimir's hook checks here.
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    assert_eq!(setup.front().await, claude());
+    // The next one asks, and nobody told the core of a verdict.
+    setup.hook(E::PreToolUse, Some("t2")).await;
+    setup.hook(E::PermissionRequest, Some("t2")).await;
+    setup.enter_is_the_users("no verdict").await;
+    setup.hook(E::PostToolUse, Some("t2")).await;
+    assert_eq!(setup.front().await, claude(), "it is over");
+
+    // One "none" is one dialog of the agent's own, not two.
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t3")).await;
+    setup.hook(E::PermissionRequest, Some("t3")).await;
+    assert_eq!(setup.front().await, claude(), "the agent's own");
+    setup.hook(E::PreToolUse, Some("t4")).await;
+    setup.hook(E::PermissionRequest, Some("t4")).await;
+    setup
+        .enter_is_the_users("a second dialog on one verdict")
+        .await;
+}
+
+/// The owner's word holds where it can: what the agent asks of its own goes
+/// on being answered by a client. The production change this fails for: the
+/// rule above holding a dialog back that Mimir's hook cannot have caused: one
+/// about a tool it is not asked about, one in a pane where it never checked
+/// anything, or the notice that tells the same dialog a second time.
+#[tokio::test]
+async fn a_dialog_mimirs_hook_cannot_have_caused_stays_the_agents_own() {
+    // A tool the hook is not asked about, where it checks.
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    setup
+        .hook_about(SESSION, "WebFetch", E::PermissionRequest, Some("t2"))
+        .await;
+    assert_eq!(setup.front().await, claude(), "a tool that is not checked");
+
+    // A pane whose agent has no checking hook of Mimir's.
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PermissionRequest, Some("t1")).await;
+    assert_eq!(setup.front().await, claude(), "no checking hook");
+
+    // The notice of the dialog, behind the dialog itself.
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PermissionRequest, Some("t1")).await;
+    let notice = HookEvent {
+        session_id: Some(SESSION.to_owned()),
+        notification_type: Some("permission_prompt".to_owned()),
+        ..HookEvent::named(E::Notification)
+    };
+    let told = Envelope::HookEvent {
+        pane: setup.pane,
+        mark: PaneMark::parse("0123456789abcdef0123456789abcdef").expect("a mark"),
+        event: notice.neutral(),
+        at_ms: 1,
+        sender: None,
+    };
+    assert!(setup.core.envelopes.send(told).await.is_ok());
+    assert_eq!(
+        setup.front().await,
+        claude(),
+        "the notice of the same dialog"
+    );
 }

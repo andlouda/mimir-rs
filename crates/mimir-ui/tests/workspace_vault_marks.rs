@@ -65,7 +65,10 @@ fn a_closed_pane_does_not_say_that_the_vault_is_shut(cx: &mut TestAppContext) {
     for seals in [SealState::Locked, OPEN] {
         pane_2_is_held(&mut setup, Some(seals));
         for says in pane_2_says(&mut setup) {
-            assert!(says.contains(&ISOLATED_TAG.to_owned()), "{seals:?}: {says:?}");
+            assert!(
+                says.contains(&ISOLATED_TAG.to_owned()),
+                "{seals:?}: {says:?}"
+            );
             assert!(!says.contains(&shut), "{seals:?}: {says:?}");
             assert!(!says.contains(&unchecked), "{seals:?}: {says:?}");
         }

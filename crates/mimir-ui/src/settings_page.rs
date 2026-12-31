@@ -392,6 +392,9 @@ pub enum PlaceKind {
     OwnPresets,
     /// Which settings preset was chosen last, as one entry.
     ActivePreset,
+    /// Which levels the switch "AI may work" has to take on this machine
+    /// again, as one entry: there only while something is owed.
+    OpenSwitchOwed,
     /// Which sets of approvals the user chose for panes, one entry for each
     /// session.
     PaneSets,
@@ -481,7 +484,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 60] = [
+    pub const ALL: [PlaceKind; 61] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -516,6 +519,7 @@ impl PlaceKind {
         PlaceKind::ApprovalSets,
         PlaceKind::OwnPresets,
         PlaceKind::ActivePreset,
+        PlaceKind::OpenSwitchOwed,
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
@@ -585,6 +589,7 @@ impl PlaceKind {
             | PlaceKind::ApprovalSets
             | PlaceKind::OwnPresets
             | PlaceKind::ActivePreset
+            | PlaceKind::OpenSwitchOwed
             | PlaceKind::PaneSets
             | PlaceKind::BarLists
             | PlaceKind::LocalHookMode
@@ -702,6 +707,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::ApprovalSets => "settings.place_approval_sets",
         PlaceKind::OwnPresets => "settings.place_own_presets",
         PlaceKind::ActivePreset => "settings.place_active_preset",
+        PlaceKind::OpenSwitchOwed => "settings.place_open_switch_owed",
         PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::LocalHookMode => "settings.place_local_hook_mode",

@@ -298,6 +298,12 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::ActivePreset,
         kept(mimir_core::presets::ACTIVE_KIND),
     );
+    // What the switch "AI may work" owes the register of this machine
+    // (`docs/SPEC.md`, "Der eine Schalter", "Auch nach einem Absturz").
+    place(
+        PlaceKind::OpenSwitchOwed,
+        kept(mimir_core::access::OPEN_SWITCH_OWED_KIND),
+    );
     place(PlaceKind::PaneSets, kept(mimir_core::sets::PANE_SETS_KIND));
     place(PlaceKind::BarLists, kept(mimir_core::bar_sets::BAR_KIND));
     place(
