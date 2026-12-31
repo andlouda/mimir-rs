@@ -133,7 +133,11 @@ impl Render for Band {
         let groups = self.groups.iter().enumerate().map(|(group, parts)| {
             div()
                 .flex_none()
+                // As the pages have it: a group wider than the band wraps.
+                .max_w_full()
                 .flex()
+                .flex_wrap()
+                .justify_end()
                 .items_center()
                 // Two controls of a group stand apart as the pages set it.
                 .gap(m(CONTROL_GAP))

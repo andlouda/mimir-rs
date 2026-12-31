@@ -374,6 +374,8 @@ fn the_long_marks_are_whole_in_the_narrowest_sidebar(cx: &mut TestAppContext) {
 fn marks_stand_beside_a_name_that_leaves_room_and_under_one_that_does_not(cx: &mut TestAppContext) {
     let rows = |name: &str| in_a_directory(vec![shell(1, name, vec![tags::isolated_tag()])]);
     let (sidebar, cx, _events) = open(cx, rows("zsh"));
+    // Narrow enough that a long name and the word do not fit together.
+    drag_edge_to(&sidebar, cx, 150.);
     // Beside: the line is as high as any other.
     let row = line(cx, 2);
     assert!((f32::from(row.size.height) - ROW_HEIGHT).abs() < 1.);

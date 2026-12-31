@@ -4,6 +4,8 @@
 #
 # Usage: ci/tidy-target.test.sh
 set -u
+# The limit of whoever runs the checks is not the one tested here.
+unset TARGET_LIMIT_GB
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # On the disk of the repository, not under /tmp; a directory of this run

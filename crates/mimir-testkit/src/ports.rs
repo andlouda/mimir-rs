@@ -29,9 +29,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 /// The first port that is given out.
 const FIRST: u16 = 28_000;
-/// How many there are: up to 31999, below the system's own range. The
-/// range below 28000 belongs to the ports the SSH tests give out for
-/// "nothing listens here" (`free_port` in `tests/ssh.rs`).
+/// How many there are: up to 31999, below the system's own range.
 const COUNT: u16 = 4_000;
 
 /// A port that is this test's own until this is dropped.

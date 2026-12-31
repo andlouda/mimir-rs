@@ -934,7 +934,11 @@ impl OverviewPage {
             .key_context(SWITCH_CONTEXT)
             .on_action(cx.listener(Self::switch_view))
             .flex_none()
+            // One under the other where the band is narrower than both.
+            .max_w_full()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             // The two views are neighbours like any two controls.
             .gap(m(CONTROL_GAP));

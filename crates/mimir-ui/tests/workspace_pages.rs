@@ -4204,6 +4204,8 @@ fn a_pane_whose_shell_started_with_own_or_clean_settings_says_so_quietly_in_its_
         (SshShell::Clean, "clean shell"),
     ] {
         let mut setup = open_two(cx);
+        // Room for the quiet word beside "open", which goes before it.
+        setup.cx.simulate_resize(size(px(4000.), px(700.)));
         connect_to(&mut setup, build_box_with(shell));
         // Before the host said that the shell is there, nothing is said.
         assert!(!header_words(&mut setup, 3).iter().any(|tag| tag == word));
