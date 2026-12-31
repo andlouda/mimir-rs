@@ -14,7 +14,7 @@ use mimir_proto::{KeyStatus, VaultLayout, VaultWay, VaultWayKind};
 use rust_i18n::t;
 
 use super::{
-    block, form_row, form_sentence, rule_line, said, value_column, way_kind_text, Act, Button,
+    action_row, form_row, form_sentence, rule_line, said, value_column, way_kind_text, Act, Button,
     Ends, Form, Place, Problem, ProofBy, Stop, Tone, VaultPage,
 };
 use crate::ai_page::as_asked;
@@ -154,7 +154,7 @@ impl VaultPage {
             window,
             cx,
         );
-        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+        self.push(blocks, action_row([open]));
     }
 
     /// What a way is called where the user confirms something about it: the
