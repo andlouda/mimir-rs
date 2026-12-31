@@ -99,6 +99,7 @@ use serde_json::{json, Map, Value};
 
 use crate::client_keys::KeyProblem;
 mod asking;
+mod input_end;
 mod own_group;
 mod past_sessions;
 
@@ -269,7 +270,9 @@ const AGENT_NOTE: &str = "kind is Mimir's own word. directory comes from the age
 const RUN_POINTER: &str = "To run a command, use run_command: it is judged and can be allowed by \
     a rule; send_enter always asks. Auto mode of a pane covers run_command, never Enter. To \
     send a message to a program that is no shell and submit it, call write_text with a \
-    carriage return at its end: one question, not two.";
+    carriage return at its end: one question, not two. Where the user lets AI work, one line \
+    with a carriage return at the prompt of a shell is taken as run_command: what stood in the \
+    input line before is cleared.";
 
 const WAITED_NOTE: &str = "met is false if the time ran out first. Without agent no coding \
     agent was found in the pane. A state is unknown wherever the hooks of the agent on this machine \
@@ -628,7 +631,12 @@ where
     let seen = Arc::clone(&requests);
     thread::Builder::new()
         .name("mimir-mcp-input".to_owned())
-        .spawn(move || read_input(input, &seen, &queue))?;
+        .spawn(move || {
+            read_input(input, &seen, &queue);
+            // The thread that answers ends once it has answered all of it.
+            drop(queue);
+            seen.input_has_ended();
+        })?;
 
     let mut server: Server<C, F> = Server {
         connect,
@@ -783,6 +791,9 @@ struct Ids {
     cutter: Option<Cutter>,
     /// The connection was ended for a call taken back.
     cut: bool,
+    /// The input ended a while ago ([`input_end`]): nobody is left to hear
+    /// an answer the user would have to be asked for.
+    ended: bool,
 }
 
 impl Requests {
@@ -818,14 +829,15 @@ impl Requests {
     }
 
     /// A call of the request being answered waits on Mimir; `cutter` ends
-    /// its connection. If the request was taken back already, it is ended
-    /// at once.
+    /// its connection. If the request was taken back already, or the agent
+    /// is gone, it is ended at once.
     fn waits(&self, cutter: Option<Cutter>) {
         let mut ids = self.ids();
-        let taken_back = ids
-            .answering
-            .as_ref()
-            .is_some_and(|id| ids.cancelled.contains(id));
+        let taken_back = ids.ended
+            || ids
+                .answering
+                .as_ref()
+                .is_some_and(|id| ids.cancelled.contains(id));
         match cutter {
             Some(cut) if taken_back => {
                 ids.cut = true;

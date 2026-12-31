@@ -13,7 +13,8 @@ use std::io::IsTerminal;
 /// on whether it works (it cannot for the leader of a session, which has a
 /// group of its own already): then talking to that agent asks.
 ///
-/// It ends as before when its input ends, which it does with the agent.
+/// It ends when its input ends, which it does with the agent; also out of a
+/// call that waits for the user then ([`super::input_end`]).
 pub fn leave_the_group_of_the_agent() {
     if !std::io::stdin().is_terminal() {
         let _ = rustix::process::setpgid(None, None);
