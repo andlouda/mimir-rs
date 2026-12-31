@@ -284,6 +284,7 @@ impl Gate {
             // Auto mode has no entry: it ends in memory, when the change
             // is marked.
             UserChange::AutoMode { .. }
+            | UserChange::AutoModeAllOff
             | UserChange::DeveloperSwitch(..)
             | UserChange::ClientUnpinned(_)
             | UserChange::PanePlace { .. }

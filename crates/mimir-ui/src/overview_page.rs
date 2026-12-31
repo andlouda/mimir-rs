@@ -338,6 +338,8 @@ pub struct PaneFacts {
     pub folder: Option<String>,
     pub minimized: bool,
     pub isolated: bool,
+    /// Its session is isolated in another window, as the gate said.
+    pub isolated_elsewhere: bool,
     /// The user lets simple AI commands run unasked in it, as the core
     /// said.
     pub simple_commands_unasked: bool,
@@ -357,6 +359,8 @@ pub enum PaneMark {
     Server,
     Minimized,
     Isolated,
+    /// Isolated in another window, and so out of reach here too.
+    IsolatedElsewhere,
     /// Simple AI commands run unasked in it.
     SimpleCommandsUnasked,
     /// It is in auto mode, which says more than the one before.
@@ -371,6 +375,7 @@ impl PaneMark {
             PaneMark::Server => t!("overview.state_server").into_owned(),
             PaneMark::Minimized => t!("overview.state_minimized").into_owned(),
             PaneMark::Isolated => t!("overview.state_isolated").into_owned(),
+            PaneMark::IsolatedElsewhere => t!("overview.state_isolated_elsewhere").into_owned(),
             PaneMark::SimpleCommandsUnasked => t!("overview.state_simple_unasked").into_owned(),
             PaneMark::AutoMode => t!("overview.state_auto_mode").into_owned(),
             PaneMark::Ended => t!("overview.state_ended").into_owned(),
@@ -464,6 +469,8 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
         }
         if pane.isolated {
             marks.push(PaneMark::Isolated);
+        } else if pane.isolated_elsewhere {
+            marks.push(PaneMark::IsolatedElsewhere);
         }
         if pane.auto_mode {
             marks.push(PaneMark::AutoMode);
@@ -500,7 +507,7 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
                 } else {
                     Source::SessionFile
                 },
-                isolated: pane.isolated,
+                isolated: pane.isolated || pane.isolated_elsewhere,
                 minimized: pane.minimized,
             });
         }
@@ -1229,7 +1236,10 @@ fn terminal_cell(row: &TerminalRow, tag: &'static str) -> Div {
     let cell = match tag {
         "number" => number_cell(row.number),
         "label" => {
-            let isolated = row.marks.contains(&PaneMark::Isolated);
+            let isolated = row
+                .marks
+                .iter()
+                .any(|mark| matches!(mark, PaneMark::Isolated | PaneMark::IsolatedElsewhere));
             label_cell()
                 .truncate()
                 .text_color(rgb(TEXT))
@@ -1464,6 +1474,7 @@ mod tests {
             folder: None,
             minimized: false,
             isolated: false,
+            isolated_elsewhere: false,
             simple_commands_unasked: false,
             auto_mode: false,
             server: false,

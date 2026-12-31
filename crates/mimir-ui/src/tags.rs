@@ -124,6 +124,13 @@ pub fn isolated_elsewhere_tag() -> Tag {
     steadfast("tag.isolated_elsewhere", TagLook::Quiet)
 }
 
+/// Whether a tag says that the user isolated the pane, in this window
+/// ([`is_isolated`]) or in another one ([`isolated_elsewhere_tag`]): what a
+/// place with room for one sign alone goes by.
+pub fn says_isolated(tag: &Tag) -> bool {
+    is_isolated(tag) || *tag == isolated_elsewhere_tag()
+}
+
 /// The words a tag says on hover: what "isolated" means and what it does not,
 /// for the word and for its sign, beginning with the word, and until when a pane
 /// is withheld; `None` for a tag that says all in its own words.

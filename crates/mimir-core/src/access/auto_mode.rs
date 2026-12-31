@@ -205,6 +205,13 @@ impl State {
         }
     }
 
+    /// The user ends it everywhere: in every pane that has it, and for every
+    /// pane that was still to take it over.
+    pub(super) fn end_all_auto(&mut self) {
+        self.end_auto_where(AutoEnd::User, |_| true);
+        self.auto.births.clear();
+    }
+
     /// The developer mode or its switch SSH went off, in whichever window.
     pub(super) fn end_ssh_auto(&mut self) {
         self.end_auto_where(AutoEnd::Ssh, |auto| auto.site != PaneSite::Local);
@@ -333,7 +340,12 @@ impl Gate {
     /// written by [`Gate::log_auto_ends`]. A look at auto mode while the
     /// vault is locked ends it as well.
     pub fn vault_was_locked(&self) {
-        self.state().end_auto_where(AutoEnd::Vault, |_| true);
+        let mut state = self.state();
+        state.end_auto_where(AutoEnd::Vault, |_| true);
+        // A yes from before that still waits for its turn is void as well,
+        // also where the vault is open again by then.
+        state.took_away().stays_here();
+        drop(state);
         self.ring();
     }
 
@@ -382,7 +394,9 @@ impl Gate {
             .collect()
     }
 
-    /// Every pane it is switched on in, for "all off".
+    /// Every pane it is switched on in, for the marks of the window. Not for
+    /// "all off", which is a no also where there is none
+    /// ([`UserChange::AutoModeAllOff`]).
     pub fn auto_switched(&self) -> Vec<u64> {
         self.state().auto.on.keys().copied().collect()
     }

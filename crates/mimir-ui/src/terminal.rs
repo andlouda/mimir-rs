@@ -545,10 +545,11 @@ pub struct TerminalView {
     simple_commands_unasked: bool,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
-    /// The entry the keyboard stands on, in a menu that was opened with a key.
-    /// `None` in one the pointer opened: there a key closes the menu and does
-    /// its own work, as ever.
-    menu_choice: Option<usize>,
+    /// The entry the keyboard stands on, in a menu that was opened with a key:
+    /// by its name, for its place changes when an entry in front of it comes
+    /// or goes while the menu is open. `None` in one the pointer opened: there
+    /// a key closes the menu and does its own work, as ever.
+    menu_choice: Option<&'static str>,
     /// The address on the web the context menu was opened over, as it
     /// stood then; the menu has an entry that copies it.
     menu_address: Option<String>,
@@ -2817,7 +2818,9 @@ impl TerminalView {
             geometry.bounds.left() + geometry.cell_width * cursor.column as f32,
             geometry.bounds.top() + geometry.line_height * (row + 1) as f32,
         ));
-        self.menu_choice = self.menu_entries().iter().position(|entry| entry.enabled);
+        let entries = self.menu_entries();
+        let first = entries.iter().find(|entry| entry.enabled);
+        self.menu_choice = first.map(|entry| entry.selector);
         cx.notify();
     }
 
@@ -2829,10 +2832,12 @@ impl TerminalView {
             return false;
         };
         let entries = self.menu_entries();
-        let open: Vec<usize> = (0..entries.len())
-            .filter(|at| entries[*at].enabled)
+        let open: Vec<&'static str> = entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.selector)
             .collect();
-        let place = open.iter().position(|at| *at == chosen).unwrap_or(0);
+        let place = open.iter().position(|name| *name == chosen).unwrap_or(0);
         let to = match key {
             "down" | "tab" => (place + 1) % open.len().max(1),
             "up" => (place + open.len().max(1) - 1) % open.len().max(1),
@@ -2841,7 +2846,9 @@ impl TerminalView {
             _ => {
                 self.menu = None;
                 self.menu_choice = None;
-                if let Some(entry) = entries.get(chosen).filter(|entry| entry.enabled) {
+                // One that went while the menu was open does nothing.
+                let entry = entries.iter().find(|entry| entry.selector == chosen);
+                if let Some(entry) = entry.filter(|entry| entry.enabled) {
                     if key == "enter" {
                         (entry.action)(self, cx);
                     }
@@ -2906,8 +2913,8 @@ impl TerminalView {
                     cx.notify();
                 }
             }));
-        for (at, entry) in entries.into_iter().enumerate() {
-            let is_chosen = self.menu_choice == Some(at);
+        for entry in entries {
+            let is_chosen = self.menu_choice == Some(entry.selector);
             let MenuEntry {
                 selector,
                 label,

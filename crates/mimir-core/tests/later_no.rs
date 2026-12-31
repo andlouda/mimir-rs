@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use mimir_core::access::{
     AccessSettings, AnswerWay, Begun, Carried, ClientInfo, Confirmation, DeveloperMode,
     DeveloperSwitch, Executor, Gate, Offer, PaneSite, Refusal, Reply, Role, Service, Ticket,
-    UserChange, Verdict, Widening, WIDENING_REST_MS,
+    UserChange, Verdict, Widening, AUTO_OFF, AUTO_ON, WIDENING_REST_MS,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::store::Store;
@@ -213,6 +213,9 @@ fn every_no() -> Vec<No> {
         ("the developer mode switched off", |gate| {
             let off = UserChange::DeveloperSwitch(DeveloperSwitch::Mode, false);
             Some(gate.begin(off))
+        }),
+        ("auto mode off everywhere", |gate| {
+            Some(gate.begin(UserChange::AutoModeAllOff))
         }),
         ("access switched off", |gate| {
             gate.set_settings(AccessSettings {
@@ -464,4 +467,52 @@ async fn an_answer_that_lasts_is_not_kept_after_a_later_no() {
             assert_eq!(kept, !later_no, "{what}");
         }
     }
+}
+
+/// Finding M4 of the review of `cee393bc`: "all off" with no pane in auto mode
+/// yet was no "no" at all, and the yes that waited behind the log went through
+/// after it. The same for a vault that is locked meanwhile. Fails if either is
+/// not counted, before the yes begins or while its entry is written.
+#[test]
+fn all_off_voids_a_yes_to_auto_mode_that_still_waits() {
+    let on = || UserChange::AutoMode {
+        pane: 1,
+        site: PaneSite::Local,
+        on: true,
+    };
+    let nos: [No; 2] = [
+        ("all off", |gate| {
+            Some(gate.begin(UserChange::AutoModeAllOff))
+        }),
+        ("the vault locked", |gate| {
+            gate.vault_was_locked();
+            None
+        }),
+    ];
+    for (what, no) in nos {
+        // The yes waits for its turn.
+        let one = setup(FULL);
+        one.confirm(&on());
+        let yes = one.gate.clicked();
+        let begun = no(&one.gate);
+        assert!(one.gate.begin_ticketed(on(), yes).is_none(), "{what}");
+        if let Some(begun) = begun {
+            one.gate.finish(begun);
+        }
+        assert!(one.gate.auto_switched().is_empty(), "{what}");
+
+        // It has begun, and the log keeps it waiting.
+        let one = setup(FULL);
+        let gate = one.gate.clone();
+        let begun = one.begun.clone();
+        let step: Step = Box::new(move || *begun.lock().unwrap() = no(&gate));
+        assert!(!one.give(on(), AUTO_ON, Some(step)), "{what}");
+        assert!(one.gate.auto_switched().is_empty(), "{what}");
+        let last = one.log.said.lock().unwrap().last().copied();
+        assert_eq!(last, Some(AUTO_OFF), "{what}: the log says it is off");
+    }
+    // Without a no it goes on, so the two above say something.
+    let one = setup(FULL);
+    assert!(one.give(on(), "", None));
+    assert_eq!(one.gate.auto_switched(), [1]);
 }

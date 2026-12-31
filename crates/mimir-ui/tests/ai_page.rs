@@ -2928,6 +2928,7 @@ fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
     let words: Vec<String> = [
         PaneReach::Reached,
         PaneReach::Isolated,
+        PaneReach::IsolatedElsewhere,
         PaneReach::Withheld,
         PaneReach::Server,
     ]

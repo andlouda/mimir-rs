@@ -148,7 +148,8 @@ impl Gate {
             // Auto mode is in the memory of this window alone.
             UserChange::RuleRemoved(_)
             | UserChange::SimpleCommands { .. }
-            | UserChange::AutoMode { .. } => return step(None),
+            | UserChange::AutoMode { .. }
+            | UserChange::AutoModeAllOff => return step(None),
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::PaneSet { .. } | UserChange::BarRuleAdded { .. } => true,
             // Its choice of sets is made empty.

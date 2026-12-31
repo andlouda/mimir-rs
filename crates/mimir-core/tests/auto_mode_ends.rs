@@ -528,3 +528,18 @@ fn the_log_on_disk_takes_every_word_of_auto_mode() {
     }
     assert!(said.contains(&None), "the user's own");
 }
+
+/// The production change this fails for: "all off" leaving a pane in auto
+/// mode, one without its entry, or a pane that was still to take it over.
+#[tokio::test]
+async fn all_off_ends_it_everywhere_and_for_what_was_to_take_it_over() {
+    let swept = swept();
+    auto(&swept, PANE);
+    auto(&swept, OTHER);
+    swept.call_on(CLIENT, open(Some(PANE))).await;
+    let begun = swept.gate.begin(UserChange::AutoModeAllOff);
+    assert!(swept.gate.auto_switched().is_empty(), "at the click");
+    assert!(!swept.gate.inherit_auto_mode(OPENED));
+    swept.gate.finish(begun);
+    assert_eq!(ends(&swept), [(PANE, None), (OTHER, None)]);
+}

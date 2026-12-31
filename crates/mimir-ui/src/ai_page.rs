@@ -426,6 +426,9 @@ pub enum PaneReach {
     Reached,
     /// The user isolated the pane.
     Isolated,
+    /// The user isolated its session in another window
+    /// ([`AiState::isolated_elsewhere`]).
+    IsolatedElsewhere,
     /// A seal that is missing or cannot be checked keeps it back.
     Withheld,
     /// It is on the host of a server.
@@ -437,6 +440,7 @@ impl PaneRow {
     pub fn words(&self) -> String {
         match self.reach {
             PaneReach::Isolated => t!("ai.pane_isolated"),
+            PaneReach::IsolatedElsewhere => t!("ai.pane_isolated_elsewhere"),
             PaneReach::Withheld => t!("ai.pane_withheld"),
             PaneReach::Server => t!("ai.pane_server"),
             // Below level 4 no command runs there, whatever else is set.

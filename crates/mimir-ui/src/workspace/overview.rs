@@ -61,6 +61,7 @@ impl Workspace {
                         .map(|folder| folder.name.clone()),
                     minimized: self.is_minimized(pane),
                     isolated: self.isolated.contains(&pane),
+                    isolated_elsewhere: self.ai_state.isolated_elsewhere.contains(&pane.0),
                     simple_commands_unasked: self.simple_commands_unasked(pane),
                     auto_mode: self.in_auto_mode(pane),
                     server: self.is_server_pane(pane),
