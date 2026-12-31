@@ -368,9 +368,9 @@ impl Hand {
     /// first process: its next child is the second process of the box.
     ///
     /// Where no hand comes about there is none, and the box is what it was
-    /// before there were any. An error only where one was started, is not
-    /// ready, and does not end: nothing may run beside a process with a right
-    /// over the box that has not closed itself off.
+    /// before there were any. An error only where one was started and cannot
+    /// be held, or is not ready and does not end: nothing may run beside a
+    /// process with a right over the box that has not closed itself off.
     pub(crate) fn begin(words: &[OsString], first: u32, waits: Stem) -> io::Result<Self> {
         let status = std::fs::read_to_string(format!("/proc/{first}/status")).ok();
         // Where the system does not say at which place the numbers of the
@@ -384,10 +384,9 @@ impl Hand {
         let Ok(child) = start(words, theirs) else {
             return Ok(Self::nobody());
         };
-        // An error here has collected it already.
-        let Ok(process) = Process::of(child, waits) else {
-            return Ok(Self::nobody());
-        };
+        // From here on a process is there: whatever goes wrong with keeping
+        // hold of it ends the box before it begins.
+        let process = Process::of(child, waits)?;
         if matches!(hear(&ours), Ok(word) if word == READY) {
             return Ok(Self::at_level(ours, Some(process), level));
         }
