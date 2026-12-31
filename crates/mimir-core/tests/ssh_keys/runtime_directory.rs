@@ -8,7 +8,7 @@ use super::*;
 fn a_second_run_removes_nothing_while_the_first_one_uses_the_directory() {
     let place = tempfile::tempdir().unwrap();
     let path = place.path().join("run").join("ssh-keys");
-    std::fs::create_dir_all(path.join("0123")).unwrap();
+    mimir_testkit::private::create_dir_all(&path.join("0123"));
 
     let first = RuntimeDir::for_run(&path).unwrap();
     assert!(is_empty(&path), "what an earlier run left goes");

@@ -118,7 +118,7 @@ fn no_error_shows_what_is_in_a_file() {
 
     // The same for the file with the id of the device.
     let root = setup.outer.path().join("other");
-    std::fs::create_dir(&root).unwrap();
+    mimir_testkit::private::create_dir_all(&root);
     std::fs::write(root.join("device"), SECRET).unwrap();
     let error = Store::open(&root).expect_err("the device file holds no id");
     let shown = format!("{error} | {error:?}");

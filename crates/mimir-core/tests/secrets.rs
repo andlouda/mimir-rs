@@ -160,7 +160,7 @@ fn first_format_vault(directory: &Path, master: &str, kept: &[(&SecretId, &str)]
             .unwrap();
         (hex(&nonce), hex(&sealed))
     };
-    std::fs::create_dir_all(directory.join("secrets")).unwrap();
+    mimir_testkit::private::create_dir_all(&directory.join("secrets"));
     let (nonce, sealed) = seal([1; 24], b"mimir vault", b"mimir vault head 1");
     let head = format!(
         "{{\n  \"format\": 1,\n  \"key_from\": \"argon2id\",\n  \"memory_kib\": 65536,\n  \

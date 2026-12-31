@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 fn outer() -> tempfile::TempDir {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(base).unwrap();
-    tempfile::tempdir_in(base).unwrap()
+    mimir_testkit::private::tempdir_in(base)
 }
 
 /// A log of small files, with `count` entries.

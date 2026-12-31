@@ -64,7 +64,7 @@ fn write_settings(home: &Path, old: Option<&[u8]>, new: &[u8], cp: Option<&str>)
 /// Mimir's entries in the place of the one from before Mimir.
 #[test]
 fn the_backup_from_before_mimir_stays_through_every_later_write() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let backup = home.join(".claude/settings.json.mimir-backup");
     assert_eq!(write_settings(home, None, b"before", None), 0);
@@ -98,7 +98,7 @@ fn names_in_claude(home: &Path) -> Vec<String> {
 /// Findings M16 and V6 of the council.
 #[test]
 fn the_settings_are_written_only_where_nobody_else_writes_and_leave_nothing_beside() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let claude = home.join(".claude");
     let file = claude.join("settings.json");
@@ -136,7 +136,7 @@ fn the_settings_are_written_only_where_nobody_else_writes_and_leave_nothing_besi
 /// file while Mimir prepares the new one was overwritten.
 #[test]
 fn a_settings_file_that_changes_while_the_new_one_is_prepared_is_not_overwritten() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let file = home.join(".claude/settings.json");
     std::fs::create_dir(home.join(".claude")).unwrap();
@@ -182,7 +182,7 @@ fn accounts_in(script: &str, place: &Path, group: &str, passwd: &str, nsswitch: 
 /// `only_mine "$f"` or `only_mine . above` in the script.
 #[test]
 fn the_settings_are_not_written_where_others_can_change_the_file_or_the_home() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let file = home.join(".claude/settings.json");
     assert_eq!(write_settings(home, None, b"{}", None), 0);
@@ -216,9 +216,9 @@ fn the_settings_are_not_written_where_others_can_change_the_file_or_the_home() {
 #[test]
 fn a_write_bit_of_the_group_counts_as_private_only_if_nobody_else_is_in_it() {
     use std::os::unix::fs::MetadataExt;
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
-    let accounts = tempfile::tempdir().unwrap();
+    let accounts = mimir_testkit::private::tempdir();
     assert_eq!(write_settings(home, None, b"{}", None), 0);
     let claude = home.join(".claude");
     mode(&claude, 0o775);
@@ -276,7 +276,7 @@ fn a_write_bit_of_the_group_counts_as_private_only_if_nobody_else_is_in_it() {
 /// where the system has no `setfacl` or the file system no lists.
 #[test]
 fn an_access_control_list_is_never_private() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     assert_eq!(write_settings(home, None, b"{}", None), 0);
     let claude = home.join(".claude");
@@ -305,7 +305,7 @@ fn an_access_control_list_is_never_private() {
 /// function in the place of `head` here reads all there is.
 #[test]
 fn the_two_files_of_the_input_are_told_apart_also_by_a_head_that_reads_ahead() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     assert_eq!(write_settings(home, None, b"old", None), 0);
     let greedy = "head() { command head \"$@\"; cat > /dev/null; }; ";
@@ -323,7 +323,7 @@ fn the_two_files_of_the_input_are_told_apart_also_by_a_head_that_reads_ahead() {
 /// work.
 #[test]
 fn what_a_killed_script_left_is_taken_away_after_a_day() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     assert_eq!(write_settings(home, None, b"{}", None), 0);
     let left = |name: &str| {
@@ -383,7 +383,7 @@ fn a_write_nobody_heard_the_end_of_is_told_by_the_file() {
 /// hooks stand there as if nobody could take them out.
 #[test]
 fn a_file_others_can_change_is_read_and_said_to_be_open() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     assert_eq!(write_settings(home, None, b"{}", None), 0);
     let read = || {
@@ -431,9 +431,9 @@ fn read_with(home: &Path, script: &str) -> HostFile {
 #[test]
 fn compat_counts_as_the_files_where_no_line_starts_with_a_plus_or_a_minus() {
     use std::os::unix::fs::MetadataExt;
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
-    let accounts = tempfile::tempdir().unwrap();
+    let accounts = mimir_testkit::private::tempdir();
     assert_eq!(write_settings(home, None, b"{}", None), 0);
     let claude = home.join(".claude");
     mode(&claude, 0o775);
@@ -504,7 +504,7 @@ fn home_owned_by(owner: u32, script: &str) -> String {
 #[test]
 fn a_home_that_belongs_to_another_user_is_open_to_that_user() {
     use std::os::unix::fs::MetadataExt;
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     assert_eq!(write_settings(home, None, b"{}", None), 0);
     let me = std::fs::metadata(home).unwrap().uid();
@@ -588,7 +588,7 @@ fn the_scripts_are_one_word_for_every_login_shell() {
 /// assertion fails.
 #[test]
 fn a_script_past_its_deadline_writes_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let file = home.join(".claude/settings.json");
     std::fs::create_dir(home.join(".claude")).unwrap();
@@ -619,7 +619,7 @@ fn a_script_past_its_deadline_writes_nothing() {
 /// script ends with 0 and the file holds what Mimir wrote.
 #[test]
 fn a_new_file_never_replaces_one_that_appeared_meanwhile() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let file = home.join(".claude/settings.json");
     // The script asks the clock right before it puts the file in its
@@ -699,7 +699,7 @@ fn a_write_that_may_still_happen_is_not_called_not_written() {
 /// are younger than a day, and which of them have the marker.
 #[test]
 fn what_a_write_left_beside_the_file_is_counted() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let claude = home.join(".claude");
     std::fs::create_dir(&claude).unwrap();
@@ -802,7 +802,7 @@ fn what_a_write_left_beside_the_file_is_counted() {
 /// the last step.
 #[test]
 fn a_file_with_mimirs_entries_never_becomes_the_backup() {
-    let home = tempfile::tempdir().unwrap();
+    let home = mimir_testkit::private::tempdir();
     let home = home.path();
     let made = b"{\"hooks\":{}}";
     // The setup on a host that had no file: no backup.

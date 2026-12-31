@@ -180,7 +180,7 @@ fn the_key_of_a_destroyed_vault_is_gone_from_memory() {
     // Somebody puts the files back as they were, from a copy. Had the key
     // stayed in memory, the vault would be open again at once and hand
     // the secret out. It is locked.
-    std::fs::create_dir_all(place.join("secrets")).unwrap();
+    mimir_testkit::private::create_dir_all(&place.join("secrets"));
     for (file, bytes) in &before {
         std::fs::write(file, bytes).unwrap();
     }

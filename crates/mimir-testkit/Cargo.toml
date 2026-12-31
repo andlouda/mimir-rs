@@ -8,7 +8,7 @@ rust-version.workspace = true
 # links it, and it is never published.
 publish = false
 
-[dev-dependencies]
+[dependencies]
 tempfile.workspace = true
 
 [lints]
