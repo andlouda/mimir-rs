@@ -1,5 +1,6 @@
 //! What the tests of real boxes have in common (`pane_box.rs`,
-//! `pane_box_sockets.rs`, `pane_box_linked.rs`): a place with something in it
+//! `pane_box_sockets.rs`, `pane_box_linked.rs`, `pane_box_reach.rs`,
+//! `pane_box_senders.rs`): a place with something in it
 //! that no program in a box may see, and scripts that run in a box of the
 //! built program.
 
@@ -113,6 +114,29 @@ impl Place {
         let (said, exit) = to_the_end(&mut events).await;
         (String::from_utf8_lossy(&said).replace("\r\n", "\n"), exit)
     }
+}
+
+/// A place whose machine makes boxes and has the interpreter the scripts of
+/// `pane_box_reach.rs` and `pane_box_senders.rs` are written for. `None`,
+/// said as a skip, where it does not.
+pub fn with_python() -> Option<Place> {
+    let place = Place::new();
+    if !place.can() {
+        return None;
+    }
+    if !std::path::Path::new("/usr/bin/python3").exists() {
+        skip("no python3 to try the ways out with");
+        return None;
+    }
+    Some(place)
+}
+
+/// What a script of the interpreter says in a box.
+pub async fn python_says(place: &Place, code: &str, words: &[String]) -> String {
+    let home = place.variable("HOME").expect("a home");
+    std::fs::write(std::path::Path::new(&home).join("try.py"), code).expect("written");
+    let script = format!("python3 -I \"$HOME/try.py\" {}", words.join(" "));
+    place.says(&script).await.0
 }
 
 /// Everything that is said until the program has ended.

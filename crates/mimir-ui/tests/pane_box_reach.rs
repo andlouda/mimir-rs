@@ -20,7 +20,7 @@ use mimir_testkit::skip;
 #[path = "support/pane_box.rs"]
 mod support;
 
-use support::Place;
+use support::{python_says as says, with_python as place};
 
 const NOT_ALLOWED: &str = "13\n";
 const NOBODY_LISTENS: &str = "111\n";
@@ -33,28 +33,6 @@ fn says_who_listens() -> bool {
         .map(|number| number.parse::<u32>().unwrap_or(0));
     let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
     version >= (6, 5)
-}
-
-/// A place whose machine makes boxes and has the interpreter the scripts
-/// are written for.
-fn place() -> Option<Place> {
-    let place = Place::new();
-    if !place.can() {
-        return None;
-    }
-    if !Path::new("/usr/bin/python3").exists() {
-        skip("no python3 to try the ways out with");
-        return None;
-    }
-    Some(place)
-}
-
-/// What a script of the interpreter says in a box.
-async fn says(place: &Place, code: &str, words: &[String]) -> String {
-    let home = place.variable("HOME").expect("a home");
-    std::fs::write(Path::new(&home).join("try.py"), code).expect("written");
-    let script = format!("python3 -I \"$HOME/try.py\" {}", words.join(" "));
-    place.says(&script).await.0
 }
 
 /// Connects to what the first word names and says how it went.
