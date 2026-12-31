@@ -33,12 +33,13 @@ use std::time::Duration;
 
 use mimir_proto::control::{NamedKey, Tool};
 use mimir_proto::hidden::is_hidden;
-use mimir_proto::{is_text_for_an_agent, AgentState, InFront, WaitsFor};
+use mimir_proto::{is_text_for_an_agent, InFront};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::{sleep, sleep_until, timeout, Instant};
 
 use super::super::{Gate, State};
 use super::talk_mark::{TalkMark, PANE_TALKING};
+use crate::talk_permit::TalkPermit;
 
 /// How long nothing goes in unasked after anything a client typed there. A
 /// text can end the agent (`exit`), and the next one would reach the shell
@@ -158,6 +159,11 @@ pub fn is_talk(tool: &Tool) -> bool {
     }
 }
 
+/// Whether a call writes more than one line.
+fn has_lines(tool: &Tool) -> bool {
+    matches!(tool, Tool::WriteText { text, .. } if text.contains('\n'))
+}
+
 /// The pane a call types into.
 fn typed_pane(tool: &Tool) -> Option<u64> {
     match tool {
@@ -182,6 +188,35 @@ impl State {
             Tool::WriteText { text, .. } => text.chars().any(steers),
             _ => false,
         };
+    }
+
+    /// What lets a text go to the agent of this pane from here on, until
+    /// something ends it; `None` where it may not go by now. One look with
+    /// what it rests on: a no comes before it, or finds it.
+    pub(in crate::access) fn permit_to_talk(&mut self, pane: u64) -> Option<TalkPermit> {
+        // Those of calls that are over go.
+        self.auto.permits.retain(|(_, permit)| permit.is_carried());
+        let may = self.auto.open
+            && self.has_auto(pane)
+            && !self.isolated.contains(&pane)
+            && !self.is_in_doubt(pane);
+        may.then(|| {
+            let permit = TalkPermit::new();
+            self.auto.permits.push((pane, permit.clone()));
+            permit
+        })
+    }
+
+    /// Texts on their way into these panes get no further (finding M3 of the
+    /// review of `w-open`).
+    pub(in crate::access) fn end_talks(&mut self, fits: impl Fn(u64) -> bool) {
+        self.auto.permits.retain(|(pane, permit)| {
+            let ends = fits(*pane);
+            if ends {
+                permit.end();
+            }
+            !ends
+        });
     }
 }
 
@@ -215,6 +250,16 @@ impl Gate {
         let InFront::Agent(agent) = front else {
             return false;
         };
+        // Several lines stay one text only between the paste marks. In a
+        // session Mimir came back to, nobody here can say that the agent asks
+        // for them: the user is asked, not the call refused by the core
+        // (finding M5 of the review of `w-open`).
+        if has_lines(tool) {
+            let asks_for_marks = timeout(patience, self.executor.bracketed_paste(pane)).await;
+            if asks_for_marks.ok().flatten() != Some(true) {
+                return false;
+            }
+        }
         // Looked at once more behind the host: the user may have said no
         // while it was asked.
         if !self.may_talk(tool) {
@@ -247,9 +292,11 @@ impl Gate {
     /// Whether this call may go to an agent as far as the gate can say
     /// itself, with nothing waited for: the call is talk ([`is_talk`]) and no
     /// rest of a control sequence, the user's switch is on and the pane is in
-    /// auto mode, the standing approvals count,
-    /// nobody doubts whether another window has isolated the pane, and the
-    /// agent is not known to wait for an answer of the user's.
+    /// auto mode, the standing approvals count, and nobody doubts whether
+    /// another window has isolated the pane. That the agent asks something
+    /// is no reason to hold a text back; that Mimir's own hook made it ask is
+    /// one, and the core knows it: it names no agent then (`docs/SPEC.md`,
+    /// "Der Agent fragt gerade selbst etwas").
     pub(in crate::access) fn may_talk(&self, tool: &Tool) -> bool {
         let Some(pane) = tool.pane().filter(|_| is_talk(tool)) else {
             return false;
@@ -258,7 +305,7 @@ impl Gate {
         if !self.auto_mode(pane) {
             return false;
         }
-        if !self.standing_counts() || self.agent_asks_the_user(pane) {
+        if !self.standing_counts() {
             return false;
         }
         let state = self.state();
@@ -268,19 +315,6 @@ impl Gate {
             .get(&pane)
             .is_some_and(|typing| typing.steered);
         state.auto.open && state.has_auto(pane) && !steered && !state.is_in_doubt(pane)
-    }
-
-    /// Whether the agent of a pane is known to wait for the user: a
-    /// permission or a question, not its own subagents. Known from what the
-    /// window told last, which is some seconds old: it only saves asking
-    /// the host. The core looks at what the hooks say now, and names no
-    /// agent that waits so (finding M2 of the review of `w-auto6`).
-    fn agent_asks_the_user(&self, pane: u64) -> bool {
-        self.agents.borrow().agents.iter().any(|agent| {
-            agent.pane.0 == pane
-                && agent.state == AgentState::Waiting
-                && agent.waits_for != Some(WaitsFor::Subagents)
-        })
     }
 
     /// Waits for the turn of a call that types into a pane while the user's

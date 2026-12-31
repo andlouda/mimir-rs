@@ -27,6 +27,7 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME, KEY_NAME};
 use mimir_core::store::Store;
+use mimir_core::talk_permit::TalkPermit;
 use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
 use mimir_proto::InFront;
 
@@ -91,6 +92,14 @@ pub struct YesWindow {
     /// What happens while the core is asked who sits there: called once,
     /// when it has been asked so many times more.
     pub while_asked_who: Mutex<Option<(usize, Happens)>>,
+    /// Nobody can say whether the program of a pane asks for the paste
+    /// marks: Mimir came back to its session.
+    pub marks_unknown: AtomicBool,
+    /// What let the last text for an agent go in.
+    pub permit: Mutex<Option<TalkPermit>>,
+    /// What happens while a text is on its way to the agent: called once,
+    /// when it is handed over so many times more.
+    pub while_talking: Mutex<Option<(usize, Happens)>>,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -148,7 +157,10 @@ impl Executor for YesWindow {
         pane: u64,
         text: Option<String>,
         enter: bool,
+        permit: TalkPermit,
     ) -> Reply<'_, Result<Carried, Refusal>> {
+        *self.permit.lock().unwrap() = Some(permit);
+        one_more(&self.while_talking);
         let (tool, change) = match &text {
             Some(text) => (
                 Tool::WriteText {
@@ -280,7 +292,8 @@ impl Executor for YesWindow {
     }
 
     fn bracketed_paste(&self, _pane: u64) -> Reply<'_, Option<bool>> {
-        Box::pin(async { Some(true) })
+        let asks_for_marks = !self.marks_unknown.load(Ordering::SeqCst);
+        Box::pin(async move { Some(asks_for_marks) })
     }
 
     fn alternate_screen(&self, _pane: u64) -> Reply<'_, Option<bool>> {
@@ -320,6 +333,19 @@ pub struct Swept {
 /// A gate with every level switched on, a store in a directory of its own
 /// and the vault of the seals open.
 pub fn swept() -> Swept {
+    swept_with(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+    })
+}
+
+/// The same with these switches of access, as the run began with them.
+pub fn swept_with(settings: AccessSettings) -> Swept {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let window = Arc::new(YesWindow::default());
     let log = Arc::new(Entries::default());
@@ -331,15 +357,7 @@ pub fn swept() -> Swept {
     let gate = Gate::with_clock(window.clone(), log.clone(), move || {
         clock.load(Ordering::SeqCst)
     });
-    gate.set_settings_unticketed(AccessSettings {
-        enabled: true,
-        levels: Levels {
-            read: true,
-            navigate: true,
-            write: true,
-            run: true,
-        },
-    });
+    gate.set_settings_unticketed(settings);
     gate.use_seals(seals.clone());
     gate.use_store(store.clone(), directory.path().to_owned());
     // Nothing has to settle in a window that does nothing.

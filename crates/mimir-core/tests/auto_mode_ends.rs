@@ -239,7 +239,7 @@ async fn a_pane_opened_from_one_in_auto_mode_takes_it_over() {
     let gate = Arc::clone(&swept.gate);
     // The window: it says "now" once the gate names the pane.
     let window = tokio::spawn(async move {
-        while gate.auto_births().inherit.is_empty() {
+        while gate.auto_heirs().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         gate.inherit_auto_mode(OPENED)
@@ -381,10 +381,10 @@ async fn the_pane_the_client_runs_in_counts_without_a_name() {
     for (runs_in, inherits) in [(Some(PANE), true), (Some(OTHER), false), (None, false)] {
         *swept.window.runs_in.lock().unwrap() = runs_in;
         swept.gate.call_from(CLIENT, &client, 1, open(None)).await;
-        let births = swept.gate.auto_births();
-        assert_eq!(births.inherit.contains(&OPENED), inherits, "{runs_in:?}");
-        assert_eq!(births.offer.contains(&OPENED), !inherits, "{runs_in:?}");
-        swept.gate.auto_offer_settled(OPENED);
+        let heirs = swept.gate.auto_heirs();
+        assert_eq!(heirs.contains(&OPENED), inherits, "{runs_in:?}");
+        // The next round opens the same number anew.
+        swept.gate.set_auto_mode(OPENED, PaneSite::Local, false);
     }
     // Where it is known that the client runs in a pane without auto mode,
     // naming one that has it gives nothing.
@@ -393,7 +393,7 @@ async fn the_pane_the_client_runs_in_counts_without_a_name() {
         .gate
         .call_from(CLIENT, &client, 1, open(Some(PANE)))
         .await;
-    assert!(swept.gate.auto_births().inherit.is_empty());
+    assert!(swept.gate.auto_heirs().is_empty());
 }
 
 /// Finding M1: a pane opened beside one without auto mode got it without a
@@ -406,15 +406,11 @@ async fn a_pane_that_was_there_takes_nothing_over() {
     swept.call_on(CLIENT, open(Some(PANE))).await;
     // The user says yes to the pane beside it later.
     auto(&swept, PANE);
-    let births = swept.gate.auto_births();
-    assert!(births.inherit.is_empty());
-    assert_eq!(births.offer, [OPENED]);
+    assert!(swept.gate.auto_heirs().is_empty());
     assert!(!swept.gate.inherit_auto_mode(OPENED));
     // Nor does one the gate did not see opened, whatever the window says.
     assert!(!swept.gate.inherit_auto_mode(3));
     assert_eq!(swept.gate.auto_switched(), [PANE, OTHER]);
-    swept.gate.auto_offer_settled(OPENED);
-    assert!(swept.gate.auto_births().offer.is_empty());
 }
 
 /// The production change this fails for: the pane it comes from having ended
@@ -464,10 +460,12 @@ async fn every_end_takes_the_heirs_along() {
 }
 
 /// Finding M7, and the owner's ruling for hosts: a pane on a host never
-/// takes auto mode over, it is offered once, or barred where a yes could
-/// come to nothing.
+/// takes auto mode over from another pane. Before 31 December 2026 this
+/// guarded as well that the user was asked about it once; that question is
+/// gone (`docs/SPEC.md`, "Panes, die ein KI-Client öffnet"), and what holds
+/// with the one switch is in `open_mode.rs`.
 #[tokio::test]
-async fn a_pane_on_a_host_is_offered_or_barred_and_takes_nothing_over() {
+async fn a_pane_on_a_host_takes_nothing_over() {
     let swept = swept();
     auto(&swept, PANE);
     let connect = || Tool::ConnectProfile {
@@ -475,19 +473,16 @@ async fn a_pane_on_a_host_is_offered_or_barred_and_takes_nothing_over() {
         name: None,
     };
     swept.call_on(CLIENT, connect()).await;
-    let births = swept.gate.auto_births();
-    assert_eq!(births.barred, [OPENED]);
-    assert!(births.offer.is_empty() && births.inherit.is_empty());
+    assert!(swept.gate.auto_heirs().is_empty());
 
     swept.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: true,
     });
-    let births = swept.gate.auto_births();
-    assert_eq!(births.offer, [OPENED]);
-    assert!(births.barred.is_empty() && births.inherit.is_empty());
+    assert!(swept.gate.auto_heirs().is_empty());
     assert!(!swept.gate.inherit_auto_mode(OPENED));
+    assert!(!swept.gate.auto_mode(OPENED));
 }
 
 /// The production change this fails for: a word of auto mode the log on disk

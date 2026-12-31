@@ -251,6 +251,20 @@ async fn in_an_open_pane_text_and_enter_go_to_the_agent_unasked_and_apart() {
     }
 }
 
+/// Finding M5 of the review of `w-open`: after a restart in tmux Mimir has
+/// not seen the agent ask for the paste marks, and text for it failed for
+/// good. The production change this fails for: one line asking there, or
+/// several lines going the way that refuses them.
+#[tokio::test]
+async fn in_a_session_mimir_came_back_to_one_line_goes_and_several_ask() {
+    let swept = swept();
+    open(&swept);
+    swept.window.marks_unknown.store(true, Ordering::SeqCst);
+    goes_unasked(&swept, text(PANE, "go on\r")).await;
+    goes_unasked(&swept, enter(PANE)).await;
+    asks(&swept, text(PANE, "one\ntwo\r"), "nobody sees the marks").await;
+}
+
 /// Finding H1 of the review of `w-auto6`, and its low findings. The
 /// production change this fails for: one proof covering what follows an
 /// Enter, a text that is a command to the agent, or one that no terminal

@@ -42,14 +42,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use mimir_proto::control::{RefusalCode, Tool};
+use mimir_proto::control::{Level, RefusalCode, Tool};
 
 use super::at_click::Seen;
 use super::{fixed, open_call, Gate, PaneSession, PaneSite, Refusal, State, UserChange};
 use crate::audit::AuditEntry;
+use crate::talk_permit::TalkPermit;
 
 mod asked;
 mod births;
+mod given;
 mod ground;
 mod open;
 mod shell_line;
@@ -62,8 +64,8 @@ pub use asked::{
     ANSWERED_BEFORE, ANSWER_LASTS, MOST_ASKED, MOST_ASKED_OF_A_CLIENT, QUESTION_ALLOWED,
     QUESTION_REFUSED,
 };
-pub use births::AutoBirths;
 pub(super) use births::Born;
+use given::Given;
 pub(crate) use ground::hooks_may_leave_out;
 pub use ground::use_gate_for_hooks;
 use ground::Start;
@@ -178,6 +180,16 @@ pub(super) struct AutoPanes {
     unlogged: Vec<(u64, AutoEnd)>,
     /// The user's one switch is on ([`open`]).
     open: bool,
+    /// What the yes to it switched on beside it, for its end ([`given`]).
+    given: Given,
+    /// The same of a yes whose switch did not go on yet.
+    beside: Option<Given>,
+    /// Levels that are to be taken on the machine again
+    /// ([`Gate::take_owed_levels`]).
+    owed_levels: Vec<Level>,
+    /// What lets the texts for agents go in that are on their way, by pane
+    /// ([`talking`]).
+    permits: Vec<(u64, TalkPermit)>,
     /// The panes in which auto mode ended by a no of its own since the
     /// switch went on: it does not take them again.
     declined: BTreeSet<u64>,
@@ -196,12 +208,14 @@ impl State {
     /// Ends auto mode of a pane, and of every pane that took it over from it
     /// or from one of those. The one way it ends: in memory, at once, with
     /// the entries owed to the log. Nothing is opened or taken over from it
-    /// any more, and no yes to a command waits in it.
+    /// any more, no yes to a command waits in it, and a text for its agent
+    /// that is on its way gets no further.
     pub(super) fn end_auto(&mut self, pane: u64, why: AutoEnd) {
         self.auto.births.remove(&pane);
         let mut going = vec![(pane, why)];
         while let Some((pane, why)) = going.pop() {
             self.void_questions_in(pane);
+            self.end_talks(|of| of == pane);
             let auto = &mut self.auto;
             for born in auto.births.values_mut() {
                 born.gives_up(pane);
@@ -356,7 +370,9 @@ impl Gate {
         !AUTO_NEEDS_BOX
     }
 
-    /// Writes into the log what ended since this was last asked. An end
+    /// Writes into the log what ended since this was last asked, and only
+    /// that: what the end of the switch owes the register is
+    /// [`Gate::take_owed_levels`]. An end
     /// holds whether its entry can be written or not; one that cannot is
     /// counted. May wait: for the thread that finishes the user's changes.
     pub fn log_auto_ends(&self) {
@@ -410,6 +426,7 @@ impl Gate {
             state.end_open(AutoEnd::Run);
             state.end_auto_where(AutoEnd::Run, |_| true);
         }
+        self.take_owed_levels();
         self.log_auto_ends();
     }
 

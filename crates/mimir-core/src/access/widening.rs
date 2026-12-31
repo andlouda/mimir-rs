@@ -466,8 +466,13 @@ impl Gate {
             until,
             from: *from,
         });
+        let granted: Vec<Granted> = granted.collect();
+        let list: Vec<Widening> = list.into_iter().map(|(what, _)| what).collect();
+        // Before anything of it goes on: the end of the user's one switch
+        // puts back what was off.
+        self.note_what_was_off(&list);
         self.state().widenings.granted.extend(granted);
-        Ok(list.into_iter().map(|(what, _)| what).collect())
+        Ok(list)
     }
 
     /// The level the page shows right now of what this would raise; `None` for
@@ -630,6 +635,16 @@ impl Gate {
     /// another window may have raised it since, and of two raises the smaller
     /// one holds ([`Gate::lowers_after_all`]).
     pub fn begin_ticketed(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
+        let opens = matches!(change, UserChange::Open { on: true });
+        let begun = self.begin_with_grants(change, clicked);
+        // All of its list or nothing: also what went on before this step.
+        if opens && begun.is_none() {
+            self.open_came_to_nothing();
+        }
+        begun
+    }
+
+    fn begin_with_grants(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
         self.a_yes_begins();
         let grants = self.take_grants(&self.widenings_of(&change))?;
         // A change raises one level at most.

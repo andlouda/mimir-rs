@@ -401,6 +401,7 @@ use crate::seal::beside::later_no::LaterNo;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
+use crate::talk_permit::TalkPermit;
 
 mod answer_way;
 mod apply_preset;
@@ -448,7 +449,7 @@ pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub(crate) use auto_mode::hooks_may_leave_out;
 pub use auto_mode::{
-    names_from_pane, use_gate_for_hooks, AutoBirths, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS,
+    names_from_pane, use_gate_for_hooks, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS,
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
@@ -1756,12 +1757,15 @@ pub trait Executor: Send + Sync + 'static {
     /// sends the text as pasted text and the Enter alone, once the text was
     /// read. Without text it is the Enter alone. The gate calls it in the
     /// place of `carry_out` where it let the call through on that proof
-    /// (`auto_mode::talking`). The default sends nothing and refuses.
+    /// (`auto_mode::talking`). `permit` ends where the user takes back what
+    /// the call rests on: whoever writes looks at it right before each write,
+    /// and nothing more goes in then. The default sends nothing and refuses.
     fn talk_to(
         &self,
         _pane: u64,
         _text: Option<String>,
         _enter: bool,
+        _permit: TalkPermit,
     ) -> Reply<'_, Result<Carried, Refusal>> {
         Box::pin(async { Err(fixed(RefusalCode::Busy, NO_TALK)) })
     }
@@ -2357,6 +2361,8 @@ impl Gate {
             let untold = {
                 let mut state = self.state();
                 state.settings.enabled = false;
+                // Without access nothing works, and the switch says so.
+                state.end_open(AutoEnd::User);
                 state.took_away()
             };
             self.tell(untold);
@@ -2729,8 +2735,13 @@ impl Gate {
                 true
             }
         };
-        // Whichever change ended auto mode of a pane, here its entry is made.
-        self.log_auto_ends();
+        // Whichever change ended auto mode of a pane, here its entry is made;
+        // and where it ended the user's one switch, a level is taken again
+        // that the user had taken before it.
+        match &begun.change {
+            UserChange::Open { .. } | UserChange::AutoModeAllOff => self.log_machine_takings(),
+            _ => self.log_auto_ends(),
+        }
         // What is written down now says it itself.
         if let Some(number) = begun.taken {
             self.state().taken.remove(&number);
@@ -4626,6 +4637,9 @@ impl Gate {
         let client = (record.connection != 0).then(|| record.client_key());
         let opener = client.clone().filter(|_| opens_pane(&tool));
         let counted = Arc::clone(&self.state);
+        // Given in one look with what it rests on, and ended with it.
+        let talks_to = tool.pane().filter(|_| unasked == Some(Unasked::Talking));
+        let permit = talks_to.and_then(|pane| self.state().permit_to_talk(pane));
         Carrying::new(
             Box::pin(async move {
                 // From here on the window may have been told.
@@ -4640,16 +4654,22 @@ impl Gate {
                     // terminal: the core proves it again where it writes,
                     // and never sends a text and its Enter in one piece.
                     (Tool::WriteText { pane, text }, Some(Unasked::Talking), _) => {
-                        match auto_mode::text_and_enter(&text) {
-                            Some((body, enter)) => {
+                        match (auto_mode::text_and_enter(&text), permit) {
+                            (Some((body, enter)), Some(permit)) => {
                                 let body = body.map(str::to_owned);
-                                executor.talk_to(pane, body, enter).await
+                                executor.talk_to(pane, body, enter, permit).await
                             }
-                            None => Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE)),
+                            _ => Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE)),
                         }
                     }
-                    (Tool::SendEnter { pane, .. }, Some(Unasked::Talking), _) => {
-                        executor.talk_to(pane, None, true).await
+                    (Tool::SendEnter { pane, .. }, Some(Unasked::Talking), _) => match permit {
+                        Some(permit) => executor.talk_to(pane, None, true, permit).await,
+                        None => Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE)),
+                    },
+                    // A key goes the way of every key, but not on a permit
+                    // that is over.
+                    (_, Some(Unasked::Talking), _) if permit.is_none() => {
+                        Err(fixed(RefusalCode::Invalid, auto_mode::TALKING_GONE))
                     }
                     // Where the pane it comes from stands.
                     (tool, _, Some(directory)) => executor.open_in(tool, directory).await,

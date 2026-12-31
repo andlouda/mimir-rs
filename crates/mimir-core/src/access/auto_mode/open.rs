@@ -16,17 +16,23 @@
 //!   confirmed ([`Widening::Open`]) and after its entry in the log
 //!   ([`OPEN_ON`]). There is no tool for it and there must never be one.
 //!   The window asks for the levels and for access under the same ticket,
-//!   where they are off; the switch itself raises none.
+//!   where they are off; the switch itself raises none, and goes on only
+//!   where all of them did.
 //! - It lives in memory, for this run. It is off after every start.
-//! - It ends with the user's "off" and "all off", where the vault is locked
-//!   or found locked, and with the run. Every pane that was open by it
-//!   leaves auto mode with it, each with its entry.
+//! - It ends with the user's "off" and "all off", where access or a level is
+//!   taken away, where the vault is locked or found locked, and with the
+//!   run. Every pane that was open by it leaves auto mode with it, each with
+//!   its entry, and what its yes switched on beside it goes off
+//!   ([`super::given`]).
 //! - A pane becomes open when the window says it is there
 //!   ([`Gate::open_takes`]): the gate decides whether it may, as for every
 //!   auto mode, and writes [`AUTO_ON`](super::AUTO_ON) with [`BY_OPEN`]
 //!   first. A pane on an SSH host needs no developer mode for it: the user's
-//!   yes to the switch names those panes. One an AI client opened on an SSH
-//!   host is not taken: the user is asked about it once, as before.
+//!   yes to the switch names those panes. One an AI client opened is taken
+//!   like every other, also on an SSH host, with no question of its own (the
+//!   owner's word of 31 December 2026: "Ein Schalter für alles"; that
+//!   replaces the question about each such pane). Whether the client may
+//!   connect there at all is asked as ever.
 //! - A pane in which a client or the user ended auto mode stays out until
 //!   the switch is switched anew: a no is not taken back by the next look.
 //!
@@ -54,11 +60,16 @@ impl State {
 
     /// Ends the switch: in memory, at once, with the entries owed to the
     /// log. Every pane that was open by it leaves auto mode, nothing is
-    /// taken any more, and what was kept of typing goes.
+    /// taken any more, what was kept of typing goes, texts on their way get
+    /// no further, and what the same yes had switched on is off again
+    /// ([`super::given`]).
     pub(in crate::access) fn end_open(&mut self, why: AutoEnd) {
         if !std::mem::take(&mut self.auto.open) {
             return;
         }
+        self.end_talks(|_| true);
+        let given = std::mem::take(&mut self.auto.given);
+        self.take_back(given);
         self.auto.open_unlogged.push(why);
         self.auto.typing.clear();
         self.auto.declined.clear();
@@ -87,14 +98,29 @@ impl Gate {
     }
 
     /// Switches it on, for a change that was begun when `seen` takings had
-    /// been.
+    /// been. Where that comes to nothing, so does what the same yes had
+    /// switched on before it.
     pub(in crate::access) fn switch_open_on(&self, seen: Seen) -> bool {
+        let is_on = self.try_open(seen);
+        if !is_on {
+            self.open_came_to_nothing();
+        }
+        is_on
+    }
+
+    fn try_open(&self, seen: Seen) -> bool {
         let _turn = self.switching();
         if self.yes_waits_for_vault() {
             return false;
         }
         if self.open_mode() {
             return true;
+        }
+        // Access or a level came to nothing: then nothing could work, and
+        // the switch does not say that it does (finding L3 of the review of
+        // `w-open`).
+        if !self.is_whole() {
+            return false;
         }
         // No switch without its entry in the log; the state is not locked
         // while the log is waited for.
@@ -108,6 +134,7 @@ impl Gate {
             let mut state = self.state();
             if !locked {
                 state.auto.open = true;
+                state.auto.given = state.auto.beside.take().unwrap_or_default();
             }
             !locked
         });
@@ -121,23 +148,28 @@ impl Gate {
     }
 
     /// Whether the user's one switch is on right now. Where the vault is
-    /// there and not open it ends here, if nothing ended it before.
+    /// there and not open, or access or a level is off by now (also taken in
+    /// another window), it ends here, if nothing ended it before.
     pub fn open_mode(&self) -> bool {
         if !self.state().auto.open {
             return false;
         }
-        if self.rights_wait_for_vault() {
-            self.state().end_open(AutoEnd::Vault);
-            return false;
-        }
-        true
+        let why = if self.rights_wait_for_vault() {
+            AutoEnd::Vault
+        } else if self.is_whole() {
+            return true;
+        } else {
+            AutoEnd::User
+        };
+        self.state().end_open(why);
+        false
     }
 
     /// The window says that this pane is there and not isolated: while the
     /// switch is on it becomes an open one. `site` says where it runs.
     /// Returns whether the pane is in auto mode afterwards. Never for a pane
-    /// that has it already, one that said no since the switch, or one an AI
-    /// client opened on an SSH host and nobody was asked about yet.
+    /// that said no since the switch. Whoever opened the pane makes no
+    /// difference: the one yes was to every pane that is not isolated.
     pub fn open_takes(&self, pane: u64, site: PaneSite) -> bool {
         let _turn = self.switching();
         if !self.open_mode() {
@@ -149,8 +181,7 @@ impl Gate {
                 drop(state);
                 return self.auto_mode(pane);
             }
-            let born_away = state.auto.births.get(&pane).is_some_and(|born| !born.is_local());
-            if state.auto.declined.contains(&pane) || born_away {
+            if state.auto.declined.contains(&pane) {
                 return false;
             }
             state.seen()
