@@ -83,7 +83,7 @@ impl VaultPage {
 
     /// The hardware keys that are not known to be another device than each
     /// of the others, as the core last said; none while it has said nothing.
-    fn keys_not_apart(&self) -> Vec<VaultWay> {
+    pub(super) fn keys_not_apart(&self) -> Vec<VaultWay> {
         let Some(health) = &self.health else {
             return Vec::new();
         };
@@ -142,13 +142,10 @@ impl VaultPage {
     }
 
     /// In the same form, where the core would refuse because the keys are
-    /// not known to be different devices: which, and what to do. Whether
-    /// the form may be sent as far as that goes.
-    pub(super) fn not_apart_block(&mut self, blocks: &mut Vec<AnyElement>) -> bool {
+    /// not known to be different devices
+    /// ([`VaultPage::master_has_to_stay`]): which, and what to do.
+    pub(super) fn not_apart_block(&mut self, blocks: &mut Vec<AnyElement>) {
         let unknown = self.keys_not_apart();
-        if unknown.is_empty() {
-            return true;
-        }
         let words = div()
             .debug_selector(|| "vault-remove-not-apart".into())
             .flex()
@@ -161,7 +158,6 @@ impl VaultPage {
             .child(said(t!("vault.keys_not_apart_why").into_owned()));
         let row = form_row(None, value_column().child(words), true);
         self.push(blocks, row.mt(m(PAD)));
-        false
     }
 
     /// In the form that adds a key, before its first touch: the key is

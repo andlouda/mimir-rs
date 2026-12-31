@@ -3,13 +3,14 @@
 //! is gone, and sets a new master password with it if they want one.
 //!
 //! What stays is what proves itself: the master password that is typed here,
-//! and each hardware key that has answered for a new key of the vault (the
-//! section "A new key for the vault", one key at the port at a time). All
+//! and each hardware key that has answered for a new key of the vault (here
+//! in the form, or in the section "A new key for the vault"; one key at the
+//! port at a time). All
 //! others go, each named before. The action is not there while the core
 //! would refuse what is left; the form says what is missing instead.
 
 use gpui::{div, prelude::*, rgb, AnyElement, App, Context, Window};
-use mimir_proto::{VaultLayout, VaultWay, VaultWayKind};
+use mimir_proto::{KeyStatus, VaultLayout, VaultWay, VaultWayKind};
 use rust_i18n::t;
 
 use super::{
@@ -236,15 +237,19 @@ impl VaultPage {
             );
             self.push(blocks, row.mt(m(PAD_SMALL)));
         }
-        let unanswered = ways
+        let unanswered: Vec<VaultWay> = ways
             .iter()
-            .any(|way| way.kind == VaultWayKind::HardwareKey && !self.has_answered(way));
-        if unanswered {
+            .filter(|way| way.kind == VaultWayKind::HardwareKey && !self.has_answered(way))
+            .cloned()
+            .collect();
+        // Nobody is told to let a key answer where this run talks to none.
+        if !unanswered.is_empty() && self.view.key != Some(KeyStatus::Unavailable) {
             let hint = form_sentence(
                 "vault-keep-only-answer-first",
                 t!("vault.keep_only_answer_first").into_owned(),
             );
             self.push(blocks, hint.mt(m(PAD_SMALL)));
+            self.answer_actions(blocks, &unanswered, false, window, cx);
         }
 
         self.proof_blocks(blocks, true, problem, window, cx);

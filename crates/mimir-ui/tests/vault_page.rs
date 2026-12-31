@@ -5886,7 +5886,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 85] = [
+const NAMED: [&str; 88] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5973,6 +5973,10 @@ const NAMED: [&str; 85] = [
     "vault-delete-name-field",
     "vault-delete-not-yet",
     "vault-delete-vault-no",
+    // The keys that answer in a form.
+    "vault-keys-waiting",
+    "vault-new-key-ask-0",
+    "vault-answer-not-here",
 ];
 
 /// Clicks something that may be outside what the window shows: the wheel

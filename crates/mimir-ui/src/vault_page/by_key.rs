@@ -244,13 +244,25 @@ impl VaultPage {
         }
     }
 
-    /// Another step in the place of the open one, opened from where that was.
-    fn go_to(&mut self, step: Form, cx: &mut Context<Self>) {
+    /// Another step in the place of the open one, opened from where that
+    /// was, for which a key says first how it stands: the one at the port is
+    /// about to be another one.
+    pub(super) fn go_to(&mut self, step: Form, cx: &mut Context<Self>) {
+        if self.step_to(step, cx) {
+            self.ask_the_key(cx);
+        }
+    }
+
+    /// Another step in the place of the open one: whether one was open.
+    /// Nothing typed, no yes and no word about the last step goes with it.
+    pub(super) fn step_to(&mut self, step: Form, cx: &mut Context<Self>) -> bool {
         let Some(opened) = self.form.as_mut() else {
-            return;
+            return false;
         };
         opened.form = step;
+        opened.back = None;
         self.clear_typed(cx);
+        self.yes = false;
         self.sent = false;
         self.touches = 0;
         self.said = None;
@@ -258,8 +270,8 @@ impl VaultPage {
         self.arrived_at = None;
         self.scroll
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
-        // The key at the port is about to be another one.
-        self.ask_the_key(cx);
+        cx.notify();
+        true
     }
 
     /// The form is left: a proof that waits for the new key is forgotten.
