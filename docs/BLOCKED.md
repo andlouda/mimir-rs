@@ -5856,7 +5856,7 @@ Regel in `docs/SPEC.md`, "Die Hand in der Box". Geschrieben ohne Compiler, nie g
 
 ## Die Hand als eigener Prozess (Zweig `w-box9`, 31. Dezember 2026): Entscheidungen beim Schreiben
 
-Antwort auf `target/m2/review-w-box8.md`. Regel in `docs/SPEC.md`, "Die Hand in der Box". Geschrieben ohne Compiler, nie gebaut, nie gelaufen.
+Antwort auf `target/m2/review-w-box8.md`. Regel in `docs/SPEC.md`, "Die Hand in der Box". Geschrieben ohne Compiler; **gebaut, geprüft und in echten Boxen gesehen am selben Tag** (`docs/PROBE-RESULTS.md`, "Startet Chromium in einer Box?").
 
 1. **Frage:** Thread des ersten Prozesses oder eigener Prozess? **Entscheidung:** eigener Prozess. Als Thread konnte die Hand beim Schließen eines Deskriptors hängen und damit den ersten Prozess am Leben halten; die Box überlebte dann ihr Pane (Befund H1), und eine Schranke um den ersten Prozess fiel weg (M1). Der Preis: Ein Programm kann die Hand seiner eigenen Box beenden. Es bekommt dann das Verhalten von vorher (0), nie ein schwächeres.
 2. **Frage:** Wer sendet Nachrichten, mit denen Deskriptoren reisen? **Entscheidung:** weiter der äußere Prozess, es kommt 0 an. Auch ein eigener Prozess in der Box hängt beim Schließen, ohne dass ein Signal ihn beendet (nach Erinnerung an den Quelltext des Kernels), und die Zählung der Box besteht, bis ihr letzter Prozess fort ist. Liegt das FUSE-Laufwerk außerhalb der Box (ein `sshfs`, das steht), endete das Pane nicht. Der äußere Prozess steht außerhalb der Zählung; dort schließt er solche Kopien seit jeher. Chromiums Handschlag trägt keinen Deskriptor. **Offen für den Eigentümer, falls ein Programm beides braucht:** wahre Nummer und Deskriptoren zugleich gibt es nur mit dieser Gefahr.

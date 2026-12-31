@@ -1019,3 +1019,28 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 Ein Blick auf die Pixel dauert rund 16 ms; feiner ist die Messung nicht. Ohne tmux sind die Werte im kleinen Fenster dieselben. Mit Mimirs Leiste ist der Grund deckend: Ein rotes Fenster dahinter scheint nicht durch.
 
 **Entscheidung:** Die Vorgabe bleibt `window_bar: "auto"`: unter Wayland mit Software-Rendering, also auf dem Pi, zeichnet das System die Leiste, und die Tabs stehen darunter. Im kleinen Fenster hielte Mimirs Leiste das Ziel, bei Full HD verfehlt sie es deutlich. Wer sie will, wählt sie in den Einstellungen, "Fensterleiste"; die Wahl gilt sofort. **Weiter:** nur die Fläche neu malen, die sich geändert hat, oder ein GPUI, das ein Fenster mit eigener Leiste deckend lässt.
+
+## Startet Chromium in einer Box? Und was kostet die Hand?
+
+**Datum:** 31. Dezember 2026
+
+**Frage:** Startet Chromium mit seinem eigenen Sandkasten in einer Box, seit die Hand die Nachrichten sendet (`docs/SPEC.md`, "Die Hand in der Box")? Endet die Box trotzdem mit ihrem Pane, und was kostet der Umweg?
+
+**Befehl:** `mimir box -- <Programm>` aus Release-Builds (`fa56a712` ohne Hand, `6cd30a53` mit), eigenes HOME, kein Bildschirm; Chromium 148 mit `--headless` und ohne `--no-sandbox` und `--no-zygote`, bedient über `--remote-debugging-pipe` wie von Playwright; Zeiten je Aufruf mit Python, 20 000 `sendmsg`, je 5 000 der übrigen, dreimal abwechselnd. Skripte in `target/m2/pipe-l9/bh`.
+
+**Beobachtung:**
+
+- **Chromium startet**, führt das Skript der Seite aus und schreibt ein Bild. Seine Seite `chrome://sandbox` sagt "You are adequately sandboxed" (Namensräume und Seccomp an). Ohne Hand endet es wie vorher, bevor es eine Seite lädt. Playwright selbst lief nicht: Es ist auf dem Rechner nicht für sich eingerichtet.
+- Der Empfänger hört bei `sendmsg`, `sendmmsg` und `sendto` an einen Namen die Nummer des Absenders. Nach `kill -STOP` oder `kill -KILL` auf die Hand kommt wieder 0 an (nach `STOP` einmal mit fünf Sekunden Wartezeit), und das Fenster sagt es.
+- Die Hand hat genau ein Recht (`CAP_SYS_ADMIN` im Namensraum der Box) und braucht es. **Nimmt man das Abholen ihres Endes heraus, endet keine Box mehr:** Was dazu aus der Erinnerung an den Kernel geschrieben war, stimmt.
+- Ein Pane mit sechs Prozessen, die ohne Pause senden, ist 0,02 s nach dem Schließen ganz fort, auch mit angehaltener oder beendeter Hand.
+
+| Je Aufruf | ohne Hand | mit Hand |
+| --- | --- | --- |
+| `sendmsg`, 1 Byte, `socketpair` | 0,04 ms | 0,07 bis 0,08 ms |
+| `sendmsg`, 100 kB | 0,10 bis 0,11 ms | 0,16 bis 0,23 ms |
+| `sendto` an einen Namen | 0,45 bis 0,47 ms | 0,49 bis 0,50 ms |
+| `connect` (TCP und Name) | 0,19 und 0,47 ms | gleich |
+| eine Box öffnen und beenden | 27 ms | 30 ms |
+
+**Entscheidung:** Die Hand bleibt; die Box bleibt ab Werk aus. Eine Nachricht, mit der Deskriptoren reisen, sagt weiter 0; Chromium braucht es nicht.
