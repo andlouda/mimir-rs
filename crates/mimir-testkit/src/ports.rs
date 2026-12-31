@@ -22,7 +22,6 @@
 //! answers is its own, and takes another port if it is not.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::net::TcpListener;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -30,8 +29,8 @@ use std::sync::atomic::{AtomicU16, Ordering};
 /// The first port that is given out.
 const FIRST: u16 = 28_000;
 /// How many there are: up to 31999, below the system's own range. The
-/// range below 28000 belongs to the ports the SSH tests give out for
-/// "nothing listens here" (`free_port` in `tests/ssh.rs`).
+/// SSH tests take theirs for "nothing listens here" from it as well
+/// ([`lease_for_good`]).
 const COUNT: u16 = 4_000;
 
 /// A port that is this test's own until this is dropped.
@@ -75,11 +74,43 @@ pub fn lease() -> Lease {
             Err(TryLockError::Error(error)) => panic!("the lock of port {port}: {error}"),
         }
         // Held by no test; and by nothing else right now.
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if !is_listened_on(port) {
             return Lease { port, _held: file };
         }
     }
     panic!("no free port between {FIRST} and {}", FIRST + COUNT - 1);
+}
+
+/// A port nothing listens on, for a test that is about just that. No other
+/// test of any checkout gets it for as long as this process runs.
+///
+/// # Panics
+///
+/// As [`lease`].
+pub fn lease_for_good() -> u16 {
+    let lease = lease();
+    let port = lease.port();
+    std::mem::forget(lease);
+    port
+}
+
+/// Whether a socket of this machine listens on the port, by the lists of the
+/// kernel. Not tried out with a listener of our own: a program another
+/// thread starts right then carries that listener until it runs, and the
+/// test this port is for finds somebody listening where nobody does.
+fn is_listened_on(port: u16) -> bool {
+    let listed = |list: &str| {
+        let text = std::fs::read_to_string(list).unwrap_or_else(|error| panic!("{list}: {error}"));
+        text.lines().skip(1).any(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            let at = fields.next().and_then(|local| local.rsplit(':').next());
+            // 0A: the state of a listener.
+            fields.nth(1) == Some("0A")
+                && at.and_then(|hex| u16::from_str_radix(hex, 16).ok()) == Some(port)
+        })
+    };
+    listed("/proc/net/tcp")
+        || (std::path::Path::new("/proc/net/tcp6").exists() && listed("/proc/net/tcp6"))
 }
 
 /// Where the locks are: a directory of this user alone, the same for every
@@ -113,6 +144,24 @@ fn directory() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fails if a listener is overlooked, whatever address it is on, or if
+    /// the look itself listens.
+    #[test]
+    fn a_port_somebody_listens_on_is_seen() {
+        let port = lease_for_good();
+        assert!(!is_listened_on(port));
+        for address in ["127.0.0.1", "0.0.0.0"] {
+            let listener = std::net::TcpListener::bind((address, port)).unwrap();
+            assert!(is_listened_on(port), "{address}");
+            drop(listener);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while is_listened_on(port) {
+                assert!(std::time::Instant::now() < until, "it stays listed");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
 
     /// Two leases are two ports, a port that is held is given to nobody,
     /// and a lease that was dropped is free again.
