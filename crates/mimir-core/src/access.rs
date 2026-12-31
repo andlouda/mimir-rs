@@ -4505,6 +4505,7 @@ impl Gate {
         // prompt of a shell is a command from here on (`auto_mode::shell_line`).
         // The log keeps the name the client called it by.
         let command = self.as_a_command(&tool).await;
+        let is_a_command_now = matches!(command, Ok(Some(_)));
         let tool = match command {
             Ok(command) => command.unwrap_or(tool),
             Err(refusal) => {
@@ -4513,6 +4514,19 @@ impl Gate {
                 return Err(refusal);
             }
         };
+        // It was checked as text, of level 3. As the command it is from here
+        // on it needs the level of one, from the client and from the pane,
+        // before anything is put to the user or written as allowed; and the
+        // log names the level of what runs (finding L1 of the review of
+        // `d5067bfd..52146341`).
+        if is_a_command_now {
+            if let Err(refusal) = self.check_call(connection, &tool).await {
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
+                return Err(refusal);
+            }
+            record.level = tool.level().number();
+        }
 
         // Step 4c: a command, a text or the line before Enter is judged
         // before anything is recorded as allowed or asked.
