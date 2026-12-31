@@ -1,9 +1,9 @@
 //! Which process is an agent program, for whoever lets something through
-//! because of it: on this machine by the whole path of the file it executes,
-//! never by what it calls itself and never by the name of the file alone; on
-//! a host by what the host lists.
+//! because of it, here and on a host: by the whole path of the file it
+//! executes, never by what it calls itself and never by the name of the file
+//! alone.
 
-use mimir_agents::front::{agent_installed, agent_named, script_of};
+use mimir_agents::front::{agent_installed, script_of};
 use mimir_agents::{adapter, agent_for_program, recognised, AgentKind};
 use mimir_proto::AgentProgram;
 
@@ -62,8 +62,10 @@ fn the_name_of_a_file_proves_nothing() {
         "/home/u/.opencode/bin/../../project/opencode",
         "/home/u/node_modules/@openai/codex/vendor/x/y/codex/codex",
         "/home/u/claude/versions/2.1.358",
-        "/home/u/share/claude/versions/run.sh",
-        "/home/u/share/claude/versions/2.1.358/bash",
+        // Finding L7 of the review of `w-open`: a directory of a project.
+        "/home/u/project/share/claude/versions/1",
+        "/home/u/.local/share/claude/versions/run.sh",
+        "/home/u/.local/share/claude/versions/2.1.358/bash",
         // Near misses.
         "/usr/bin/codex-code-mode-host",
         "/usr/bin/Codex",
@@ -113,36 +115,6 @@ fn a_script_counts_as_the_first_word_behind_its_interpreter_and_where_it_is_inst
         assert_eq!(program(node, Some(script)), None, "{script}");
     }
     assert_eq!(program(node, None), None);
-}
-
-// What a host lists of its processes. Fails if Codex is not known there, or
-// if a word further behind counts.
-#[test]
-fn a_host_names_an_agent_by_its_command_line() {
-    for (command, agent) in [
-        ("claude --resume", AgentProgram::ClaudeCode),
-        (
-            "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-            AgentProgram::ClaudeCode,
-        ),
-        ("/home/u/.opencode/bin/opencode", AgentProgram::OpenCode),
-        ("codex", AgentProgram::Codex),
-        ("node /usr/bin/codex", AgentProgram::Codex),
-    ] {
-        assert_eq!(agent_named(command), Some(agent), "{command}");
-    }
-    for command in [
-        "bash",
-        "-bash",
-        "ssh codex",
-        "less codex.md",
-        "vim codex",
-        "node -e codex",
-        "tail -f /var/log/claude",
-        "",
-    ] {
-        assert_eq!(agent_named(command), None, "{command}");
-    }
 }
 
 // Fails if Codex becomes an agent Mimir shows and supports: it is known

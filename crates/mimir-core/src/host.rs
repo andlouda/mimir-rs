@@ -51,8 +51,8 @@ use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 mod front;
 mod one_below;
 
-pub(crate) use front::front_in;
-pub use front::Front;
+pub(crate) use front::{front_in, runs_in};
+pub use front::{Front, RunsFile};
 
 #[cfg(test)]
 use one_below::newest_first;
@@ -649,11 +649,18 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say which agent is in front")) })
     }
 
-    /// Who is in the foreground of the terminal of the process, and whether
-    /// that terminal reads lines, by the word of a host over SSH; `None`
+    /// Who leads the foreground of the terminal of the process, and whether
+    /// that terminal reads keys, by the word of a host over SSH; `None`
     /// where it cannot say it for certain.
     fn in_front(&self, _process: u32) -> Answer<'_, Result<Option<Front>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("say who is in front")) })
+    }
+
+    /// Which file a process of the host executes, by the word of a host over
+    /// SSH; `None` where its system does not tell. On this machine that is
+    /// part of the proof above.
+    fn runs_file(&self, _process: u32) -> Answer<'_, Result<Option<RunsFile>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say which file a process executes")) })
     }
 
     /// How many bytes wait unread in the input of the terminal of the pane

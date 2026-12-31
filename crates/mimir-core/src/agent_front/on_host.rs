@@ -4,84 +4,78 @@
 //! dem pane laeuft wo enter gesetzt werden soll, dann soll das auf jeden
 //! fall gemacht werden").
 //!
-//! It is no proof as the one in [`super`]: nobody here can see which file a
-//! process of another machine executes, nor who has the terminal open. What
-//! there is, the strongest first:
+//! The rule is that of [`super`], over what a host can say (findings M1 and
+//! M2 of the review of `w-open`):
 //!
 //! - the first process of the pane, from tmux on the host or by the mark of
 //!   the shell ([`crate::agent::first_of`]);
-//! - the foreground group of its terminal and whether that reads lines, with
-//!   the script that is asked before a command as well
-//!   ([`crate::host::Front`]);
-//! - the list of processes of the host, which says what the members of that
-//!   group are, by the words they are shown by as agents anywhere in Mimir;
-//! - and where the host cannot say who is in front, the hooks of the pane:
-//!   the agent the list names has to be the one whose session they told and
-//!   have not told the end of.
+//! - who **leads** the foreground group of its terminal, and that the
+//!   terminal hands on keys ([`crate::host::Front`]);
+//! - which file that one process executes, as the system of the host says it
+//!   ([`crate::host::RunsFile`]), held against the places an agent is
+//!   installed at. Never its name, its title or its command line: a copy of
+//!   a shell can be called `claude`.
 //!
-//! All of it is asked anew each time; nothing of an earlier round counts.
-//! Where nothing names an agent it is not guessed: [`InFront::Other`] where
-//! the host names somebody else in front, [`InFront::Unknown`] elsewhere.
+//! It is no proof as the one here: the host tells it itself, and nobody can
+//! see who else has the terminal open. All of it is asked anew each time.
+//!
+//! Whatever the host does not say (no answer, a cut one, a stopped agent, no
+//! `/proc`, a terminal nobody can read) is [`InFront::Unknown`]. There is no
+//! weaker rule for that case; the gate asks the user, or takes the text for
+//! a command where a shell provably waits.
 
-use mimir_agents::front::agent_named;
-use mimir_agents::process::{find_agent, parse_ps, Process};
-use mimir_agents::AgentKind;
-use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront, Response};
+use mimir_agents::front::agent_installed;
+use mimir_proto::{AgentEvidence, AgentInFront, InFront, Response};
 use tokio::time::timeout;
 
+use super::is_scratch;
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
-use crate::host::{Front, Host};
+use crate::host::{Front, Host, RunsFile};
 
-/// The rule, over what the host said. `hooks`: whose session the hooks of
-/// the pane told, while they have not told its end.
-pub(crate) fn who(
-    first: u32,
-    front: Option<&Front>,
-    processes: &[Process],
-    hooks: Option<AgentKind>,
-) -> InFront {
-    let agent = |program: AgentProgram, process: u32, started: u64| {
-        InFront::Agent(AgentInFront {
-            program,
-            process,
-            started,
-            evidence: AgentEvidence::HostSays,
-            path: None,
-        })
+/// Programs that read what is typed themselves, also where an agent started
+/// them in its own group: a question for a password, an editor. By the name
+/// the system has for them, which is no proof: it only makes Mimir ask.
+const READS_ITSELF: [&str; 15] = [
+    "ssh", "sudo", "su", "doas", "gpg", "gpg2", "pinentry", "passwd", "vi", "vim", "nvim", "nano",
+    "emacs", "less", "more",
+];
+
+/// The rule, over what the host said.
+pub(crate) fn who(front: Option<&Front>, runs: Option<&RunsFile>) -> InFront {
+    let (Some(front), Some(runs)) = (front, runs) else {
+        return InFront::Unknown;
     };
-    let Some(front) = front else {
-        // Nobody says who is in front: the list and the hooks have to name
-        // the same agent.
-        let found = find_agent(processes, first).filter(|found| hooks == Some(found.kind));
-        return found.map_or(InFront::Unknown, |found| {
-            let program = mimir_agents::adapter(found.kind).program();
-            agent(program, found.pid, 0)
-        });
+    let Some((program, path)) = agent_installed(&runs.executable, runs.script.as_deref()) else {
+        return InFront::Other;
     };
-    if front.members.is_empty() {
+    let reads_itself = |name: &String| READS_ITSELF.contains(&name.as_str());
+    if is_scratch(path)
+        || is_scratch(&runs.executable)
+        || !front.reads_keys
+        || front.others.iter().any(reads_itself)
+    {
         return InFront::Unknown;
     }
-    let named = front.members.iter().find_map(|(process, started)| {
-        let listed = processes.iter().find(|listed| listed.pid == *process)?;
-        Some((agent_named(&listed.command)?, *process, *started))
-    });
-    match named {
-        None => InFront::Other,
-        // It reads lines: what is typed waits for whoever comes next.
-        Some(_) if front.reads_lines == Some(true) => InFront::Unknown,
-        Some((program, process, started)) => agent(program, process, started),
-    }
+    let (process, started) = front.leader;
+    InFront::Agent(AgentInFront {
+        program,
+        process,
+        started,
+        evidence: AgentEvidence::HostSays,
+        // What a host names is not passed on.
+        path: None,
+    })
 }
 
 /// Answers [`mimir_proto::Request::AgentInFront`] for a pane on an SSH host.
 /// A host that fails or does not answer in time: unknown.
-pub(crate) async fn answer(host: &dyn Host, root: Root, hooks: Option<AgentKind>) -> Response {
+pub(crate) async fn answer(host: &dyn Host, root: Root) -> Response {
     let asked = async {
         let first = first_of(host, root).await.ok().flatten()?;
-        let listing = host.processes().await.ok()?;
-        // Last: who is in front changes faster than what runs.
-        let front = host.in_front(first).await.ok().flatten();
-        Some(who(first, front.as_ref(), &parse_ps(&listing), hooks))
+        let front = host.in_front(first).await.ok().flatten()?;
+        // Last: what that process executes at this moment.
+        let runs = host.runs_file(front.leader.0).await.ok().flatten();
+        Some(who(Some(&front), runs.as_ref()))
     };
     let front = timeout(REMOTE_PATIENCE, asked)
         .await

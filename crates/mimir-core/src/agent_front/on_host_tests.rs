@@ -3,97 +3,130 @@
 
 use std::time::Duration;
 
-use mimir_agents::process::Process;
-use mimir_agents::AgentKind;
 use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront, Response};
 
 use super::{answer, who};
 use crate::agent::Root;
-use crate::host::{Answer, Capabilities, Front, Host, HostError, Session, SessionSpec};
+use crate::host::{Answer, Capabilities, Front, Host, HostError, RunsFile, Session, SessionSpec};
 use crate::pane_mark::PaneMark;
 
-/// The first process of the pane, a shell, and the agent it started.
-const LISTING: &str = "40 1 -bash\n50 40 claude --resume\n60 1 vim notes\n";
+const CLAUDE: &str = "/home/u/.local/share/claude/versions/2.1.358";
+const NODE: &str = "/usr/bin/node";
+const CODEX_SCRIPT: &str = "/usr/lib/node_modules/@openai/codex/bin/codex.js";
 
-fn processes(listing: &str) -> Vec<Process> {
-    mimir_agents::process::parse_ps(listing)
-}
-
-fn front(members: &[(u32, u64)], reads_lines: Option<bool>) -> Front {
+/// Process 50 leads, and the terminal hands on keys.
+fn front(others: &[&str]) -> Front {
     Front {
-        members: members.to_vec(),
-        reads_lines,
+        leader: (50, 7),
+        others: others.iter().map(|name| (*name).to_owned()).collect(),
+        reads_keys: true,
     }
 }
 
-fn says(program: AgentProgram, process: u32, started: u64) -> InFront {
+fn runs(executable: &str, script: Option<&str>) -> RunsFile {
+    RunsFile {
+        executable: executable.to_owned(),
+        script: script.map(str::to_owned),
+    }
+}
+
+fn says(program: AgentProgram) -> InFront {
     InFront::Agent(AgentInFront {
         program,
-        process,
-        started,
+        process: 50,
+        started: 7,
         evidence: AgentEvidence::HostSays,
         path: None,
     })
 }
 
-/// The production change this fails for: an agent that only runs somewhere
-/// below the pane counting although another program or the shell is in front,
-/// or a terminal that reads lines taken for one an agent reads keys from.
+/// The production change this fails for: an agent the host names not being
+/// one, so that every text for it asks.
 #[test]
-fn the_agent_has_to_be_in_the_foreground() {
-    let all = processes(LISTING);
-    let keys = Some(false);
-    let claude = says(AgentProgram::ClaudeCode, 50, 7);
-    assert_eq!(who(40, Some(&front(&[(50, 7)], keys)), &all, None), claude);
+fn an_agent_that_leads_from_where_it_is_installed_is_one() {
+    let claude = says(AgentProgram::ClaudeCode);
+    assert_eq!(who(Some(&front(&[])), Some(&runs(CLAUDE, None))), claude);
     // Its tools in the same group change nothing.
-    let with_tool = front(&[(49, 1), (50, 7)], keys);
-    assert_eq!(who(40, Some(&with_tool), &all, None), claude);
-    // The host cannot read the terminal: it still says who is in front.
-    assert_eq!(who(40, Some(&front(&[(50, 7)], None)), &all, None), claude);
-
-    for hooks in [None, Some(AgentKind::ClaudeCode)] {
-        // The agent is stopped or in the background: the shell is in front.
-        let shell = front(&[(40, 1)], keys);
-        assert_eq!(who(40, Some(&shell), &all, hooks), InFront::Other);
-        let editor = front(&[(60, 1)], keys);
-        assert_eq!(who(40, Some(&editor), &all, hooks), InFront::Other);
-        let lines = front(&[(50, 7)], Some(true));
-        assert_eq!(who(40, Some(&lines), &all, hooks), InFront::Unknown);
-        let nobody = front(&[], keys);
-        assert_eq!(who(40, Some(&nobody), &all, hooks), InFront::Unknown);
-    }
-    let codex = processes("40 1 bash\n50 40 node /usr/bin/codex\n");
-    assert_eq!(
-        who(40, Some(&front(&[(50, 7)], keys)), &codex, None),
-        says(AgentProgram::Codex, 50, 7)
-    );
+    let with_tools = front(&["git", "bash", "mimir"]);
+    assert_eq!(who(Some(&with_tools), Some(&runs(CLAUDE, None))), claude);
+    let codex = runs(NODE, Some(CODEX_SCRIPT));
+    assert_eq!(who(Some(&front(&[])), Some(&codex)), says(AgentProgram::Codex));
 }
 
-/// The production change this fails for: a host that cannot say who is in
-/// front being guessed about from the list alone, or from the hooks alone.
+/// Finding M1 of the review of `w-open`, as a client made it: `cp /bin/bash
+/// ./claude`, then `./claude`. The production change this fails for: a
+/// process counting by its name, wherever its file lies.
 #[test]
-fn without_a_foreground_the_list_and_the_hooks_have_to_agree() {
-    let all = processes(LISTING);
-    let claude = Some(AgentKind::ClaudeCode);
-    assert_eq!(
-        who(40, None, &all, claude),
-        says(AgentProgram::ClaudeCode, 50, 0)
-    );
-    assert_eq!(who(40, None, &all, None), InFront::Unknown);
-    assert_eq!(
-        who(40, None, &all, Some(AgentKind::OpenCode)),
-        InFront::Unknown
-    );
-    let gone = processes("40 1 -bash\n");
-    assert_eq!(who(40, None, &gone, claude), InFront::Unknown);
+fn a_shell_called_claude_is_no_agent() {
+    for file in [
+        runs("/home/u/project/claude", None),
+        runs("/bin/bash", None),
+        // `bash /home/u/project/claude`, and the script of an agent run by a
+        // shell.
+        runs("/bin/bash", Some("/home/u/project/claude")),
+        runs("/bin/bash", Some(CODEX_SCRIPT)),
+        runs(NODE, Some("/home/u/project/claude")),
+        runs(NODE, None),
+    ] {
+        assert_eq!(who(Some(&front(&[])), Some(&file)), InFront::Other, "{file:?}");
+    }
+    // Installed where every program may write.
+    let scratch = runs("/tmp/x/.local/share/claude/versions/1", None);
+    assert_eq!(who(Some(&front(&[])), Some(&scratch)), InFront::Unknown);
 }
 
-/// A host over SSH: with tmux or without, and what it can say.
+/// Finding M1, by accident: the agent started a program in its own group
+/// that reads what is typed. The production change this fails for: text and
+/// Enter going to a question for a password or into an editor.
+#[test]
+fn a_program_that_reads_for_itself_beside_the_agent_makes_it_unknown() {
+    for name in ["ssh", "sudo", "vim", "gpg"] {
+        assert_eq!(
+            who(Some(&front(&["git", name])), Some(&runs(CLAUDE, None))),
+            InFront::Unknown,
+            "{name}"
+        );
+    }
+}
+
+/// Finding M2. Before, this file held that an agent counts where the host
+/// cannot read its terminal, and that the list of processes with the hooks
+/// is enough where it does not say who is in front. The production change
+/// this fails for: anything the host does not say standing for a yes.
+#[test]
+fn what_the_host_does_not_say_is_unknown_and_nothing_weaker_counts() {
+    let claude = runs(CLAUDE, None);
+    let no_keys = Front {
+        reads_keys: false,
+        ..front(&[])
+    };
+    assert_eq!(who(Some(&no_keys), Some(&claude)), InFront::Unknown);
+    assert_eq!(who(None, Some(&claude)), InFront::Unknown);
+    assert_eq!(who(Some(&front(&[])), None), InFront::Unknown);
+    assert_eq!(who(None, None), InFront::Unknown);
+}
+
+/// A host over SSH: with tmux or without, and what it can say. `Err`: the
+/// side channel failed.
 struct Remote {
     tmux: Option<u32>,
     marked: Option<u32>,
-    front: Option<Front>,
+    front: Result<Option<Front>, ()>,
+    runs: Result<Option<RunsFile>, ()>,
     slow: bool,
+}
+
+impl Remote {
+    /// Claude Code leads, in a session of tmux.
+    fn with_tmux() -> Self {
+        Self {
+            tmux: Some(40),
+            marked: None,
+            front: Ok(Some(front(&[]))),
+            runs: Ok(Some(runs(CLAUDE, None))),
+            slow: false,
+        }
+    }
 }
 
 impl Host for Remote {
@@ -131,16 +164,25 @@ impl Host for Remote {
         Box::pin(async move { Ok(self.marked) })
     }
 
+    /// The list still names an agent below the pane: it is not to count.
     fn processes(&self) -> Answer<'_, Result<String, HostError>> {
-        Box::pin(async { Ok(LISTING.to_owned()) })
+        Box::pin(async { Ok("40 1 -bash\n50 40 claude --resume\n".to_owned()) })
     }
 
-    fn in_front(&self, _process: u32) -> Answer<'_, Result<Option<Front>, HostError>> {
+    fn in_front(&self, process: u32) -> Answer<'_, Result<Option<Front>, HostError>> {
         Box::pin(async move {
+            assert_eq!(process, 40, "asked of the first process of the pane");
             if self.slow {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
             }
-            Ok(self.front.clone())
+            self.front.clone().map_err(|()| HostError::NotConnected)
+        })
+    }
+
+    fn runs_file(&self, process: u32) -> Answer<'_, Result<Option<RunsFile>, HostError>> {
+        Box::pin(async move {
+            assert_eq!(process, 50, "asked of the leader alone");
+            self.runs.clone().map_err(|()| HostError::NotConnected)
         })
     }
 }
@@ -151,57 +193,69 @@ fn told(front: InFront) -> Response {
 
 /// Each kind of pane on a host. The production change this fails for: one of
 /// them never naming an agent, a pane of which nothing is known naming one,
-/// or a slow host being waited for without end.
+/// or a question that failed (finding M2: the user suspended the agent, the
+/// side channel dropped) being taken for "the host cannot say", with less
+/// asked for.
 #[tokio::test(start_paused = true)]
 async fn each_kind_of_pane_on_a_host_is_asked_its_own_way() {
-    let in_front = || Some(front(&[(50, 7)], Some(false)));
-    let marked = || Root::Marked {
+    let root = || Root::Marked {
         session: Some("pane-1".to_owned()),
         mark: PaneMark::new().expect("a mark"),
     };
-    let claude = says(AgentProgram::ClaudeCode, 50, 7);
-    let tmux = Remote {
-        tmux: Some(40),
-        marked: None,
-        front: in_front(),
-        slow: false,
-    };
-    assert_eq!(answer(&tmux, marked(), None).await, told(claude.clone()));
+    let claude = || told(says(AgentProgram::ClaudeCode));
+    assert_eq!(answer(&Remote::with_tmux(), root()).await, claude());
     let bare_with_mark = Remote {
         tmux: None,
         marked: Some(40),
-        front: in_front(),
-        slow: false,
+        ..Remote::with_tmux()
     };
-    assert_eq!(answer(&bare_with_mark, marked(), None).await, told(claude));
-    // Hooks help only where the host cannot say who is in front.
-    let cannot_say = Remote {
-        tmux: Some(40),
-        marked: None,
-        front: None,
-        slow: false,
-    };
-    assert_eq!(
-        answer(&cannot_say, marked(), Some(AgentKind::ClaudeCode)).await,
-        told(says(AgentProgram::ClaudeCode, 50, 0))
-    );
-    assert_eq!(
-        answer(&cannot_say, marked(), None).await,
-        told(InFront::Unknown)
-    );
-    let bare = Remote {
-        tmux: None,
-        marked: None,
-        front: in_front(),
-        slow: false,
-    };
-    assert_eq!(
-        answer(&bare, marked(), Some(AgentKind::ClaudeCode)).await,
-        told(InFront::Unknown)
-    );
-    let slow = Remote {
-        slow: true,
-        ..tmux
-    };
-    assert_eq!(answer(&slow, marked(), None).await, told(InFront::Unknown));
+    assert_eq!(answer(&bare_with_mark, root()).await, claude());
+
+    let unknown = [
+        (
+            "a bare pane without a mark",
+            Remote {
+                tmux: None,
+                ..Remote::with_tmux()
+            },
+        ),
+        (
+            "the host cannot say who is in front",
+            Remote {
+                front: Ok(None),
+                ..Remote::with_tmux()
+            },
+        ),
+        (
+            "the question who is in front failed",
+            Remote {
+                front: Err(()),
+                ..Remote::with_tmux()
+            },
+        ),
+        (
+            "the host does not tell the file",
+            Remote {
+                runs: Ok(None),
+                ..Remote::with_tmux()
+            },
+        ),
+        (
+            "the question for the file failed",
+            Remote {
+                runs: Err(()),
+                ..Remote::with_tmux()
+            },
+        ),
+        (
+            "a slow host",
+            Remote {
+                slow: true,
+                ..Remote::with_tmux()
+            },
+        ),
+    ];
+    for (what, host) in unknown {
+        assert_eq!(answer(&host, root()).await, told(InFront::Unknown), "{what}");
+    }
 }

@@ -212,7 +212,7 @@ impl Recognised for ClaudeCode {
     /// package of the distribution puts in place.
     fn installed_as(&self) -> &'static [&'static str] {
         &[
-            "share/claude/versions/#",
+            ".local/share/claude/versions/#",
             "node_modules/@anthropic-ai/claude-code/cli.js",
             "node_modules/@anthropic-ai/claude-code-*/claude",
             "/usr/bin/claude",

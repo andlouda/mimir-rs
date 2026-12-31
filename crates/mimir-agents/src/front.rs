@@ -2,8 +2,8 @@
 //! through because of it (`docs/SPEC.md`, "Text und Enter an einen
 //! Agenten").
 //!
-//! On this machine this is stricter than [`agent_for_command`], which finds
-//! an agent to show it. A process writes its command line and its title
+//! This is stricter than [`crate::agent_for_command`], which finds an agent
+//! to show it. A process writes its command line and its title
 //! itself, so what counts here is the file the system says it executes. And
 //! the name of that file proves nothing either: a copy of a shell can be
 //! called `codex` (finding M3 of the review of `w-auto6`). The whole path
@@ -13,16 +13,15 @@
 //! first word behind the interpreter ([`script_of`]; `node -e … claude`
 //! runs something else), with its links followed by whoever can.
 //!
-//! Of a host over SSH there is only what it lists, and [`agent_named`] takes
-//! that: weaker, and called so wherever it counts.
+//! Of a host over SSH the same is asked, and its system answers: weaker, for
+//! the host tells it itself, and called so wherever it counts (finding M1 of
+//! the review of `w-open`: there a name once was enough).
 //!
 //! [`Recognised::installed_as`]: crate::adapter::Recognised::installed_as
 
 use mimir_proto::AgentProgram;
 
-use crate::adapter::{adapter, recognised};
-use crate::process::agent_for_command;
-use crate::registry::bare_name;
+use crate::adapter::recognised;
 
 /// The interpreters an agent is a script of. No shell: what a shell runs is
 /// not what sits at the terminal alone.
@@ -47,8 +46,7 @@ pub fn script_of<'a>(executable: &str, words: &'a [String]) -> Option<&'a str> {
     script.starts_with('/').then_some(script)
 }
 
-/// The agent program that a process of this machine is, and the path that
-/// says so: `executable` is the whole path of the file it executes, as the
+/// The agent program that a process is, and the path that says so: `executable` is the whole path of the file it executes, as the
 /// system says it, `script` that of the script it runs, with its links
 /// followed. `None` for everything that is not certain.
 pub fn agent_installed<'a>(
@@ -66,30 +64,6 @@ pub fn agent_installed<'a>(
         shapes.any(|shape| is_installed_as(path, shape))
     })?;
     Some((agent.program(), path))
-}
-
-/// The agent program a command line names, as a host lists it: what Mimir
-/// shows as an agent, and Codex by the name of its program or script. The
-/// process chose these words itself.
-pub fn agent_named(command: &str) -> Option<AgentProgram> {
-    if let Some(kind) = agent_for_command(command) {
-        return Some(adapter(kind).program());
-    }
-    let mut words = command.split_whitespace();
-    let program = words.next()?;
-    let named = |word: &str| {
-        let name = bare_name(word);
-        let known = recognised();
-        let agent = known
-            .iter()
-            .find(|agent| agent.programs().contains(&name.as_str()))?;
-        Some(agent.program())
-    };
-    if is_interpreter(program) {
-        // An option in between is a script of another name.
-        return named(words.next()?);
-    }
-    named(program)
 }
 
 /// Whether a path has this shape, name by name (`Recognised::installed_as`
