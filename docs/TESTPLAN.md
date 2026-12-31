@@ -88,7 +88,7 @@ Teile es auf zwei bis drei Tage auf. Für den ersten Eindruck reicht der 30-Minu
 | 2.12 | 1. Panes mit `cd` in verschiedene Ordner stellen. 2. Den **Rechner** neu starten. 3. Mimir starten. | Panes am alten Platz, im alten Verzeichnis, "neu gestartet" mit Hinweiszeile; Hinweis geht beim ersten Tippen. | SPEC "Lokale Panes nach einem Neustart"; `restarted.*` | |
 | 2.13 | 1. Ein Git-Projekt mit zweitem Worktree anlegen, je ein Pane darin. | In der Sidebar zwei Gruppen mit Verzeichnis; Zeilen nennen Branch bzw. "Worktree …". | SPEC "Agentenmanagement", Übersicht; `sidebar.worktree` | |
 | 2.14 | 1. Fuß "Übersicht", Ansicht "Terminals". 2. Zeile mit Enter wählen. | Alle Panes mit Zustand, Verzeichnis, Host, Programm; Enter geht zum Pane. | SPEC "Übersicht der Terminals"; `overview.*` | |
-| 2.15 | 1. Strg+Shift+B, nochmal. 2. Kante der Sidebar ziehen. | Sidebar verschwindet und kommt wieder; Breite bleibt nach Neustart. | SPEC "Sidebar", Breite | |
+| 2.15 | 1. Strg+Shift+B, nochmal. 2. Kante der Sidebar ziehen. 3. Knopf "◧" oben links in der Ecke der Leiste, dann Klick auf das Logo. 4. Sidebar ausblenden, ein Pane ohne Agenten minimieren, einen Agenten warten lassen. | Sidebar verschwindet und kommt wieder; Breite bleibt nach Neustart. Die Ecke mit Logo und "Mimir" ist so breit wie die Sidebar und folgt der Kante; ohne Sidebar bleibt nur das Logo. Dann hat jedes Pane einen Tab (das minimierte mit "▁"), und hinter dem Logo steht die Zahl der Wartenden, die die Inbox öffnet. | SPEC "Sidebar", Breite; "Fensterleiste und Tabs der Agenten", Die Ecke; `corner.*` | |
 
 ### 2.3 Kopieren und Einfügen
 
