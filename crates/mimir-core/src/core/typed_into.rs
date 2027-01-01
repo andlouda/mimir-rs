@@ -98,6 +98,8 @@ fn kind_of(request: &Request) -> Kind {
         | Request::AgentInFront { .. }
         | Request::ShellPlace { .. }
         | Request::PaneOfProcess { .. }
+        | Request::HeldCalls { .. }
+        | Request::AnswerHeld { .. }
         | Request::ListSessions { .. }
         | Request::ListSessionsWithoutPane { .. }
         | Request::DescribeSessionsWithoutPane { .. }

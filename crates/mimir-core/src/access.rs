@@ -412,6 +412,7 @@ mod carried_debug;
 mod clients;
 mod drafts;
 mod elsewhere;
+mod held;
 mod held_up;
 mod hops;
 mod kept_limits;
@@ -1729,6 +1730,28 @@ pub trait Executor: Send + Sync + 'static {
     /// The default cannot tell.
     fn pane_of_process(&self, _number: u32) -> Reply<'_, Option<u64>> {
         Box::pin(async { None })
+    }
+
+    /// The calls of agents that Mimir's checking hook holds, of every pane,
+    /// as the core says it (`mimir_proto::Request::HeldCalls`). The gate
+    /// tells a client those of the one pane it asked for, and none of an
+    /// isolated one. The default knows of none.
+    fn held_calls(&self) -> Reply<'_, Vec<mimir_proto::HeldCall>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    /// Hands the core the answer of an AI client to a held call of `pane`
+    /// (`mimir_proto::Request::AnswerHeld`), with the pane that client runs
+    /// in itself where the system proved one. Only the gate calls it, after
+    /// every one of its checks. The default answers nothing.
+    fn answer_held(
+        &self,
+        _question: u64,
+        _pane: u64,
+        _yes: bool,
+        _client_pane: Option<u64>,
+    ) -> Reply<'_, mimir_proto::HeldOutcome> {
+        Box::pin(async { mimir_proto::HeldOutcome::Gone })
     }
 
     /// Whether the program in the pane has switched to the alternate
@@ -4559,6 +4582,15 @@ impl Gate {
         // without a question is named in its entries, and so is what let
         // text or a key through.
         let permission = self.permission_for(&record, &tool, judged.as_ref());
+        // An answer to a held call is never put to the user: the question it
+        // answers stands before the user already. What nothing lets through
+        // is refused here (`held`).
+        if held::answers_held(&tool) && permission.is_none() {
+            let refusal = Self::held_needs_the_switch();
+            self.note(&record, AuditOutcome::Refused(refusal.code))
+                .await;
+            return Err(refusal);
+        }
         // What a permission lets through anyway does not hang on talking:
         // it is carried out as it was before there was such a switch.
         let unasked = unasked.filter(|way| *way != Unasked::Talking || permission.is_none());
@@ -5221,6 +5253,15 @@ impl Gate {
                 self.end_auto_for_client(*pane).await;
                 return Ok(ServerMessage::Done { id, changed: None });
             }
+            Tool::HeldCall {
+                pane,
+                question,
+                allow,
+            } => {
+                return self
+                    .held_call(record, id, *pane, *question, *allow)
+                    .await;
+            }
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Expected::Opened
@@ -5721,6 +5762,11 @@ impl Gate {
         let is_in_doubt = |pane| self.state().is_in_doubt(pane);
         if tool.pane().is_some_and(is_in_doubt) {
             return None;
+        }
+        // An answer to a held call: the user's one switch lets it through,
+        // and nothing else does (`held`).
+        if held::answers_held(tool) {
+            return self.held_permission(tool);
         }
         let developer = self.developer();
         // The developer mode with its switch SSH: a pane on another
@@ -7875,6 +7921,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         {
             BAD_LOCAL_PORT
         }
+        Tool::HeldCall { .. } if !held::is_whole(tool) => held::HALF,
         Tool::WriteText { text, .. } if text.is_empty() => EMPTY_TEXT,
         Tool::WriteText { text, .. } if text.len() > MAX_TEXT => LONG_TEXT,
         Tool::RunCommand { command, .. } if command.trim().is_empty() => EMPTY_COMMAND,

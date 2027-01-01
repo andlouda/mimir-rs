@@ -67,6 +67,7 @@ use crate::store::Store;
 
 mod auto;
 mod found;
+pub(crate) mod hold;
 mod reading;
 mod watch;
 pub(crate) use found::{Found, Loss, Losses};
@@ -319,6 +320,14 @@ impl Checker {
     #[cfg(test)]
     pub(crate) fn readings(&self) -> &reading::Readings {
         &self.readings
+    }
+
+    /// Whether a vault is there and does not let anything be given right
+    /// now, by the seals this checker reads with: no call is held then, and
+    /// what is held ends ([`hold`]).
+    pub(crate) fn vault_waits(&self) -> bool {
+        let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+        crate::core::held_calls::vault_waits(seals.state())
     }
 
     /// The verdict on a call by the rules of the core and the user's own
@@ -708,7 +717,7 @@ async fn connection(
     mut stream: UnixStream,
     sender: Arrived,
     shared: Arc<Shared>,
-    _slot: OwnedSemaphorePermit,
+    slot: OwnedSemaphorePermit,
 ) {
     let line = timeout(READ_PATIENCE, read_line(&mut stream))
         .await
@@ -736,6 +745,22 @@ async fn connection(
             shared.lost(Some(Loss::OfAny)).await;
         }
         Line::Complete(line) => {
+            // A call that is held: answered once somebody who may has said
+            // yes or no, and until then its place at the socket is free
+            // ([`hold`]).
+            let link = shared.link.clone();
+            let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };
+            let serving = hold::Serving {
+                checker: &shared.checker,
+                profile: None,
+                log: &shared.log,
+                core: &shared.link,
+                patience: hold::PATIENCE,
+            };
+            let mut place = Some(slot);
+            if hold::serve(&line, &mut stream, find_pane, &serving, &mut place).await {
+                return;
+            }
             // A check is answered with its verdict instead of the one byte.
             let link = shared.link.clone();
             let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };

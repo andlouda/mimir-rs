@@ -1,0 +1,424 @@
+//! A line that holds a call, from the line to its answer (`docs/SPEC.md`,
+//! "Mimir fragt im eigenen Fenster: halten statt fragen"). The core is
+//! stood in for: what it is asked to hold and what it is told is kept.
+
+use std::sync::Mutex;
+
+use tokio::sync::oneshot;
+
+use super::*;
+use crate::core::held_calls::Who;
+use crate::guard::Call;
+use crate::seal::{MemorySeals, Seals};
+
+const MARK: &str = "0123456789abcdef0123456789abcdef";
+const PROJECT: &str = "/home/dev/project";
+/// Long enough that no test runs into it by accident.
+const LONG: Duration = Duration::from_secs(30);
+
+/// What the core was asked to hold: the pane, the rule, whether only the
+/// user may say yes, and the text.
+type Kept = (PaneId, &'static str, bool, String);
+
+/// The core of a test.
+#[derive(Default)]
+struct Core {
+    /// It holds nothing, with this word.
+    refuses: Option<&'static str>,
+    /// How every question ends at once; `None`: it stands until the test
+    /// ends it, or for ever.
+    ends: Option<Ended>,
+    puts: Mutex<Vec<Kept>>,
+    overs: Mutex<Vec<(u64, Unanswered)>>,
+    /// Where the test ends a question that stands.
+    standing: Mutex<Option<oneshot::Sender<Ended>>>,
+}
+
+impl Holds for Core {
+    fn hold(&self, put: Put) -> Reply<'_, Result<Waiting, &'static str>> {
+        Box::pin(async move {
+            if let Some(why) = self.refuses {
+                return Err(why);
+            }
+            let kept = (put.pane, put.rule, put.only_user, put.what.clone());
+            self.puts.lock().unwrap().push(kept);
+            let (answer, heard) = oneshot::channel();
+            match self.ends {
+                Some(ended) => {
+                    let _ = answer.send(ended);
+                }
+                None => *self.standing.lock().unwrap() = Some(answer),
+            }
+            Ok(Waiting {
+                question: 7,
+                answer: heard,
+            })
+        })
+    }
+
+    fn over(&self, question: u64, why: Unanswered) -> Reply<'_, ()> {
+        Box::pin(async move {
+            self.overs.lock().unwrap().push((question, why));
+        })
+    }
+}
+
+fn bash(command: &str) -> Call {
+    Call {
+        tool: "Bash",
+        fields: vec![("command", command.to_owned())],
+    }
+    .in_directory(Some(PROJECT))
+    .at_homes(["/home/dev"])
+}
+
+/// The line the hook sends for a command it holds, without its line break.
+fn hold_line(command: &str, rule: &str) -> Vec<u8> {
+    let mut line = bash(command)
+        .hold_line(MARK, Some("default"), rule, Some("toolu_01ABC"))
+        .expect("a line");
+    line.pop();
+    line
+}
+
+/// What came of one line.
+struct Served {
+    /// The line was one that holds a call.
+    held: bool,
+    /// What the hook read, to the end of its connection.
+    said: String,
+    /// The words of the entries in the log, the oldest first.
+    logged: Vec<String>,
+    /// The caller still has its place at the socket.
+    place_kept: bool,
+}
+
+/// Serves `line` for a hook that waits for its answer. `found`: what the
+/// look for the pane of its mark gives.
+async fn serve_line(
+    core: &Core,
+    checker: &Checker,
+    line: &[u8],
+    found: Found,
+    patience: Duration,
+) -> Served {
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).unwrap());
+    let (mut stream, mut hook) = UnixStream::pair().unwrap();
+    let serving = Serving {
+        checker,
+        profile: None,
+        log: &log,
+        core,
+        patience,
+    };
+    let mut place_at_socket = Some(());
+    let find_pane = |_mark: PaneMark| async move { found };
+    let held = serve(line, &mut stream, find_pane, &serving, &mut place_at_socket).await;
+    drop(stream);
+    let mut said = String::new();
+    let _ = hook.read_to_string(&mut said).await;
+    let logged = log
+        .recent(100)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.tool.clone())
+        .collect();
+    Served {
+        held,
+        said,
+        logged,
+        place_kept: place_at_socket.is_some(),
+    }
+}
+
+fn pane() -> Found {
+    Found::Pane(PaneId(3))
+}
+
+/// The production change this fails for: a yes of somebody who may not
+/// reaching the hook as the one word, the question standing without its
+/// entry in the log, or the place at the socket kept while it stands.
+#[tokio::test]
+async fn a_yes_reaches_the_hook_with_both_entries_in_the_log() {
+    let core = Core {
+        ends: Some(Ended::Yes(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let line = hold_line("rm -rf build", "rm");
+    let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert!(served.held);
+    assert_eq!(served.said, "yes\n");
+    assert_eq!(served.logged, ["hook_held", "hook_held_yes_user"]);
+    assert!(!served.place_kept);
+    let puts = core.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].0, PaneId(3));
+    assert_eq!(puts[0].1, "rm");
+    assert_eq!(puts[0].3, "rm -rf build");
+    // Nothing of the call is in the log.
+    assert!(core.overs.lock().unwrap().is_empty());
+}
+
+/// The production change this fails for: a no, or an end without an
+/// answer, reaching the hook as anything but a no with its word.
+#[tokio::test]
+async fn everything_but_a_yes_reaches_the_hook_as_a_no() {
+    for (ended, said, word) in [
+        (Ended::No(Who::User), "no refused\n", "hook_held_no_user"),
+        (
+            Ended::No(Who::Client),
+            "no refused\n",
+            "hook_held_no_client",
+        ),
+        (
+            Ended::Without(Unanswered::Pane),
+            "no no_pane\n",
+            "hook_held_no_pane",
+        ),
+        (
+            Ended::Without(Unanswered::Vault),
+            "no vault_locked\n",
+            "hook_held_no_vault",
+        ),
+    ] {
+        let core = Core {
+            ends: Some(ended),
+            ..Core::default()
+        };
+        let checker = Checker::new(None);
+        let line = hold_line("rm -rf build", "rm");
+        let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+        assert_eq!(served.said, said, "{ended:?}");
+        assert_eq!(served.logged, ["hook_held", word], "{ended:?}");
+    }
+}
+
+/// The production change this fails for: a question nobody answers
+/// standing for ever, or ending as a yes; the core not hearing that it is
+/// over.
+#[tokio::test]
+async fn without_an_answer_in_time_it_is_a_no_and_the_core_hears_it() {
+    let core = Core::default();
+    let checker = Checker::new(None);
+    let line = hold_line("rm -rf build", "rm");
+    let patience = Duration::from_millis(200);
+    let served = serve_line(&core, &checker, &line, pane(), patience).await;
+    assert_eq!(served.said, "no time\n");
+    assert_eq!(served.logged, ["hook_held", "hook_held_no_time"]);
+    assert_eq!(*core.overs.lock().unwrap(), [(7, Unanswered::Time)]);
+}
+
+/// The production change this fails for: a core that is gone, or lets go
+/// of the question without a word, being read as a yes or waited for.
+#[tokio::test]
+async fn a_core_that_is_gone_or_holds_nothing_is_a_no() {
+    for why in ["gone", "busy", "no_pane", "vault_locked"] {
+        let core = Core {
+            refuses: Some(why),
+            ..Core::default()
+        };
+        let checker = Checker::new(None);
+        let line = hold_line("rm -rf build", "rm");
+        let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+        assert_eq!(served.said, format!("no {why}\n"));
+        assert_eq!(served.logged, ["hook_held", "hook_held_refused"], "{why}");
+    }
+    // It took the question and then let go of it.
+    let core = Core::default();
+    let checker = Checker::new(None);
+    let line = hold_line("rm -rf build", "rm");
+    let serving = serve_line(&core, &checker, &line, pane(), LONG);
+    tokio::pin!(serving);
+    let served = loop {
+        tokio::select! {
+            served = &mut serving => break served,
+            () = tokio::time::sleep(Duration::from_millis(20)) => {
+                drop(core.standing.lock().unwrap().take());
+            }
+        }
+    };
+    assert_eq!(served.said, "no gone\n");
+    assert_eq!(served.logged, ["hook_held", "hook_held_no_gone"]);
+}
+
+/// The production change this fails for: a vault that is locked while a
+/// question stands not ending it, or one that is locked already having a
+/// question put at all.
+#[tokio::test]
+async fn a_vault_that_locks_ends_what_is_held() {
+    let vault = MemorySeals::open();
+    let checker = Checker::with_seals(None, Seals::new(vault.clone()));
+    let core = Core::default();
+    let line = hold_line("rm -rf build", "rm");
+    let serving = serve_line(&core, &checker, &line, pane(), LONG);
+    tokio::pin!(serving);
+    let served = loop {
+        tokio::select! {
+            served = &mut serving => break served,
+            () = tokio::time::sleep(Duration::from_millis(50)) => vault.lock(),
+        }
+    };
+    assert_eq!(served.said, "no vault_locked\n");
+    assert_eq!(served.logged, ["hook_held", "hook_held_no_vault"]);
+    assert_eq!(*core.overs.lock().unwrap(), [(7, Unanswered::Vault)]);
+
+    // Locked from the start: nothing is put to anybody.
+    let locked = Checker::with_seals(None, Seals::new(MemorySeals::locked()));
+    let core = Core::default();
+    let served = serve_line(&core, &locked, &line, pane(), LONG).await;
+    assert_eq!(served.said, "no vault_locked\n");
+    assert_eq!(served.logged, ["hook_held_refused"]);
+    assert!(core.puts.lock().unwrap().is_empty());
+}
+
+/// The production change this fails for: the hook's word being taken for
+/// the verdict. What the core denies is never put to anybody, whatever rule
+/// the line names.
+#[tokio::test]
+async fn what_the_core_denies_is_never_put_to_anybody() {
+    let core = Core {
+        ends: Some(Ended::Yes(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let line = hold_line("cat ~/.ssh/id_ed25519", "rm");
+    let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert!(served.held);
+    assert_eq!(served.said, "no denied\n");
+    assert!(core.puts.lock().unwrap().is_empty());
+    assert_eq!(served.logged, ["hook_check"]);
+}
+
+/// The production change this fails for: a question for a pane that is not
+/// proven, or a line that says `hold` and is no such line, being put.
+#[tokio::test]
+async fn no_pane_and_no_line_hold_nothing() {
+    let checker = Checker::new(None);
+    let line = hold_line("rm -rf build", "rm");
+    for found in [Found::Nobody, Found::Unknown, Found::NotProven(PaneId(3))] {
+        let core = Core::default();
+        let served = serve_line(&core, &checker, &line, found, LONG).await;
+        assert_eq!(served.said, "no no_pane\n", "{found:?}");
+        assert!(core.puts.lock().unwrap().is_empty());
+    }
+    let core = Core::default();
+    for broken in [
+        &br#"{"v":1,"mark":"0123456789abcdef0123456789abcdef","hold":{"rule":"rm"}}"#[..],
+        br#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}},"hold":"rm"}"#,
+        br#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}},"hold":{"rule":"bogus"}}"#,
+        br#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}},"hold":{"rule":"rm","more":1}}"#,
+    ] {
+        let served = serve_line(&core, &checker, broken, pane(), LONG).await;
+        assert!(served.held);
+        assert_eq!(served.said, "no check_failed\n");
+    }
+    assert!(core.puts.lock().unwrap().is_empty());
+}
+
+/// The production change this fails for: a line that holds nothing being
+/// taken here, or losing its place at the socket.
+#[tokio::test]
+async fn a_line_that_holds_nothing_is_left_to_the_other_readers() {
+    let core = Core::default();
+    let checker = Checker::new(None);
+    let check = bash("rm -rf build").check_line(Some(MARK));
+    for line in [
+        &check[..check.len() - 1],
+        br#"{"v":1,"mark":"0123456789abcdef0123456789abcdef","event":{"hook_event_name":"Stop"}}"#,
+        b"no json",
+    ] {
+        let served = serve_line(&core, &checker, line, pane(), LONG).await;
+        assert!(!served.held);
+        assert_eq!(served.said, "");
+        assert!(served.logged.is_empty());
+        assert!(served.place_kept);
+    }
+}
+
+/// The production change this fails for: an AI client being let say yes to
+/// more than auto mode of a pane would leave out, or where it cannot be
+/// said which of the user's patterns hold.
+#[tokio::test]
+async fn only_what_auto_mode_would_leave_out_is_for_clients() {
+    let ends = Some(Ended::No(Who::User));
+    for (command, rule, only_user) in [
+        ("rm -rf build", "rm", false),
+        ("ssh build@host uptime", "remote", false),
+        ("rm -rf /", "rm", true),
+        ("rm -rf ../other", "rm", true),
+        ("cd / && rm -rf etc", "rm", true),
+        ("sudo ls", "sudo", true),
+        ("git push --force", "force_push", true),
+    ] {
+        let core = Core {
+            ends,
+            ..Core::default()
+        };
+        let checker = Checker::new(None);
+        let line = hold_line(command, rule);
+        serve_line(&core, &checker, &line, pane(), LONG).await;
+        let puts = core.puts.lock().unwrap();
+        assert_eq!(puts.len(), 1, "{command}");
+        assert_eq!(puts[0].2, only_user, "{command}");
+    }
+    // The hook asks for a reason the core does not see (another Mimir said
+    // so, or something failed): the user's alone.
+    let core = Core {
+        ends,
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let line = hold_line("ls -la", "mimir_late");
+    serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert_eq!(core.puts.lock().unwrap()[0].1, "mimir_late");
+    assert!(core.puts.lock().unwrap()[0].2);
+    // Where it cannot be said which patterns hold, nothing is for clients.
+    let core = Core {
+        ends,
+        ..Core::default()
+    };
+    let blind = Checker {
+        blind: true,
+        ..Checker::new(None)
+    };
+    let line = hold_line("rm -rf build", "rm");
+    serve_line(&core, &blind, &line, pane(), LONG).await;
+    assert!(core.puts.lock().unwrap()[0].2);
+}
+
+/// The production change this fails for: the end of the hook's connection
+/// (the user ended the wait in Claude Code) leaving its question standing.
+#[tokio::test]
+async fn a_hook_that_is_gone_ends_its_question() {
+    let core = Core::default();
+    let checker = Checker::new(None);
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).unwrap());
+    let (mut stream, hook) = UnixStream::pair().unwrap();
+    let serving = Serving {
+        checker: &checker,
+        profile: None,
+        log: &log,
+        core: &core,
+        patience: LONG,
+    };
+    let line = hold_line("rm -rf build", "rm");
+    let mut place_at_socket = Some(());
+    let find_pane = |_mark: PaneMark| async move { pane() };
+    let serving = serve(&line, &mut stream, find_pane, &serving, &mut place_at_socket);
+    tokio::pin!(serving);
+    let mut hook = Some(hook);
+    loop {
+        tokio::select! {
+            held = &mut serving => {
+                assert!(held);
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_millis(50)) => drop(hook.take()),
+        }
+    }
+    assert_eq!(*core.overs.lock().unwrap(), [(7, Unanswered::HookGone)]);
+}

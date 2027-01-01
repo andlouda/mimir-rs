@@ -13,8 +13,8 @@ use mimir_proto::HostCheckEntry;
 use serde_json::Value;
 
 use super::{
-    check_command, check_prefix, hooks_of, is_mimirs_check, judge, program_in, remove_checking,
-    socket_directory, HookSender, HostFile, HostSettings,
+    check_command, hooks_of, is_mimirs_check, judge, program_in, remove_checking,
+    socket_directory, todays_check_prefix, HookSender, HostFile, HostSettings,
 };
 use crate::claude_hooks::{self, shell_word};
 
@@ -55,7 +55,7 @@ pub(super) fn parts_of(command: &str) -> Option<CheckParts> {
         }
         None => (command, None),
     };
-    let run = command.strip_prefix(&check_prefix())?;
+    let run = command.strip_prefix(&todays_check_prefix())?;
     let checker = program_in(run)?;
     let (_, last) = run.rsplit_once(' ')?;
     // The directory is quoted where it has a character a shell knows.

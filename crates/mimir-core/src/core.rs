@@ -645,6 +645,20 @@ enum Envelope {
     /// pane, or one nobody can say whose it was (`None`): any pane here may
     /// miss it.
     LocalHooksLost(Option<PaneId>),
+    /// The checking hook of an agent in a pane holds a call
+    /// (`hook_server::hold`): the core keeps the question, tells the window,
+    /// and gives back where the hook server hears how it ended; or the word
+    /// for the hook where it holds nothing.
+    HoldCall {
+        put: Box<held_calls::Put>,
+        reply: oneshot::Sender<Result<held_calls::Waiting, &'static str>>,
+    },
+    /// A held call is over without an answer of anybody: its time ran out,
+    /// its hook is gone, or a vault was locked.
+    HeldOver {
+        question: u64,
+        why: held_calls::Unanswered,
+    },
     /// Has the core take a pane for one on this host that has this mark, for
     /// a test.
     #[cfg(test)]
@@ -1292,6 +1306,7 @@ impl Core {
             runtimes,
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
+            held: held_calls::HeldCalls::default(),
             check_counts: HashMap::new(),
             hook_socket,
             hook_watch,
@@ -2039,6 +2054,9 @@ struct State {
     /// What the hooks of the agent in each pane on this machine said.
     /// Nothing that was said; it goes with the pane and with the agent.
     hook_states: HashMap<PaneId, HookState>,
+    /// The calls of agents that the checking hook holds until somebody who
+    /// may answer says yes or no ([`held_calls`]). In memory, for this run.
+    held: held_calls::HeldCalls,
     /// What the checking hook decided for the agent of each pane in this
     /// run: counts and the rule of the last decision, never a call. It goes
     /// with the pane; only the window is told (`Request::ListChecks`).
@@ -2517,6 +2535,10 @@ async fn serve(
                 let _ = reply.send(());
             }
             Some(Envelope::LocalHooksLost(pane)) => state.local_lines_lost(pane),
+            Some(Envelope::HoldCall { put, reply }) => {
+                let _ = reply.send(state.hold_call(*put));
+            }
+            Some(Envelope::HeldOver { question, why }) => state.held_over(question, why),
             #[cfg(test)]
             Some(Envelope::OnHost(pane, host, mark)) => {
                 state.pane_hosts.insert(pane, host);
@@ -4579,6 +4601,47 @@ impl State {
                 self.pane_of_process(pid, reply);
                 return;
             }
+            Request::HeldCalls {} => {
+                // The text of the calls of every pane, isolated ones too:
+                // the window's, and through the gate what a client may see.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "which calls are held is asked by Mimir alone",
+                    ));
+                    return;
+                }
+                let calls = self.held_calls();
+                let _ = reply.send(Response::HeldCalls { calls });
+                return;
+            }
+            Request::AnswerHeld {
+                question,
+                yes,
+                by_client,
+                named_pane,
+                client_pane,
+            } => {
+                // Only the window says who answers: the user in it, or a
+                // client the gate let through.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "a held call is answered through Mimir alone",
+                    ));
+                    return;
+                }
+                let source = if by_client {
+                    held_calls::Source::Client {
+                        own_pane: client_pane,
+                    }
+                } else {
+                    held_calls::Source::User
+                };
+                let outcome = self.answer_held(question, named_pane, yes, source);
+                let _ = reply.send(Response::HeldAnswered { outcome });
+                return;
+            }
             Request::TmuxOffer { pane } => {
                 self.offer_tmux(pane, reply);
                 return;
@@ -4855,6 +4918,9 @@ impl State {
         self.local_marks.remove(&pane);
         self.adopted_marks.remove(&pane);
         self.hook_states.remove(&pane);
+        // Nobody answers for a pane that is gone: what its agent had held
+        // ends, and the hook is told no.
+        self.end_held_of(pane);
         self.check_counts.remove(&pane);
         self.processes.remove(&pane);
         self.pane_hosts.remove(&pane);
@@ -9767,6 +9833,7 @@ mod agent_state;
 mod boxed_panes;
 mod by_key;
 mod checked_calls;
+pub(crate) mod held_calls;
 mod closed;
 mod entered;
 mod hands;

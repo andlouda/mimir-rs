@@ -56,10 +56,19 @@ pub use own_rules::{
 };
 
 pub use mimir_judge::call::{
-    asked_line, auto_leaves_out, hook_output, is_call_id, is_directory, judged_fields, reason,
-    settled_line, verdict, verdict_only_bar, Call, Decision, Verdict, ASKED, DIRECTORY, HOME,
-    HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER,
-    PERMISSION_MODE, PLACED_VERSION, RULES, SETTLED, TOOLS,
+    asked_line, auto_leaves_out, held_denial, held_reason, hook_output, is_call_id, is_directory,
+    judged_fields, reason, settled_line, verdict, verdict_only_bar, Call, Decision, Held, Verdict,
+    ASKED, DIRECTORY, HELD_WHYS, HOLD, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS,
+    HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE, HOME, HOOKS_FOLLOW_AUTO_MODE,
+    MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE,
+    PLACED_VERSION, RULES, SETTLED, TOOLS,
+};
+
+mod holding;
+
+pub use holding::{
+    hold_check_prefix, hold_check_shell, read_hold_line, HoldLine, HoldRead, HOLD_DEADLINE_SECONDS,
+    HOLD_HOOK_TIMEOUT,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,

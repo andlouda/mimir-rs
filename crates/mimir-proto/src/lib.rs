@@ -13,6 +13,7 @@ pub mod agent_event;
 pub mod control;
 pub mod copies;
 pub mod cut;
+mod held;
 pub mod hidden;
 pub mod host_check;
 pub mod host_lines;
@@ -28,6 +29,7 @@ pub mod ssh;
 
 pub use agent_event::{AgentEvent, AgentEventKind};
 pub use copies::{CopyLeftBehind, CopyToAdjust};
+pub use held::{HeldCall, HeldOutcome};
 pub use host_check::HostCheckEntry;
 pub use host_lines::HostLines;
 pub use host_sessions::{HostSession, SessionDirectory, SessionOnHost};
@@ -317,6 +319,8 @@ impl Request {
             | Request::DeleteSshKey { .. }
             | Request::FromIsolatedPane { .. }
             | Request::PaneOfProcess { .. }
+            | Request::HeldCalls {}
+            | Request::AnswerHeld { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -2289,6 +2293,34 @@ pub enum Request {
     /// one it descends from. Mimir's own question about a client it let in,
     /// and nobody's from outside. Answer: `Response::PaneOfProcess`.
     PaneOfProcess { pid: u32 },
+    /// The calls of agents that Mimir's checking hook holds right now
+    /// (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt
+    /// fragen"), isolated panes included. Mimir's own question: the window
+    /// asks it for its bar, and the gate for the tool `held_call`, which
+    /// leaves out what no client may see. Nobody asks it from outside.
+    /// Answer: `Response::HeldCalls`.
+    HeldCalls {},
+    /// Answers a held call: the user in the window, or an AI client through
+    /// the tool `held_call`, which the gate let through. The core looks once
+    /// more at what it alone knows (the question still stands, its pane, the
+    /// vault, and for a client: not its own pane, not a question kept for
+    /// the user). Nobody sends it from outside. Answer:
+    /// `Response::HeldAnswered`.
+    AnswerHeld {
+        question: u64,
+        yes: bool,
+        /// It is an AI client that answers, not the user.
+        #[serde(default)]
+        by_client: bool,
+        /// The pane the tool of that client named: the question has to be
+        /// one of that pane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_pane: Option<PaneId>,
+        /// The pane that client runs in itself, as the system of this
+        /// machine proved it; nothing where nobody could.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_pane: Option<PaneId>,
+    },
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
@@ -3106,6 +3138,15 @@ pub enum Response {
     PaneOfProcess {
         pane: Option<PaneId>,
     },
+    /// The answer to `Request::HeldCalls`: every call that is held, the
+    /// oldest first.
+    HeldCalls {
+        calls: Vec<HeldCall>,
+    },
+    /// The answer to `Request::AnswerHeld`.
+    HeldAnswered {
+        outcome: HeldOutcome,
+    },
     /// The panes in which an agent Mimir knows runs, in the order of their
     /// numbers. A pane without one is not in the list.
     Agents {
@@ -3663,6 +3704,17 @@ pub enum Event {
     /// program is in here. Goes to the window only.
     ClientTurnedAway {
         placed: bool,
+    },
+    /// Mimir's checking hook holds a call of an agent, and the user is to
+    /// say whether it runs (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster:
+    /// halten statt fragen"). Goes to the window only.
+    CallHeld {
+        call: HeldCall,
+    },
+    /// A held call is over: answered, out of time, or its hook is gone. The
+    /// window takes its question away. Goes to the window only.
+    HeldCallOver {
+        question: u64,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was

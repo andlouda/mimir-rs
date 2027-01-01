@@ -432,11 +432,25 @@ fn check_name() -> String {
     crate::instance::current().hook_word("mimir-check")
 }
 
-/// What every command of Mimir's checking hook on a host starts with: by
-/// it the checking entry is told from everything else in the file, and
-/// from Mimir's reporting entries ([`command_prefix`]).
+/// What a command of Mimir's checking hook on a host starts with behind the
+/// shell that asks ([`crate::guard::CHECK_SHELL`]): the entry of a setup
+/// until 1 January 2027, whose question stands in the terminal of the pane.
+/// Such an entry is still Mimir's (a removal takes it, the page says it is
+/// old); a setup writes the one of [`todays_check_prefix`].
 pub fn check_prefix() -> String {
     crate::guard::check_prefix(&check_name())
+}
+
+/// What every command of Mimir's checking hook on a host starts with today:
+/// the shell of an entry that holds ([`crate::guard::hold_check_shell`];
+/// `docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt fragen"),
+/// under the same name. By it the checking entry is told from everything
+/// else in the file, and from Mimir's reporting entries ([`command_prefix`]).
+///
+/// Where that shell cannot be made from the one that asks, it is the one
+/// that asks: never one that holds with the deadline of one that asks.
+pub fn todays_check_prefix() -> String {
+    crate::guard::hold_check_prefix(&check_name()).unwrap_or_else(check_prefix)
 }
 
 /// What the checking hook on a host started with until 22 December 2026:
@@ -512,7 +526,7 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
     };
     Some(format!(
         "{}{run} {} {}",
-        check_prefix(),
+        todays_check_prefix(),
         agents.word(),
         shell_word(directory)
     ))
@@ -527,7 +541,7 @@ pub fn is_mimirs_check(handler: &Value) -> bool {
     if mark::is_of(handler, mark::Kind::Check) {
         return true;
     }
-    let starts: Vec<String> = [check_prefix(), old_check_prefix()]
+    let starts: Vec<String> = [todays_check_prefix(), check_prefix(), old_check_prefix()]
         .into_iter()
         .chain(crate::guard::former_check_prefixes(&check_name()))
         .collect();
@@ -2027,7 +2041,7 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
 }
 
 /// One hook, from its line to its answer.
-async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSemaphorePermit) {
+async fn connection(mut stream: UnixStream, shared: Arc<Shared>, slot: OwnedSemaphorePermit) {
     let line = timeout(
         hook_server::READ_PATIENCE,
         hook_server::read_line(&mut stream),
@@ -2085,11 +2099,31 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             } else {
                 None
             };
-            let Some(_place) = place else {
+            let Some(place) = place else {
                 hook_server::turn_away(&stream);
                 shared.lost(pane).await;
                 return;
             };
+            // A call that is held (`hook_server::hold`): for the pane of
+            // this host with exactly the mark it names, answered once
+            // somebody who may has said yes or no. Until then it holds none
+            // of the places of this socket.
+            let mut places = Some((slot, place));
+            let of_this_host = Arc::clone(&shared);
+            let find_pane = |mark: PaneMark| async move { of_this_host.find(mark).await };
+            let serving = hook_server::hold::Serving {
+                checker: &shared.checker,
+                profile: Some(shared.profile.as_str()),
+                log: &shared.log,
+                core: &shared.link,
+                patience: hook_server::hold::PATIENCE,
+            };
+            let held =
+                hook_server::hold::serve(&line, &mut stream, find_pane, &serving, &mut places)
+                    .await;
+            if held {
+                return;
+            }
             // A check is answered with its verdict instead of the one
             // byte; its pane is the pane of this host with exactly the
             // mark it names, as for an event.
@@ -2678,11 +2712,23 @@ mod tests {
     fn the_checking_command_is_fixed_words_with_the_bounds_and_never_allow() {
         for (checker, run) in [(python(), " -I -c '"), (perl(), " -e '")] {
             let command = check_command(&checker, HostAgents::Personal, DIRECTORY).unwrap();
-            assert!(command.starts_with(&check_prefix()), "{command}");
+            // Behind the shell of an entry that holds, since 1 January 2027
+            // (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt
+            // fragen"); until then behind the one that asks.
+            assert_ne!(todays_check_prefix(), check_prefix());
+            assert!(command.starts_with(&todays_check_prefix()), "{command}");
             assert!(
-                command.starts_with(&format!("{}{}{run}", check_prefix(), checker.path)),
+                command.starts_with(&format!(
+                    "{}{}{run}",
+                    todays_check_prefix(),
+                    checker.path
+                )),
                 "{command}"
             );
+            // The entry of before is still Mimir's.
+            let before = command.replacen(&todays_check_prefix(), &check_prefix(), 1);
+            let before = json!({"type": "command", "command": before});
+            assert!(is_mimirs_check(&before));
             // Not one of the reporting entries, and the other way round.
             assert!(!command.starts_with(&command_prefix()));
             let handler = json!({"type": "command", "command": command});
@@ -2998,8 +3044,11 @@ mod tests {
     fn an_entry_without_the_deadline_or_with_a_short_timeout_is_mimirs_but_not_checking_and_a_setup_replaces_it(
     ) {
         let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
-        let rest = today.strip_prefix(&check_prefix()).unwrap();
+        let rest = today.strip_prefix(&todays_check_prefix()).unwrap();
         let previous = format!("{}{rest}", previous_check_prefix());
+        // Written behind the shell that asks, until 1 January 2027, with the
+        // timeout of then.
+        let asking = format!("{}{rest}", check_prefix());
         // Written before the environment of the checker was cleaned
         // (finding P7 of the fifth review), with today's timeout.
         let [_, trusting, inheriting, _] = crate::guard::former_check_prefixes(&check_name());
@@ -3015,10 +3064,16 @@ mod tests {
             // Written before the deadline came, with the timeout of then.
             (previous.clone(), json!(10)),
             (previous, json!(15)),
+            (asking.clone(), json!(15)),
+            (asking, json!(600)),
             // Today's command with a timeout Claude Code would kill the
-            // shell at before the checker's deadline has ended it.
+            // shell at before the checker's deadline has ended it: also the
+            // timeout of an entry that asks, which an entry that holds
+            // outlasts by minutes.
             (today.clone(), json!(10)),
             (today.clone(), json!(5)),
+            (today.clone(), json!(15)),
+            (today.clone(), json!(crate::guard::HOLD_HOOK_TIMEOUT - 1)),
             (today.clone(), json!("15")),
         ] {
             let handler = json!({"type": "command", "command": command, "timeout": timeout});
@@ -3050,7 +3105,7 @@ mod tests {
                 .collect();
             assert_eq!(checking.len(), 1, "{written}");
             assert_eq!(checking[0]["command"], today.as_str());
-            assert_eq!(checking[0]["timeout"], 15);
+            assert_eq!(checking[0]["timeout"], crate::guard::HOLD_HOOK_TIMEOUT);
         }
         // No timeout is Claude Code's default of 600 seconds.
         let hooks = json!({"PreToolUse": [{
@@ -3082,7 +3137,7 @@ mod tests {
             }
         }
         let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
-        let prefix = check_prefix();
+        let prefix = todays_check_prefix();
         for command in [
             // Another program behind the shell, or none.
             format!("{prefix}/bin/echo none"),

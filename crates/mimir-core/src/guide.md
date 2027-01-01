@@ -7,7 +7,8 @@ Every tool needs one level. The user switches each level on or off at any time,
 each on its own: a higher level does not include a lower one.
 1. Read: `list_panes`, `read_pane`, `read_agent`, `read_inbox`, `list_profiles`,
    `list_host_sessions`, `list_agent_sessions`, `list_forwards`, `wait_for`,
-   `list_folders`, `current_access`, `read_record`, `list_pane_rights`. On.
+   `list_folders`, `current_access`, `read_record`, `list_pane_rights`,
+   `held_call` with `pane` alone. On.
 2. Navigate: `open_pane`, `focus_pane`, `minimize_pane`, `restore_pane`,
    `zoom_pane`, `show_agent_panel`, `hide_agent_panel`, `show_inbox`,
    `open_reference`, `open_link`, `detach_pane`, `set_text_size`,
@@ -41,6 +42,11 @@ each on its own: a higher level does not include a lower one.
   call the same line again after the user's yes. Enter always asks at a shell;
   text to a coding agent there goes unasked, and so does one carriage return at
   its end; your own shell tool still asks for rm and ssh (Mimir's hook).
+- Mimir's hook holds such a call of an agent until the user says yes in Mimir's
+  window. `held_call` lists the held calls of a pane; with `question` and
+  `allow` (level 4) you answer one for another agent while the user lets AI
+  clients work: never your own, and a yes only where the list does not say
+  that only the user may. Otherwise tell the user that a call waits.
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
   `purpose` is `server` is the user's own: every tool for it is refused.

@@ -1,0 +1,490 @@
+//! The calls of agents that Mimir's checking hook holds (`docs/SPEC.md`,
+//! "Mimir fragt im eigenen Fenster: halten statt fragen").
+//!
+//! In a pane of Mimir the checking hook never has Claude Code ask in the
+//! terminal. It sends its question here (`crate::hook_server::hold`), the
+//! core keeps it in this book and tells the window, and whoever may answer
+//! does so through the core: nothing stands in the terminal that an Enter of
+//! an AI client could confirm.
+//!
+//! # Who answers: a chain of sources
+//!
+//! [`Source`] is the one list of who can answer a held call, and
+//! [`Source::admits`] the one place that says what each of them may. Built
+//! are two: the user in the window, and an AI client through the tool
+//! `held_call`. A further one (a message to a phone, then an agent that
+//! decides after a while) is a further case of that list and of that
+//! function, not a second way into the book.
+//!
+//! - **The user** may answer every question.
+//! - **An AI client** may answer for another agent and never for itself: it
+//!   runs in a pane of this machine that the system proved, and that pane is
+//!   not the one the call came from. A yes of a client counts only for a
+//!   question that is not kept for the user ([`HeldCall::only_user`]); a no
+//!   is welcome for every question. That the user's one switch is on, and
+//!   the pane open by it, is the gate's to say before it hands the answer on
+//!   (`crate::access`): the switch lives there.
+//!
+//! What holds for every source is looked at here as well, at the moment of
+//! the answer: the question still stands, it is one of the pane the answer
+//! names, the pane is neither isolated nor closed, and no vault waits to be
+//! opened.
+//!
+//! # What the book keeps
+//!
+//! The pane, the tool and the text of the call (for the window to show and
+//! for nothing else; it goes with the question), the rule, whether the
+//! question is kept for the user, and until when it stands. Never more than
+//! [`MAX_HELD`] questions, and never more than [`MAX_HELD_OF_A_PANE`] of one
+//! pane: a further one is refused at once. Every question has a number of
+//! its own that is never used again in a run.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use mimir_proto::{Event, HeldCall as ToldCall, HeldOutcome, PaneId, Said};
+use tokio::sync::{mpsc, oneshot};
+
+use super::{CoreLink, Envelope, State};
+use crate::guard::Call;
+use crate::seal::SealState;
+
+/// How many calls are held at once, of all panes.
+pub(crate) const MAX_HELD: usize = 16;
+/// How many calls of one pane are held at once.
+pub(crate) const MAX_HELD_OF_A_PANE: usize = 4;
+/// The most bytes of the text of a call that the window is shown.
+pub(crate) const MAX_SHOWN: usize = 16 << 10;
+
+/// Who answered a held call with a yes or a no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Who {
+    /// The user, in Mimir's window.
+    User,
+    /// An AI client, through the tool `held_call`.
+    Client,
+}
+
+/// Why a held call ended without an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// Nobody answered in time.
+    Time,
+    /// The hook that held the call is gone.
+    HookGone,
+    /// A vault is there and not open.
+    Vault,
+    /// The pane was isolated or closed.
+    Pane,
+    /// The core let go of the question: it ended.
+    CoreGone,
+}
+
+/// How a held call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Somebody who may said yes.
+    Yes(Who),
+    /// Somebody who may said no.
+    No(Who),
+    /// Nobody said anything that counts.
+    Without(Unanswered),
+}
+
+impl Ended {
+    /// The word of the entry in the log of hooks
+    /// (`crate::audit::HELD_EVENTS`): how it ended, and by whom. Which
+    /// client it was stands in the entry of its tool.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Ended::Yes(Who::User) => "hook_held_yes_user",
+            Ended::Yes(Who::Client) => "hook_held_yes_client",
+            Ended::No(Who::User) => "hook_held_no_user",
+            Ended::No(Who::Client) => "hook_held_no_client",
+            Ended::Without(Unanswered::Time) => "hook_held_no_time",
+            Ended::Without(Unanswered::HookGone | Unanswered::CoreGone) => "hook_held_no_gone",
+            Ended::Without(Unanswered::Vault) => "hook_held_no_vault",
+            Ended::Without(Unanswered::Pane) => "hook_held_no_pane",
+        }
+    }
+
+    /// What the hook is told: a yes, or a no with its word
+    /// (`mimir_judge::call::HELD_WHYS`).
+    pub(crate) fn held(self) -> crate::guard::Held {
+        use crate::guard::Held;
+        match self {
+            Ended::Yes(_) => Held::Yes,
+            Ended::No(_) => Held::No("refused"),
+            Ended::Without(Unanswered::Time) => Held::No("time"),
+            Ended::Without(Unanswered::HookGone | Unanswered::CoreGone) => Held::No("gone"),
+            Ended::Without(Unanswered::Vault) => Held::No("vault_locked"),
+            Ended::Without(Unanswered::Pane) => Held::No("no_pane"),
+        }
+    }
+}
+
+/// One who can answer a held call (see the top of this file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The user, in Mimir's window.
+    User,
+    /// An AI client through the tool `held_call`: the pane it runs in
+    /// itself, as the system of this machine proved it; `None` where nobody
+    /// could.
+    Client { own_pane: Option<PaneId> },
+}
+
+impl Source {
+    /// Whether this source may give this answer to this call.
+    pub(crate) fn admits(self, call: &HeldCall, yes: bool) -> Result<Who, HeldOutcome> {
+        match self {
+            Source::User => Ok(Who::User),
+            Source::Client { own_pane } => {
+                // Whoever cannot be placed may be the agent itself.
+                let Some(own) = own_pane else {
+                    return Err(HeldOutcome::ClientNotPlaced);
+                };
+                if own == call.pane {
+                    return Err(HeldOutcome::OwnCall);
+                }
+                if yes && call.only_user {
+                    return Err(HeldOutcome::OnlyUser);
+                }
+                Ok(Who::Client)
+            }
+        }
+    }
+}
+
+/// A call the hook asks the core to hold.
+pub(crate) struct Put {
+    pub(crate) pane: PaneId,
+    /// The tool, as Claude Code names it.
+    pub(crate) tool: &'static str,
+    /// The command, or the path or pattern: what the window shows.
+    pub(crate) what: String,
+    /// `what` is not all of it.
+    pub(crate) cut: bool,
+    /// The rule that asks.
+    pub(crate) rule: &'static str,
+    /// Only the user may say yes.
+    pub(crate) only_user: bool,
+    /// How long it stands.
+    pub(crate) patience: Duration,
+}
+
+impl Put {
+    /// The question about `call` in this pane. The text of the call is what
+    /// is judged of it: the command, or every path and pattern, a line each,
+    /// up to [`MAX_SHOWN`] bytes.
+    pub(crate) fn of(
+        call: &Call,
+        pane: PaneId,
+        rule: &'static str,
+        only_user: bool,
+        patience: Duration,
+    ) -> Self {
+        let whole: Vec<&str> = call.judged().map(|(_, value)| value).collect();
+        let whole = whole.join("\n");
+        let mut end = whole.len().min(MAX_SHOWN);
+        while !whole.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self {
+            pane,
+            tool: call.tool,
+            cut: end < whole.len(),
+            what: whole[..end].to_owned(),
+            rule,
+            only_user,
+            patience,
+        }
+    }
+}
+
+/// A call that is held.
+pub(crate) struct HeldCall {
+    pub(crate) pane: PaneId,
+    pub(crate) tool: &'static str,
+    what: String,
+    cut: bool,
+    pub(crate) rule: &'static str,
+    /// Only the user may say yes: no AI client answers it for another agent.
+    pub(crate) only_user: bool,
+    /// Until when it stands.
+    until: Instant,
+    /// Where the hook server hears how it ended.
+    answer: oneshot::Sender<Ended>,
+}
+
+impl HeldCall {
+    /// The call as the window is told it.
+    fn told(&self, question: u64, now: Instant) -> ToldCall {
+        let left = self.until.saturating_duration_since(now);
+        ToldCall {
+            question,
+            pane: self.pane,
+            tool: self.tool.to_owned(),
+            what: Said::new(self.what.clone()),
+            cut: self.cut,
+            rule: self.rule.to_owned(),
+            only_user: self.only_user,
+            left_ms: u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// What the hook server gets for a call that is held now: its number, and
+/// where it hears how it ended.
+pub(crate) struct Waiting {
+    pub(crate) question: u64,
+    pub(crate) answer: oneshot::Receiver<Ended>,
+}
+
+/// The book of the held calls.
+#[derive(Default)]
+pub(crate) struct HeldCalls {
+    /// The number of the last question.
+    last: u64,
+    open: BTreeMap<u64, HeldCall>,
+}
+
+impl HeldCalls {
+    /// Takes a call into the book. `Err` with the word for the hook
+    /// (`mimir_judge::call::HELD_WHYS`) where the book is full.
+    pub(crate) fn put(&mut self, put: Put, now: Instant) -> Result<Waiting, &'static str> {
+        // A hook that is gone has let go of its question: its place is free.
+        self.open.retain(|_, call| !call.answer.is_closed());
+        let of_pane = self
+            .open
+            .values()
+            .filter(|call| call.pane == put.pane)
+            .count();
+        if self.open.len() >= MAX_HELD || of_pane >= MAX_HELD_OF_A_PANE {
+            return Err("busy");
+        }
+        self.last += 1;
+        let question = self.last;
+        let (answer, heard) = oneshot::channel();
+        self.open.insert(
+            question,
+            HeldCall {
+                pane: put.pane,
+                tool: put.tool,
+                what: put.what,
+                cut: put.cut,
+                rule: put.rule,
+                only_user: put.only_user,
+                until: now + put.patience,
+                answer,
+            },
+        );
+        Ok(Waiting {
+            question,
+            answer: heard,
+        })
+    }
+
+    /// The call of this number, if it still stands.
+    pub(crate) fn get(&self, question: u64) -> Option<&HeldCall> {
+        self.open.get(&question)
+    }
+
+    /// Ends a call with this word and tells its hook. `false` if it does not
+    /// stand any more.
+    pub(crate) fn end(&mut self, question: u64, ended: Ended) -> bool {
+        match self.open.remove(&question) {
+            Some(call) => {
+                // A hook that is gone hears nothing, and needs not.
+                let _ = call.answer.send(ended);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The numbers of the calls of a pane, the oldest first.
+    pub(crate) fn of_pane(&self, pane: PaneId) -> Vec<u64> {
+        self.open
+            .iter()
+            .filter(|(_, call)| call.pane == pane)
+            .map(|(question, _)| *question)
+            .collect()
+    }
+
+    /// The numbers of every call, the oldest first.
+    pub(crate) fn all(&self) -> Vec<u64> {
+        self.open.keys().copied().collect()
+    }
+
+    /// Every call as the window is told it, the oldest first.
+    pub(crate) fn told(&self, now: Instant) -> Vec<ToldCall> {
+        self.open
+            .iter()
+            .map(|(question, call)| call.told(*question, now))
+            .collect()
+    }
+
+    /// How many calls are held.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.open.len()
+    }
+}
+
+/// Whether a vault is there and does not let anything be given right now:
+/// locked, or gone although there was one. Without a vault nothing waits.
+pub(crate) fn vault_waits(state: SealState) -> bool {
+    matches!(state, SealState::Locked | SealState::Gone)
+}
+
+/// The answer of a source to a call in the book, with everything that holds
+/// for every source: the question stands, it is one of the pane the answer
+/// names, and the source may give this answer. The place, the pane's
+/// isolation and the vault are the caller's to have looked at
+/// ([`State::answer_held`]).
+pub(crate) fn answered(
+    book: &mut HeldCalls,
+    question: u64,
+    named: Option<PaneId>,
+    yes: bool,
+    source: Source,
+) -> HeldOutcome {
+    let Some(call) = book.get(question) else {
+        return HeldOutcome::Gone;
+    };
+    if named.is_some_and(|named| named != call.pane) {
+        return HeldOutcome::OtherPane;
+    }
+    let who = match source.admits(call, yes) {
+        Ok(who) => who,
+        Err(refused) => return refused,
+    };
+    let ended = if yes { Ended::Yes(who) } else { Ended::No(who) };
+    if book.end(question, ended) {
+        HeldOutcome::Answered
+    } else {
+        HeldOutcome::Gone
+    }
+}
+
+impl CoreLink {
+    /// Has the core hold a call of an agent and put it to the user. `Err`
+    /// with the word for the hook where it does not: no such pane, a vault
+    /// that waits, a full book, or a core that has stopped.
+    pub(crate) async fn hold(&self, put: Put) -> Result<Waiting, &'static str> {
+        let (reply, answer) = oneshot::channel();
+        {
+            let core = self.0.upgrade().ok_or("gone")?;
+            let asked = Envelope::HoldCall {
+                put: Box::new(put),
+                reply,
+            };
+            core.send(asked).await.map_err(|_| "gone")?;
+        }
+        answer.await.unwrap_or(Err("gone"))
+    }
+
+    /// Tells the core that a held call is over without an answer. Back once
+    /// the core has it in its queue.
+    pub(crate) async fn held_over(&self, question: u64, why: Unanswered) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core.send(Envelope::HeldOver { question, why }).await;
+        }
+    }
+}
+
+impl State {
+    /// Whether a vault waits to be opened, as the seals of this process say.
+    fn held_vault_waits() -> bool {
+        vault_waits(crate::seal::for_process().state())
+    }
+
+    /// Whether a pane can have a question put for it: it is there, and it is
+    /// not isolated.
+    fn held_pane_stands(&self, pane: PaneId) -> bool {
+        self.panes.contains_key(&pane) && !self.typed_into.is_isolated(pane)
+    }
+
+    /// Tells the window something about the held calls. The queue of the
+    /// events may be full for a moment: then the word waits for its room,
+    /// and the window takes a question away by itself when its time is over.
+    fn tell_held(&self, event: Event) {
+        if let Err(mpsc::error::TrySendError::Full(event)) = self.events.try_send(event) {
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                let _ = events.send(event).await;
+            });
+        }
+    }
+
+    /// `Envelope::HoldCall`: takes a call into the book and tells the
+    /// window.
+    pub(super) fn hold_call(&mut self, put: Put) -> Result<Waiting, &'static str> {
+        if !self.held_pane_stands(put.pane) {
+            return Err("no_pane");
+        }
+        if Self::held_vault_waits() {
+            return Err("vault_locked");
+        }
+        let now = Instant::now();
+        let waiting = self.held.put(put, now)?;
+        if let Some(call) = self.held.get(waiting.question) {
+            let call = call.told(waiting.question, now);
+            self.tell_held(Event::CallHeld { call });
+        }
+        Ok(waiting)
+    }
+
+    /// `Envelope::HeldOver`: a held call ended without an answer.
+    pub(super) fn held_over(&mut self, question: u64, why: Unanswered) {
+        if self.held.end(question, Ended::Without(why)) {
+            self.tell_held(Event::HeldCallOver { question });
+        }
+    }
+
+    /// Ends every held call of a pane: it was isolated or closed.
+    pub(super) fn end_held_of(&mut self, pane: PaneId) {
+        for question in self.held.of_pane(pane) {
+            self.held_over(question, Unanswered::Pane);
+        }
+    }
+
+    /// `Request::HeldCalls`: every call that is held.
+    pub(super) fn held_calls(&self) -> Vec<ToldCall> {
+        self.held.told(Instant::now())
+    }
+
+    /// `Request::AnswerHeld`: the answer of a source to a held call.
+    pub(super) fn answer_held(
+        &mut self,
+        question: u64,
+        named: Option<PaneId>,
+        yes: bool,
+        source: Source,
+    ) -> HeldOutcome {
+        let Some(pane) = self.held.get(question).map(|call| call.pane) else {
+            return HeldOutcome::Gone;
+        };
+        // What went wrong since the question was put ends it for everybody.
+        if !self.held_pane_stands(pane) {
+            self.held_over(question, Unanswered::Pane);
+            return HeldOutcome::PaneClosed;
+        }
+        if Self::held_vault_waits() {
+            for question in self.held.all() {
+                self.held_over(question, Unanswered::Vault);
+            }
+            return HeldOutcome::VaultLocked;
+        }
+        let outcome = answered(&mut self.held, question, named, yes, source);
+        if outcome == HeldOutcome::Answered {
+            self.tell_held(Event::HeldCallOver { question });
+        }
+        outcome
+    }
+}
+
+#[cfg(test)]
+#[path = "held_calls_tests.rs"]
+mod tests;

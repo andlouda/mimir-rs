@@ -77,8 +77,12 @@ impl Request {
             // And what panes run in from now on is the user's to say, in the
             // window: a pane without a box reaches every other.
             // In which pane a process runs is Mimir's own question too.
+            // And which calls of agents are held, and the answer to one: the
+            // window's, and through it the gate's.
             Request::FromIsolatedPane { .. }
             | Request::PaneOfProcess { .. }
+            | Request::HeldCalls {}
+            | Request::AnswerHeld { .. }
             | Request::IsolatedPaneRecords {}
             | Request::OpenPaneIn { .. }
             | Request::SetPaneRuntime { .. } => Reach::WindowOnly,

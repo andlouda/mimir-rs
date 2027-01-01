@@ -616,6 +616,26 @@ pub enum Tool {
     /// (`docs/SPEC.md`, "Automodus eines Panes"). A pane without it stays
     /// as it is.
     EndAutoMode { pane: u64 },
+    /// The calls of the agent in a pane that Mimir's checking hook holds
+    /// until somebody who may answer says yes or no (`docs/SPEC.md`, "Mimir
+    /// fragt im eigenen Fenster: halten statt fragen").
+    ///
+    /// With `pane` alone it lists them: the number of each question, the
+    /// tool, the command or path, the rule, and whether only the user may
+    /// say yes. That is reading the pane. With `question` and `allow` it
+    /// answers one, for another agent and never for itself: only while the
+    /// user lets AI clients work, in a pane that is open by that, and a yes
+    /// only to a question that is not kept for the user. It is never put to
+    /// the user: the question itself stands in Mimir's window.
+    HeldCall {
+        pane: u64,
+        /// The number of the question to answer, as the list names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u64>,
+        /// The answer: `true` lets the call run, `false` refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow: Option<bool>,
+    },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -625,7 +645,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 52] = [
+    pub const NAMES: [&'static str; 53] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -678,6 +698,7 @@ impl Tool {
         "list_agent_sessions",
         "resume_agent_session",
         "end_auto_mode",
+        "held_call",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -735,6 +756,7 @@ impl Tool {
             Tool::ListAgentSessions { .. } => "list_agent_sessions",
             Tool::ResumeAgentSession { .. } => "resume_agent_session",
             Tool::EndAutoMode { .. } => "end_auto_mode",
+            Tool::HeldCall { .. } => "held_call",
         }
     }
 
@@ -848,6 +870,10 @@ impl Tool {
             | Tool::RenameFolder { .. }
             | Tool::ResumeAgentSession { .. }
             | Tool::AddForward { .. } => Level::Run,
+            // Listing the held calls of a pane is reading it; answering one
+            // lets a command of another agent run or not.
+            Tool::HeldCall { allow: None, .. } => Level::Read,
+            Tool::HeldCall { .. } => Level::Run,
         }
     }
 
@@ -909,6 +935,7 @@ impl Tool {
             | Tool::ReadRecord { pane, .. }
             | Tool::ResizeSplit { pane, .. }
             | Tool::EndAutoMode { pane }
+            | Tool::HeldCall { pane, .. }
             | Tool::MovePane { pane, .. } => Some(*pane),
         }
     }
@@ -934,6 +961,11 @@ impl Tool {
     /// Whether a permission, a rule or a mode of the user lets a call
     /// through without a question is not said here: no tool tells those.
     pub fn may_ask(&self) -> bool {
+        // An answer to a held call is let through or refused, never asked
+        // about: the question it answers stands before the user already.
+        if matches!(self, Tool::HeldCall { .. }) {
+            return false;
+        }
         self.level() == Level::Run
             || matches!(
                 self,
@@ -1048,6 +1080,11 @@ impl Tool {
                 name: None,
             },
             "end_auto_mode" => Tool::EndAutoMode { pane: 0 },
+            "held_call" => Tool::HeldCall {
+                pane: 0,
+                question: None,
+                allow: None,
+            },
             "read_record" => Tool::ReadRecord {
                 pane: 0,
                 limit: None,

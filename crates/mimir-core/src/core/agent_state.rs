@@ -425,6 +425,9 @@ impl State {
         if isolated {
             self.agent_more.isolated.insert(pane);
             self.forget_agent_more(pane);
+            // No question stands for a pane that is closed to every client:
+            // what its agent had held ends with a no (`held_calls`).
+            self.end_held_of(pane);
         } else {
             self.agent_more.isolated.remove(&pane);
         }

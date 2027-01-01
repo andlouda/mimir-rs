@@ -312,6 +312,27 @@ pub const HOOK_EVENTS: [&str; 15] = [
     "record_dropped",
     "hook_invalid",
 ];
+/// The words of the entries about a call of an agent that Mimir's checking
+/// hook held (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt
+/// fragen"; `crate::core::held_calls`): that a question was put to the user
+/// (`hook_held`), how it ended and by whom (the user, an AI client, or
+/// nobody, with why), and that one was not put at all (`hook_held_refused`,
+/// with the code). Like [`HOOK_EVENTS`] they belong to the role [`HOOK`]
+/// alone and name the pane and, for a hook on an SSH host, the profile:
+/// never anything of the call. Which client answered stands in the entry of
+/// its tool in the log of the control interface.
+pub const HELD_EVENTS: [&str; 10] = [
+    "hook_held",
+    "hook_held_yes_user",
+    "hook_held_yes_client",
+    "hook_held_no_user",
+    "hook_held_no_client",
+    "hook_held_no_time",
+    "hook_held_no_gone",
+    "hook_held_no_vault",
+    "hook_held_no_pane",
+    "hook_held_refused",
+];
 /// The words of the entries the window writes when the user changed the
 /// hooks of Claude Code on the page "Hooks" (`crate::claude_hooks`): the
 /// file whose hooks were written (Mimir's own or the user's), and whether
@@ -1158,7 +1179,8 @@ fn encode_refused_more(time: u64, key: &RefusedKey, count: u64) -> Option<String
     } else {
         key.tool
     };
-    if count == 0 || !HOOK_EVENTS.contains(&tool) || !is_profile_id(&key.profile) {
+    let known = HOOK_EVENTS.contains(&tool) || HELD_EVENTS.contains(&tool);
+    if count == 0 || !known || !is_profile_id(&key.profile) {
         return None;
     }
     let (outcome, code) = outcome_words(AuditOutcome::Refused(key.code))?;
@@ -1790,7 +1812,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || SEAL_ACTIONS.contains(&tool)
             || KEYRING_ACTIONS.contains(&tool)
     } else if by_hook {
-        HOOK_EVENTS.contains(&tool)
+        HOOK_EVENTS.contains(&tool) || HELD_EVENTS.contains(&tool)
     } else if by_core {
         HOST_SEEN_EVENTS.contains(&tool)
     } else if by_nobody {
