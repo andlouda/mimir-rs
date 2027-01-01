@@ -1164,3 +1164,25 @@ Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rech
 **Folge.** Mit `9d07e04f` genügte ein einziger Dialog von Mimirs Hook und eine Zeile, die du daneben tippst: Das nächste Enter eines Clients war das Ja. Weder dein Prompt noch dein Enter sagt etwas über einen Dialog.
 
 **Entscheidung.** Die Unsicherheit und eine bekannte Frage enden, wenn der Agent nach deinem Prompt zur Ruhe kommt: `Stop` ohne laufende Aufgaben außer Shells, oder `idle_prompt` (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas"). Der Prompt bleibt als zweite Bedingung, weil ein Programm im Pane Ereignisse fälschen kann, dein Enter aber nicht.
+
+## Dieselbe Sitzung in zwei Prozessen, Ziffern im Dialog, Hooks während des Laufs (1. Januar 2027)
+
+**Anlass.** Die Liste "zu probieren" der Prüfung von `9d07e04f..0f95595d`.
+
+**Aufbau.** Wie im Abschnitt davor (Claude Code 2.1.358 ohne Konto, eigenes Home, eigener tmux-Server, nachgemachte Schnittstelle; `target/m2/pipe-l15/hand/`, Mitschriften `measured-events.log`, `measured-raw.log`).
+
+| Lage | Was geschieht |
+| --- | --- |
+| `claude -p --resume <Kennung> hi` in einem zweiten Fenster | **dieselbe `session_id`**: `SessionStart` (`resume`), `UserPromptSubmit`, `Stop` mit leerer Liste, `SessionEnd` |
+| Ziffer einer Wahl im Dialog | wählt sofort, ohne Enter |
+| Ziffer, die es nicht gibt (9 bei vier Wahlen) | setzt nur die Marke (hier auf 4), der Dialog bleibt |
+| "Nein" mit seiner Ziffer | der Dialog schließt, **kein Ereignis**; das nächste ist der `UserPromptSubmit` deines nächsten Prompts |
+| Einträge aus `settings.json` genommen, während Claude Code läuft | **ab sofort kein Ereignis mehr**; wieder eingetragen: sofort wieder welche |
+| `/resume <andere Sitzung>` neben dem Dialog eines Unteragenten | `SessionEnd`, `SessionStart`; der Dialog steht weiter, und `Stop` der nächsten Sitzung nennt den Unteragenten |
+| `/rewind` neben einem solchen Dialog | einmal öffnete sich die Auswahl, und der Dialog stand danach noch; zweimal beantwortete das Enter hinter `/rewind` den Dialog selbst. Ein Zurückspulen, während der Dialog steht, gelang nicht |
+| `Stop` neben einem Monitor | `"type": "monitor"`, zählt nicht als Ruhe; `idle_prompt` kommt nach der Frist trotzdem |
+| `Stop` neben einem Workflow | `"type": "workflow"`; nach seinem Ende leer, danach `idle_prompt` |
+
+Nicht geprüft: ein Mitglied eines Teams als Hintergrundaufgabe.
+
+**Entscheidung.** Die Ruhe zählt nur von dem Prozess, der den Prompt des Nutzers bekam. Eine Ziffer beendet keine Frage, lässt aber das nächste Enter wieder als Prompt zählen. Die Ausnahme "kein meldender Hook" gilt nicht, wo sich eine Datei seit dem Start des Agenten geändert hat.
