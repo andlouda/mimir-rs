@@ -543,13 +543,9 @@ fn the_scripts_send_the_working_directory_beside_the_input_of_the_tool() {
             let (decision, reason) = told(&output).expect("a decision");
             assert_eq!(decision, "ask", "{:?} {directory:?}", checker.kind);
             assert!(reason.contains("(rule unreadable)"), "{reason}");
-            // One word, with nothing of the call: it could not be shown (finding
-            // M3 of the review of `bd596304..f0f1eb83`).
             let word: Value = serde_json::from_slice(&seen.recv_timeout(BOUND).unwrap()).unwrap();
-            assert_eq!(
-                (&word["asked"], word.get("check")),
-                (&json!("too_long"), None)
-            );
+            assert_eq!(word["asked"], "too_long");
+            assert!(word["check"].is_null() && word["tool_input"].is_null());
             assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
             // A name written out is denied all the same.
             let input = event_in(directory, "Bash", &json!({"command": "cat ~/.ssh/config"}));
