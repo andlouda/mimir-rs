@@ -319,12 +319,16 @@ impl State {
         self.agent_more.checked.insert(pane);
     }
 
-    /// The core judged that Claude Code is to ask its user, and the last word of
-    /// that hook has not come yet. On a host it never does, and nothing there
-    /// says the opposite either.
-    pub(super) fn ask_was_judged(&mut self, pane: PaneId) {
-        if !self.pane_hosts.contains_key(&pane) {
-            self.agent_more.calls.entry(pane).or_default().judged_ask();
+    /// The core judged a call, and the last word of that hook has not come yet.
+    /// On a host it never does, and nothing there says the opposite either.
+    pub(super) fn last_word_is_awaited(&mut self, pane: PaneId, asks: bool) {
+        if self.pane_hosts.contains_key(&pane) {
+            return;
+        }
+        let calls = self.agent_more.calls.entry(pane).or_default();
+        match asks {
+            true => calls.judged_ask(),
+            false => calls.judged_no_ask(),
         }
     }
 
@@ -766,6 +770,8 @@ mod tests {
             let second = told.recv().await;
             assert!(matches!(second, Some(Envelope::NoHookTells { .. })));
         };
-        tokio::join!(telling, hearing);
+        let both = async { tokio::join!(telling, hearing) };
+        let both = tokio::time::timeout(std::time::Duration::from_secs(20), both);
+        assert!(both.await.is_ok(), "the Enter waited for the look");
     }
 }

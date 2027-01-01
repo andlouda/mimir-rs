@@ -18,7 +18,8 @@
 //!   takes the stricter word. In whichever order the two come, "asked" wins
 //!   ([`CheckedCalls::asked`]; finding M1 of the review of
 //!   `9d07e04f..0f95595d`). Where a question came that names no call, every
-//!   call may be the one, and no such word counts;
+//!   call may be the one, and no such word counts. Nor while fewer last words
+//!   came than calls were judged: one of the hooks may have been ended;
 //! - the agent at rest, after a prompt of the user's that is younger than the
 //!   call ([`super::question_doubt`]).
 //!
@@ -88,6 +89,10 @@ struct Unnamed {
     /// The core judged "ask", and the last word of that hook, which names the
     /// call, has not come yet.
     judged: u32,
+    /// The same where it judged anything else. The hook may have been ended
+    /// before that word, and then the shell around it has Claude Code ask. Over
+    /// with the calls: none ends before every hook of it is done.
+    awaited: u32,
     /// A hook said "asked" and no call: one of before, or one that could not
     /// read its input.
     said: u32,
@@ -97,7 +102,22 @@ struct Unnamed {
 
 impl Unnamed {
     fn any(&self) -> bool {
+        self.asks() || self.awaited > 0
+    }
+
+    /// Whether one of them is a question for sure.
+    fn asks(&self) -> bool {
         self.judged > 0 || self.said > 0
+    }
+
+    /// A last word came. Whose judgement it was is not said; how many are
+    /// still to come is known all the same.
+    fn word_came(&mut self, asks: bool) {
+        if asks && self.judged > 0 {
+            self.judged -= 1;
+        } else {
+            self.awaited = self.awaited.saturating_sub(1);
+        }
     }
 }
 
@@ -154,11 +174,17 @@ impl CheckedCalls {
         self.unnamed.since = Some(Instant::now());
     }
 
+    /// The core judged anything else. A last word comes behind that too.
+    pub(super) fn judged_no_ask(&mut self) {
+        self.unnamed.awaited = self.unnamed.awaited.saturating_add(1);
+        self.unnamed.since = Some(Instant::now());
+    }
+
     /// A hook said its last word on this call, and it is a question: from here
     /// on no word of another hook settles that call. `None`: it did not say
     /// which call.
     pub(super) fn asked(&mut self, id: Option<&str>) {
-        self.unnamed.judged = self.unnamed.judged.saturating_sub(1);
+        self.unnamed.word_came(true);
         let Some(named) = id else {
             self.unnamed.said = self.unnamed.said.saturating_add(1);
             self.unnamed.since = Some(Instant::now());
@@ -168,7 +194,6 @@ impl CheckedCalls {
             call.asked = true;
             return;
         }
-        self.words.retain(|word| word != named);
         if self.calls.len() >= MOST {
             self.is_full(true);
             return;
@@ -187,7 +212,7 @@ impl CheckedCalls {
 
     /// Whether a question came that named no call.
     pub(super) fn has_unnamed(&self) -> bool {
-        self.unnamed.any()
+        self.unnamed.asks()
     }
 
     /// The question that was known is over, by evidence: so are those that
@@ -200,6 +225,7 @@ impl CheckedCalls {
     /// question of that hook. What another one asked stands
     /// ([`CheckedCalls::asked`]).
     pub(super) fn settled(&mut self, id: &str) {
+        self.unnamed.word_came(false);
         if let Some(call) = self.named(Some(id)) {
             call.settled = true;
             return;
@@ -214,6 +240,7 @@ impl CheckedCalls {
     pub(super) fn ended(&mut self, id: Option<&str>) {
         if id.is_some() {
             self.calls.retain(|call| call.id.as_deref() != id);
+            self.none_is_awaited_without_a_call();
         }
     }
 
@@ -222,6 +249,13 @@ impl CheckedCalls {
         if agent.is_some() {
             self.calls
                 .retain(|call| !call.begun || call.agent.as_deref() != agent);
+            self.none_is_awaited_without_a_call();
+        }
+    }
+
+    fn none_is_awaited_without_a_call(&mut self) {
+        if self.calls.is_empty() {
+            self.unnamed.awaited = 0;
         }
     }
 

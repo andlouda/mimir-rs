@@ -5857,6 +5857,7 @@ impl State {
         // For the dialog that may follow: whose question it is
         // ([`State::own_question_heard`]).
         self.check_heard(pane);
+        self.last_word_is_awaited(pane, verdict.decision == Decision::Ask);
         let counts = self
             .check_counts
             .entry(pane)
@@ -5872,7 +5873,6 @@ impl State {
                 counts.asked = counts.asked.saturating_add(1);
                 counts.asking = Some(verdict.rule.to_owned());
                 self.own_question_comes(pane);
-                self.ask_was_judged(pane);
             }
             // A call that runs beside one the user is asked about says
             // nothing about that question, whether it is let be or denied:

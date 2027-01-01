@@ -177,3 +177,67 @@ async fn a_known_question_does_not_end_while_a_book_is_incomplete() {
     setup.user_has_an_answer().await;
     assert!(!setup.is_the_users().await, "the agent is at rest");
 }
+
+/// The call of the question is over, and another one runs of which every hook
+/// said that it asks nothing. The production change this fails for: that word
+/// counting for the end of a known question, and not only for a dialog.
+#[tokio::test]
+async fn a_known_question_does_not_end_while_another_call_runs() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    for call in ["t1", "t2"] {
+        setup.hook(E::PreToolUse, Some(call)).await;
+    }
+    setup.hook_settled("t2").await;
+    setup.hook_asked_about("t1").await;
+    setup.hook(E::PermissionRequest, None).await;
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    assert!(setup.asking().await, "t2 runs");
+    setup.hook(E::PostToolUse, Some("t2")).await;
+    assert!(!setup.is_the_users().await, "both are over");
+}
+
+/// Two hooks were asked about the call, and one of them is ended before its last
+/// word (too slow for its deadline, or killed): the shell around it has Claude
+/// Code ask. The production change this fails for: the word of the other one
+/// being taken for the word of both; or a hook that never spoke holding the
+/// calls that come after its own.
+#[tokio::test]
+async fn a_hook_that_never_said_its_last_word_leaves_the_dialog_to_the_user() {
+    for judged in [Verdict::NONE, Verdict::deny("ssh_files")] {
+        let setup = Setup::new().await;
+        setup.works().await;
+        setup.verdict(Verdict::NONE).await;
+        setup.verdict(judged).await;
+        setup.hook(E::PreToolUse, Some("t1")).await;
+        setup.hook_settled("t1").await;
+        assert!(setup.is_the_users().await, "one of two has spoken");
+        setup.hook(E::PermissionRequest, None).await;
+        setup.enter_is_the_users("its dialog").await;
+        setup.hook(E::PostToolUse, Some("t1")).await;
+        assert_eq!(setup.front().await, claude(), "it is over");
+        // Both speak the next time, and the dialog is the agent's own.
+        setup.verdict(Verdict::NONE).await;
+        setup.let_be("t2").await;
+        setup.hook_settled("t2").await;
+        setup.hook(E::PermissionRequest, None).await;
+        assert_eq!(setup.front().await, claude(), "the agent's own");
+    }
+}
+
+/// The question names no call, and the agent ends its turn before the beginning
+/// of that call is told. The production change this fails for: the question
+/// being over then, so that the word of the other hook counts again.
+#[tokio::test]
+async fn a_question_without_its_call_outlives_the_turn_it_came_in() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.of_a_subagent("a1", E::SubagentStart, None).await;
+    setup.hook_asked("rm").await;
+    setup.hook(E::Stop, None).await;
+    assert!(setup.is_the_users().await, "its call may still be told");
+    setup.of_a_subagent("a1", E::PreToolUse, Some("t1")).await;
+    setup.hook_settled("t1").await;
+    setup.of_a_subagent("a1", E::PermissionRequest, None).await;
+    setup.enter_is_the_users("the dialog").await;
+}

@@ -194,6 +194,43 @@ async fn a_digit_may_have_answered_the_one_dialog_that_is_known() {
     }
 }
 
+/// Two dialogs of the agent itself: the digit answers the first, the Enter the
+/// second, and a prompt the agent planned for itself comes behind it. The
+/// production change this fails for: that Enter passing for the one of a prompt.
+#[tokio::test]
+async fn a_digit_says_nothing_of_the_second_dialog() {
+    let setup = Setup::new().await;
+    a_dialog(&setup).await;
+    setup.hook(E::PreToolUse, Some("t2")).await;
+    setup.hook(E::PermissionRequest, None).await;
+    setup.input(Stamp::now(InputSource::User), b"2").await;
+    setup.user_has_an_answer().await;
+    assert!(setup.is_the_users().await);
+}
+
+/// The places of the hooks were looked at while a hook was heard, whose session
+/// is over again. The production change this fails for: what was found without
+/// it counting all the same.
+#[tokio::test]
+async fn a_hook_heard_during_the_look_keeps_the_doubt() {
+    for heard_since in [false, true] {
+        let setup = Setup::new().await;
+        setup.came_back().await;
+        if heard_since {
+            setup.works().await;
+            setup.hook(E::SessionEnd, None).await;
+        }
+        assert!(setup.is_the_users().await, "and the core has all of it");
+        let told = Envelope::NoHookTells {
+            pane: setup.pane,
+            at: std::time::Instant::now(),
+            heard: crate::core::hooks_here::Heard::default(),
+        };
+        assert!(setup.core.envelopes.send(told).await.is_ok());
+        assert_eq!(setup.is_the_users().await, heard_since);
+    }
+}
+
 /// Finding L1: no state of the hooks is kept once the session ended, and the
 /// settings hold no hook (they were taken out). The production change this
 /// fails for: "nothing is kept just now" passing for "never heard in this run".

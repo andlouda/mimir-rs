@@ -28,6 +28,10 @@ pub(crate) const MAX_ANCESTRY: usize = 64;
 /// The start of a process that could not be read: no process ever has it.
 const UNREAD: u64 = u64::MAX;
 
+/// The ticks of `/proc/<pid>/stat` in a second: a fixed part of the interface
+/// of the kernel (`USER_HZ`), the same on both platforms Mimir is built for.
+const TICKS_IN_A_SECOND: u64 = 100;
+
 /// A process of this machine: its number, and when it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProcessId {
@@ -59,10 +63,8 @@ impl ProcessId {
     /// For how long it has run: since its start, by the clock that counts a
     /// suspend as well. `None` where nobody can say.
     pub(crate) fn runs_for(self) -> Option<std::time::Duration> {
-        let ticks = rustix::param::clock_ticks_per_second();
-        let started = std::time::Duration::from_secs(self.started.checked_div(ticks)?);
-        let rest = self.started.checked_rem(ticks)?.checked_mul(1_000)?;
-        let started = started + std::time::Duration::from_millis(rest.checked_div(ticks)?);
+        let started = self.started.checked_mul(1_000 / TICKS_IN_A_SECOND)?;
+        let started = std::time::Duration::from_millis(started);
         crate::vault_lock::boot_time()?.checked_sub(started)
     }
 
@@ -383,6 +385,26 @@ fn started_in(line: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The production change this fails for: the ticks of the kernel taken for
+    /// another unit, or the time since the start of the machine for that of the
+    /// process.
+    #[test]
+    fn a_process_runs_for_as_long_as_it_does() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("300")
+            .spawn()
+            .expect("a process");
+        let begun = std::time::Instant::now();
+        let process = ProcessId::of(child.id()).expect("it runs");
+        std::thread::sleep(std::time::Duration::from_millis(1_200));
+        let runs_for = process.runs_for().expect("a time");
+        let most = begun.elapsed() + std::time::Duration::from_secs(1);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(runs_for.as_millis() >= 1_000, "{runs_for:?}");
+        assert!(runs_for <= most, "{runs_for:?}");
+    }
 
     /// Review of the patch for chains, S3. Fails where `each_runs_as` takes
     /// a process it cannot read, or one of another program, for the same.
