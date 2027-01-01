@@ -1224,6 +1224,7 @@ Nicht geprüft: ein Mitglied eines Teams als Hintergrundaufgabe.
 | --- | --- |
 | Zwei Einträge von vorher, das Programm des einen fehlt, ein eigener Dialog des Agenten; Enter eines Clients | `bd596304`: bestätigt. Jetzt: wartet auf den Nutzer. Ebenso, wenn das Programm da ist und sofort endet |
 | Ein Eintrag von vorher, sein Programm fehlt, `rm`; Enter eines Clients | `bd596304`: bestätigt. Jetzt: wartet |
+| Dasselbe, und das Programm ist wieder da, während der Dialog noch steht | wartet; nach einem Prompt des Nutzers und der Ruhe des Agenten geht Text wieder ohne Frage |
 | Dasselbe mit dem Eintrag von heute | Claude Code bekommt `deny` (`checker_failed`) |
 | Gehaltenes `rm` in einem Pane ohne tmux: Ja, Nein, ausgeblendet bis zum Ende der Zeit | läuft ohne Frage im Terminal; abgelehnt mit Grund; nach genau 300 Sekunden abgelehnt |
 | Antwort über `held_call` aus einem anderen Pane | Ja gilt (`hook_held_yes_client`) |
