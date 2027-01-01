@@ -265,6 +265,12 @@ pub(super) struct HeldWords {
     /// The names of the fields of the call that Mimir neither judges nor
     /// shows; a yes covers them unseen.
     pub(super) more: Vec<String>,
+    /// The agent asks the same question in the terminal of the pane; after
+    /// an answer here the core presses the key there.
+    pub(super) terminal: bool,
+    /// Such a question whose key the core cannot press: the terminal has
+    /// to be answered by hand.
+    pub(super) by_hand: bool,
 }
 
 impl Question {
@@ -1419,6 +1425,15 @@ impl Workspace {
         });
         text.push(' ');
         text.push_str(&t!("question.held_no_answer"));
+        // The same question stands in the terminal: what an answer here
+        // does there, or that it has to be answered there by hand.
+        if held.by_hand {
+            text.push(' ');
+            text.push_str(&t!("question.held_by_hand"));
+        } else if held.terminal {
+            text.push(' ');
+            text.push_str(&t!("question.held_terminal"));
+        }
         if held.cut {
             text.push(' ');
             text.push_str(&t!("question.held_cut"));

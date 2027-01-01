@@ -34,8 +34,14 @@ struct Core {
     standing: Mutex<Option<oneshot::Sender<Ended>>>,
     /// Where whoever answered hears whether the entry is in the log.
     written: Mutex<Option<oneshot::Receiver<bool>>>,
-    /// The calls the hook asks about in the terminal, as the core was told.
-    notes: Mutex<Vec<(PaneId, String, bool)>>,
+    /// For each question the core was asked to hold: the id of the call it
+    /// also stands in the terminal for, if it does.
+    terminals: Mutex<Vec<Option<String>>>,
+    /// The answers to such questions the core was told of, once their
+    /// entries were written: the pane, the call, and yes or no.
+    answers: Mutex<Vec<(PaneId, String, bool)>>,
+    /// The calls the core was told to press no key for.
+    distrusted: Mutex<Vec<(PaneId, String)>>,
 }
 
 impl Holds for Core {
@@ -46,6 +52,7 @@ impl Holds for Core {
             }
             let kept = (put.pane, put.rule, put.only_user, put.what.clone());
             self.puts.lock().unwrap().push(kept);
+            self.terminals.lock().unwrap().push(put.terminal.clone());
             let (answer, heard) = oneshot::channel();
             match self.ends {
                 Some(ended) => {
@@ -69,9 +76,15 @@ impl Holds for Core {
         })
     }
 
-    fn note(&self, pane: PaneId, call: String, only_user: bool) -> Reply<'_, ()> {
+    fn distrust(&self, pane: PaneId, call: String) -> Reply<'_, ()> {
         Box::pin(async move {
-            self.notes.lock().unwrap().push((pane, call, only_user));
+            self.distrusted.lock().unwrap().push((pane, call));
+        })
+    }
+
+    fn answered(&self, pane: PaneId, call: String, yes: bool) -> Reply<'_, ()> {
+        Box::pin(async move {
+            self.answers.lock().unwrap().push((pane, call, yes));
         })
     }
 }
@@ -558,12 +571,14 @@ async fn the_hooks_word_keeps_a_question_for_the_user_and_never_frees_one() {
     assert_eq!(core.puts.lock().unwrap().len(), 2);
 }
 
-/// The production change this fails for: a call the hook does not hold
-/// (`asks`) being put into the window or answered with a yes or a no; the
-/// core not being told of it as it judged it; or one being noted that has
-/// no id, that the core denies, or while a vault waits.
+/// The production change this fails for: the hook of a call it does not
+/// hold (`asks`) being answered with a yes or a no; the same question not
+/// standing in the window as the core judged it; the core hearing of an
+/// answer before its entry is written; a question for a call without an id,
+/// one the core denies, or while a vault waits; or a line of a host that
+/// asks for a yes being served.
 #[tokio::test]
-async fn a_call_the_hook_asks_about_in_the_terminal_is_noted_and_not_held() {
+async fn a_call_asked_about_in_the_terminal_gets_the_same_question_and_no_yes() {
     use mimir_judge::call::HoldWords;
     let core = Core {
         ends: Some(Ended::Yes(Who::User)),
@@ -578,10 +593,16 @@ async fn a_call_the_hook_asks_about_in_the_terminal_is_noted_and_not_held() {
     let served = serve_line(&core, &checker, &line, pane(), LONG).await;
     assert!(served.held, "the line is taken");
     assert_eq!(served.said, "noted\n");
-    assert!(core.puts.lock().unwrap().is_empty(), "nothing is held");
-    assert!(served.logged.is_empty(), "{:?}", served.logged);
-    let noted = core.notes.lock().unwrap().clone();
-    assert_eq!(noted, [(PaneId(3), "toolu_01ABC".to_owned(), false)]);
+    // The same question stands in the window, under the id of the call, as
+    // one a client may answer; the hook heard "noted" and no yes.
+    assert_eq!(core.puts.lock().unwrap().len(), 1);
+    assert!(!core.puts.lock().unwrap()[0].2);
+    let terminals = core.terminals.lock().unwrap().clone();
+    assert_eq!(terminals, [Some("toolu_01ABC".to_owned())]);
+    // Answered in Mimir: the entry first, and then the core hears of it.
+    assert_eq!(served.logged, ["hook_held", "hook_held_yes_user"]);
+    let answers = core.answers.lock().unwrap().clone();
+    assert_eq!(answers, [(PaneId(3), "toolu_01ABC".to_owned(), true)]);
 
     // Kept by the hook's word, by the core's own look, or by fields nobody
     // sees: noted as the user's alone.
@@ -599,10 +620,10 @@ async fn a_call_the_hook_asks_about_in_the_terminal_is_noted_and_not_held() {
         .expect("a line");
     unseen.pop();
     serve_line(&core, &checker, &unseen, pane(), LONG).await;
-    let noted = core.notes.lock().unwrap().clone();
-    assert_eq!(noted.len(), 4);
-    for (_, call, only_user) in &noted[1..] {
-        assert!(only_user, "{call}");
+    let puts = core.puts.lock().unwrap().clone();
+    assert_eq!(puts.len(), 4);
+    for put in &puts[1..] {
+        assert!(put.2, "{}", put.3);
     }
 
     // No id, a call the core denies, a pane nobody proved, a vault that
@@ -615,8 +636,37 @@ async fn a_call_the_hook_asks_about_in_the_terminal_is_noted_and_not_held() {
     serve_line(&core, &checker, &line, unproven, LONG).await;
     let locked = Checker::with_seals(None, Seals::new(MemorySeals::locked()));
     serve_line(&core, &locked, &line, pane(), LONG).await;
-    assert_eq!(core.notes.lock().unwrap().len(), 4);
-    assert!(core.puts.lock().unwrap().is_empty());
+    assert_eq!(core.puts.lock().unwrap().len(), 4);
+    assert_eq!(core.answers.lock().unwrap().len(), 4);
+
+    // A line of a host that asks for a yes is none of Mimir's scripts: no
+    // question, and no yes for whoever sent it.
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).unwrap());
+    let (mut stream, mut hook) = UnixStream::pair().unwrap();
+    let serving = Serving {
+        checker: &checker,
+        profile: Some("0123456789abcdef0123456789abcdef"),
+        log: &log,
+        core: &core,
+        patience: LONG,
+    };
+    let holds = hold_line("rm -rf build", "rm");
+    let mut slot = Some(());
+    let find_pane = |_mark: PaneMark| async move { pane() };
+    assert!(serve(&holds, &mut stream, find_pane, &serving, &mut slot).await);
+    drop(stream);
+    let mut said = String::new();
+    let _ = hook.read_to_string(&mut said).await;
+    assert_eq!(said, "no check_failed\n");
+    assert_eq!(core.puts.lock().unwrap().len(), 4);
+    // The same host telling of a call it asks about is taken.
+    let (mut stream, _hook) = UnixStream::pair().unwrap();
+    let mut slot = Some(());
+    let find_pane = |_mark: PaneMark| async move { pane() };
+    let asks = line_with("rm -rf build", Some("t9"), asks);
+    assert!(serve(&asks, &mut stream, find_pane, &serving, &mut slot).await);
+    assert_eq!(core.puts.lock().unwrap().len(), 5);
 }
 
 /// The production change this fails for: the end of the hook's connection

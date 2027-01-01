@@ -170,6 +170,7 @@ fn every_ending_has_its_word_for_the_log_and_for_the_hook() {
         Unanswered::HookGone,
         Unanswered::Vault,
         Unanswered::Pane,
+        Unanswered::ByHand,
         Unanswered::CoreGone,
     ];
     let mut endings = vec![

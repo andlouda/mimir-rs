@@ -112,15 +112,6 @@ pub struct YesWindow {
     pub held_answers: Mutex<Vec<(u64, u64, bool, Option<u64>)>>,
     /// What the core says of such an answer; `None`: that it stands.
     pub held_outcome: Mutex<Option<mimir_proto::HeldOutcome>>,
-    /// Every time the gate asked the core whether an Enter of a client
-    /// answers a question of Mimir's hook: the pane, the pane the client
-    /// runs in as the gate said it, and whether the core is to bind.
-    pub admits: Mutex<Vec<(u64, Option<u64>, bool)>>,
-    /// What the core says to that; `None`: that there is no such question.
-    pub admit_outcome: Mutex<Option<mimir_proto::HeldOutcome>>,
-    /// Who the core names at the terminal once it has bound such an Enter:
-    /// until then it names nobody while that question stands.
-    pub admitted_front: Mutex<Option<InFront>>,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -330,26 +321,6 @@ impl Executor for YesWindow {
         self.held_answers.lock().unwrap().push(answered);
         let outcome = *self.held_outcome.lock().unwrap();
         Box::pin(async move { outcome.unwrap_or(mimir_proto::HeldOutcome::Answered) })
-    }
-
-    fn admit_enter(
-        &self,
-        pane: u64,
-        client_pane: Option<u64>,
-        bind: bool,
-    ) -> Reply<'_, mimir_proto::HeldOutcome> {
-        self.admits.lock().unwrap().push((pane, client_pane, bind));
-        let outcome = self
-            .admit_outcome
-            .lock()
-            .unwrap()
-            .unwrap_or(mimir_proto::HeldOutcome::Gone);
-        if bind && outcome == mimir_proto::HeldOutcome::Answered {
-            if let Some(front) = self.admitted_front.lock().unwrap().clone() {
-                *self.in_front.lock().unwrap() = front;
-            }
-        }
-        Box::pin(async move { outcome })
     }
 
     fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {

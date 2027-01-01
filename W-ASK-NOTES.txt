@@ -308,6 +308,127 @@ TESTS ADDED (unrun)
   in the UI test needing more than the fake core gives.
 check.rs is at 793 lines (held() moved most of itself into hold.rs Asked::held_or_noted).
 
+=====================================================================================
+FIFTH ROUND, 1 January 2027: hosts and tmux get the question in the window; the core's own
+key; nothing modal. Nothing run. Holds over the fourth round: its "tmux" part (AskedCalls,
+Request::AdmitEnter, the 10 s, hook_asked_yes_client, core/client_enter*.rs, the edits in
+talk_to.rs / access.rs / access/held.rs / proto / swept_gate.rs) is GONE (files restored to
+1e00cc3b, the two client_enter files removed). M1, M4 and the hook's `kept` word stay.
+=====================================================================================
+
+WHAT IS BUILT
+ Hook cannot prove its listener (tmux here; every SSH host) -> it never allows. It sends the
+ hold line with "asks":true + call id (Rust: hold.rs note(); hosts: asks_ in check.py /
+ check.pl, called from the one `say` of each script, only after the core answered a check of
+ this run, 0.4 s, answer ignored, with the names of unseen fields) and asks in the terminal.
+ Core (hook_server/hold.rs serve, ONE path for both): judges the call as every held one,
+ writes hook_held, books the SAME question (Put::in_terminal(id)), answers "noted\n", and the
+ connection's task waits for the answer without watching the hook. Window + held_call list
+ show it like any held call, with `terminal` / `by_hand` (proto HeldCall, two texts, the
+ list's line). Answer: user in the window or client through held_call, Source::admits
+ unchanged. Entry hook_held_yes_* / _no_* first; then CoreLink::terminal_answered ->
+ State::terminal_answered -> key.
+ THE ONE PLACE for the key: core/terminal_key.rs State::key_to_press. Pane there; no vault
+ waits; hooks heard, no doubt (doubted_since); the agent told a permission dialog stands
+ (hook_states calls.asking()); every unsettled open call has an id; EXACTLY ONE of them has
+ had no key yet; that one has its own logged answer, < 30 s old; the adapter names the keys
+ (mimir_agents Adapter::permission_keys: Claude Code Enter / Escape; default None). Then
+ Input with Stamp::agreed(), entry hook_key_sent. Two waiting dialogs: no key (I did not build
+ "key by key in proven order": nothing proves the order). Re-tried on every event of the pane
+ (core.rs check_asked_over -> terminal_questions_heard), which also ends a window question
+ whose call is open no more (Unanswered::ByHand, word hook_held_by_hand).
+ A line from a host WITHOUT asks (asking for a yes) is refused (Protocol).
+ A client's raw Enter into a known hook question: the Enter rule is untouched again.
+ Model call: not built; SPEC "Später", one paragraph; Source::admits is where the link goes.
+
+WHAT A HOSTILE SAME-USER PROCESS ON THE HOST CAN STILL DO, AND NOT
+ - Answer the hook at the forwarded socket path ("yes", anything): nothing. The scripts read
+   the check answer as before and ignore what comes back for `asks`. No allow exists there.
+ - Send a forged `asks` (it can read the mark from the pane's environment): a question appears
+   in the window showing the command AS SENT, judged by the core. A yes presses a key only if
+   that call id is an open, unsettled call the agent's own hooks reported for that pane, it is
+   the only one, and the dialog was told. So it can make Mimir press Enter on a dialog that
+   really stands for a call with that id, after the user or an admitted client said yes to the
+   TEXT THE FORGER SENT. That is the gap: the text in the window is the sender's, not proven
+   to be the text of the dialog. Locally the lineage proves the sender's pane; on a host only
+   the mark does. The fixed core cannot be reached this way only if the forged text is not
+   kept but the real call is: only_user comes from the forged text.
+   BUILT AGAINST IT: the real hook tells of its call too. Two words on one call id that show
+   something else (Put::print: tool, text, cut, directory, unseen fields), in either order,
+   also after the first was answered: the question leaves the window, the id is distrusted,
+   no key while that call is open (held_calls.rs hold_call, terminal_key.rs distrust /
+   is_as_first_shown). A word on a call that is not read (rate, log not writable) distrusts
+   it as well (hold.rs serve -> Holds::distrust). The compare runs before the book's bounds.
+   WHAT IS LEFT, OWNER SHOULD HEAR IT: a same-user process that ends the real checker before
+   it tells of its call, and tells a harmless text itself. Here the shell then denies in a
+   pane (no dialog). On an SSH host the shell asks in the terminal (checker_failed) and the
+   forged text stands alone in the window: a yes to it presses Enter on the real dialog.
+   Before this round the user read the real text in the terminal. Also on this machine in
+   tmux: the agent's own process is "of the pane" by lineage and can do the same if it wins
+   against the hook, which it cannot end without the shell denying.
+ - Forge hook events (PermissionRequest, PreToolUse) through the same socket: as today; that
+   is what the doubt rules are for. It cannot reach the pty of another pane, cannot press a
+   key itself except in a terminal it already owns, and gets no allow from any hook.
+ - Replay an old asks: one question per call id (second is "busy"); a key needs the open call.
+
+NOT MODAL (owner: a "popup" must never impair the app). SPEC rule "Keine Rückfrage von Mimir
+ hält die App an" for every confirming notice. Checked the question bar: never takes focus
+ (no focus code in workspace/access.rs), answers only by the two chords or a click, one bar
+ with a count. BREAKS, not changed, in BLOCKED for the owner: the bar grows to 0.9 of the
+ window for a long text (QUESTION_SHARE); only held questions can be hidden, not questions
+ about a client's call; the "lift isolation" bar silences the chords of the questions while
+ it stands; password / PIN windows not looked at.
+
+TESTS (unrun)
+ core/terminal_key_tests.rs (real core): yes -> one Enter, no -> one Escape, entry written;
+  key waits for the dialog; two dialogs -> none until one is left; each condition (answer to
+  another call, second unanswered call, call without id, doubt, no hook socket); window says
+  terminal / by_hand, one question per call, answered by hand leaves the window; a client's
+  own Enter stays the user's. NOT tested: the 30 s, a locked vault (process-wide seals), a
+  host pane (needs Envelope::OnHost + remote events; the same code path).
+ hook_server/hold_tests.rs: asks line -> same question, "noted", entry before the core hears;
+  host line without asks refused. tests/held_call.rs: the list's words. held_calls_tests.
+ mimir-ui tests/held_question.rs: focus unchanged when a question appears, is hidden, ends;
+  typed keys (Enter, y, n, Escape among them) reach the pane as without a question and answer
+  nothing (vacuous where the test pane takes no keys: the test says so); a second window.
+ EXPECT RED, not looked at one by one: script tests whose fake socket answers "ask" and then
+  COUNTS or inspects every line it got (guard_hook*.rs, guard_scripts*.rs,
+  host_commands_arrive.rs): the scripts now open one more connection with a `hold` line when
+  the event has a tool_use_id (tests' event() has one). Inline remote_hooks tests that pin the
+  script text or its length. tests/guard_hook/held.rs still holds (entry == asking entry).
+ SCRIPTS WRITTEN BLIND: check.py asks_ (globals e, i, t, F, M, p read inside try), check.pl
+  asks_ ($HL = accepted [v, check]; $EV = [$e, $i, judged names]). No quote, no `!`.
+
+MERGE WITH main bd596304 (git diff 0f95595d..bd596304 --stat read; Lead 28's Enter rule)
+ Files both sides touch, and what to expect:
+ - core/checked_calls.rs (main +360): mine is ONE added method unsettled_ids() above may_ask.
+   On main Call has `checked`, `begun`, `asked`, and `more: Option<(Instant, bool)>`;
+   may_ask takes `checks`. Re-add unsettled_ids there as: None if more.is_some(); ids of
+   calls that main's may_ask counts (`!settled`, and `checked` as main decides). Textual
+   conflict likely, trivial.
+ - core/question_doubt.rs (main +143): mine is `pub(super)` on doubted_since (main: line 123,
+   still private). own_question_stands moved here on main; I only call it.
+ - core/agent_state.rs (main +232): mine is one line in pane_isolated (end_held_of ->
+   keep_held_for_the_user; main: line 501) and nothing else.
+ - core.rs (main +57): mod terminal_key; State.terminal + its init beside hook_socket;
+   Envelope::TerminalAnswer + its arm behind HeldOver; one line in check_asked_over (main
+   changed its signature: keep my line after own_question_heard); terminal.forget(pane).
+ - mimir-agents adapter.rs / claude.rs (main: AnswerKeys.may_end_a_permission): mine adds
+   Adapter::permission_keys (default None) + PermissionKeys, and the impl for Claude Code.
+   Should merge cleanly; check that Enter is still "ends_a_permission" for the dialog.
+ - hook_server.rs, guard.rs, judge call.rs, hook asked.rs: main gives the asked line the call
+   id (hook_asked(pane, rule, call)). Mine does not touch the asked line. After the merge the
+   `asks` hold line and the `asked` line both carry the id; keep both (asks carries the call).
+ - core/talk_to.rs: mine is back to 1e00cc3b = this branch's base text; no conflict from me.
+ - talk_to_tests.rs (main +8): mine registers two test modules at the end.
+ - locales, SPEC, BLOCKED: both sides append; resolve by keeping both.
+ l30's counting of awaited last words: a held (local, proven) call ends with "settled" after a
+ yes and with a deny otherwise, as before; a terminal question changes nothing of that: its
+ hook says "asked" as on main.
+
+RULE BREACHES, fifth round, mine: none that I know of (git checkout <commit> -- files and
+ git rm were used to take the fourth round's files back).
+
 RULE BREACHES, third round, mine: `sed -i` on three test files and call.rs (edits through the
  shell instead of Edit); one empty heredoc to /dev/null; one awk to print a line. No program,
  test or compiler was started.

@@ -25,7 +25,29 @@ def out(x):
     os._exit(0)
 def none():
     out("none")
+HL_ = None
+def asks_(r):
+    try:
+        u = e.get("tool_use_id")
+        if HL_ is None or type(u) is not str or not re.match(r"[A-Za-z0-9_-]{1,64}\Z", u) or not re.match(r"[0-9a-f]{32}\Z", M):
+            return
+        h = {"rule": r, "id": u, "asks": True}
+        w = sorted(set((k if re.match(r"[A-Za-z0-9_]{1,64}\Z", k) and not k == "other" else "other") for k in i if k not in ("description", "timeout") and not (k in F[t] and type(i[k]) is str)))[:16]
+        if w:
+            h["more"] = w
+        z = (json.dumps({"v": HL_[0], "mark": M, "check": HL_[1], "hold": h}) + "\n").encode()
+        if len(z) > 65537:
+            return
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.4)
+        if s.connect_ex(p) == 0:
+            s.sendall(z)
+            s.recv(64)
+        s.close()
+    except Exception:
+        pass
 def say(d, r):
+    d == "ask" and asks_(r)
     out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" else RM.get(r, "may")] % r}}))
 def fail(r):
     if o == "deny":
@@ -1457,6 +1479,7 @@ for v, b in q:
     if len(z) <= 65537:
         a = ak(z)
         if a not in (b"ask unreadable\n", b"ask newer\n"):
+            HL_ = (v, b)
             break
         a = None
 if a is None:

@@ -88,7 +88,21 @@ fn listed(pane: u64, calls: &[HeldCall]) -> String {
             "you may answer it for the other agent"
         };
         let left = call.left_ms / 1000;
-        let cut = if call.cut { " (cut)" } else { "" };
+        let mut cut = String::from(if call.cut { " (cut)" } else { "" });
+        // Where the agent asks the same in its terminal: what an answer
+        // here does there.
+        if call.by_hand {
+            cut.push_str(
+                "; the agent asks the same in its terminal, and Mimir cannot tell which \
+                 question is in front there: an answer here is logged and presses no key, the \
+                 user has to answer in the terminal",
+            );
+        } else if call.terminal {
+            cut.push_str(
+                "; the agent asks the same in its terminal, and Mimir presses the key there \
+                 after an answer here",
+            );
+        }
         text.push_str(&format!(
             "\nquestion {}: tool {}, rule {}, {who}, {left} s left{cut}\n<<<held-call\n{}\nheld-call>>>\n",
             call.question,
@@ -164,58 +178,6 @@ impl Gate {
             marker: None,
             blanked: 0,
         }
-    }
-
-    /// In which pane of this machine the client of a connection runs: the
-    /// system's word, or nothing.
-    async fn pane_of_client(&self, connection: u64) -> Option<u64> {
-        let (peer, patience) = {
-            let state = self.state();
-            (state.clients.number_of(connection), state.remotes_patience)
-        };
-        timeout(patience, self.executor.pane_of_process(peer?))
-            .await
-            .ok()
-            .flatten()
-    }
-
-    /// **The gate's half of the one exception to "only the user answers a
-    /// question of Mimir's hook in a terminal"** (`docs/SPEC.md`, "Wer am
-    /// Socket antwortet", point 4; the core's half is
-    /// `crate::core::client_enter`). Whether this call is an Enter alone
-    /// that the core takes as the answer of this client to such a question.
-    ///
-    /// The gate says what it alone knows, at this moment: the call is an
-    /// Enter and nothing else; the user's one switch is on, the pane open by
-    /// it, the standing approvals count, nobody doubts the pane
-    /// ([`Gate::may_talk`]); it is not isolated; and the client runs in a
-    /// pane of this machine that the system proved. The core says the rest
-    /// and refuses a client whose pane is the pane of the call. With `bind`
-    /// it writes its entries first and then lets one Enter through; without
-    /// it nothing is written. `false` for everything else, and then the
-    /// call goes the way it always went: the user is asked.
-    pub(super) async fn enter_answers_the_hook(
-        &self,
-        connection: u64,
-        tool: &Tool,
-        bind: bool,
-    ) -> bool {
-        let Tool::SendEnter { pane, .. } = tool else {
-            return false;
-        };
-        let pane = *pane;
-        if !self.may_talk(tool) || self.is_isolated(pane) {
-            return false;
-        }
-        let Some(own) = self.pane_of_client(connection).await else {
-            return false;
-        };
-        // Last, with nothing waited for behind it but the core itself.
-        if own == pane || !self.may_talk(tool) || self.is_isolated(pane) {
-            return false;
-        }
-        let outcome = self.executor.admit_enter(pane, Some(own), bind).await;
-        outcome == HeldOutcome::Answered
     }
 
     /// Hands the answer of a client to the core, with the pane the client

@@ -147,8 +147,8 @@ impl CheckedCalls {
     }
 
     /// The ids of the calls a question of the hook may stand for or come
-    /// ([`CheckedCalls::may_ask`]), for the one exception of
-    /// `super::client_enter`. `None` where they cannot all be named: one of
+    /// ([`CheckedCalls::may_ask`]), for the key the core presses itself
+    /// (`super::terminal_key`). `None` where they cannot all be named: one of
     /// them has no id, or more began than are kept.
     pub(super) fn unsettled_ids(&self) -> Option<Vec<&str>> {
         if self.more.is_some() {

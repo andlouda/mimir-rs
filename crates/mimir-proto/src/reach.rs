@@ -83,7 +83,6 @@ impl Request {
             | Request::PaneOfProcess { .. }
             | Request::HeldCalls {}
             | Request::AnswerHeld { .. }
-            | Request::AdmitEnter { .. }
             | Request::IsolatedPaneRecords {}
             | Request::OpenPaneIn { .. }
             | Request::SetPaneRuntime { .. } => Reach::WindowOnly,

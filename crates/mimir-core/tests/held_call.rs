@@ -7,7 +7,7 @@
 
 use mimir_core::access::{Knock, Peer};
 use mimir_proto::control::{Level, RefusalCode, ServerMessage, Tool, PROTOCOL};
-use mimir_proto::{HeldCall, HeldOutcome, InFront, PaneId, Said};
+use mimir_proto::{HeldCall, HeldOutcome, PaneId, Said};
 
 #[path = "support/swept_gate.rs"]
 mod swept_gate;
@@ -32,6 +32,8 @@ fn held(question: u64, pane: u64, what: &str, only_user: bool) -> HeldCall {
         left_ms: 120_000,
         directory: Some(Said::new("/home/dev/project".to_owned())),
         more: Vec::new(),
+        terminal: false,
+        by_hand: false,
     }
 }
 
@@ -100,6 +102,34 @@ async fn the_list_tells_the_held_calls_of_the_pane_it_names_and_of_no_other() {
         panic!("no list");
     };
     assert_eq!(text.matches("held-call>>>").count(), 1, "{text}");
+}
+
+/// The production change this fails for: the list not telling a steering
+/// client what the judge says of a call (its rule, and whether the question
+/// is kept for the user), or that the agent asks the same in its terminal
+/// and what an answer does there (`docs/SPEC.md`, "Wer am Socket
+/// antwortet", point 4).
+#[tokio::test]
+async fn the_list_says_what_the_judge_says_and_what_an_answer_does_in_the_terminal() {
+    let swept = swept();
+    let mut kept = held(1, PANE, "rm -rf ~", true);
+    kept.rule = "recursive_root".to_owned();
+    let mut pressed = held(2, PANE, "rm -rf build", false);
+    pressed.terminal = true;
+    let mut by_hand = held(3, PANE, "rm -rf target", false);
+    by_hand.terminal = true;
+    by_hand.by_hand = true;
+    *swept.window.held.lock().unwrap() = vec![kept, pressed, by_hand];
+    let ServerMessage::Content { text, .. } = swept.call(list(PANE)).await else {
+        panic!("no list");
+    };
+    let lines: Vec<&str> = text.lines().filter(|line| line.starts_with("question ")).collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains("rule recursive_root") && lines[0].contains("only the user"));
+    assert!(!lines[0].contains("terminal"), "{text}");
+    assert!(lines[1].contains("rule rm") && lines[1].contains("you may answer"));
+    assert!(lines[1].contains("presses the key"), "{text}");
+    assert!(lines[2].contains("presses no key"), "{text}");
 }
 
 /// The production change this fails for: an answer going to the core while
@@ -219,141 +249,4 @@ async fn the_core_hears_where_the_client_runs_and_its_no_is_a_refusal() {
         assert_eq!(refused(&said), Some(code), "{outcome:?}");
     }
     assert_eq!(questions(&swept), 0);
-}
-
-// The gate's half of the one exception to "only the user answers a question
-// of Mimir's hook in a terminal" (`docs/SPEC.md`, "Wer am Socket antwortet",
-// point 4; `access/held.rs`, `enter_answers_the_hook`). The core's half is
-// held by `core/client_enter_tests.rs`. Written without having been run.
-
-/// How the gate asked the core about an Enter: the pane, the pane of the
-/// client as the gate said it, and whether the core was to bind.
-fn admits(swept: &Swept) -> Vec<(u64, Option<u64>, bool)> {
-    swept.window.admits.lock().unwrap().clone()
-}
-
-/// One call of a client for the agent in `PANE`, while a question of Mimir's
-/// hook stands in its terminal: the core names no agent there until it has
-/// bound an Enter. By default the user's switch is on, the pane open by it,
-/// the client runs in `OTHER`, the core says "it goes", and the call is an
-/// Enter alone. `how` names the one thing that is different.
-async fn enter_while_the_hook_asks(how: &str) -> (Swept, ServerMessage) {
-    let swept = swept();
-    if how != "switch off" {
-        open(&swept);
-    }
-    in_front(&swept, InFront::Unknown);
-    *swept.window.admitted_front.lock().unwrap() = Some(InFront::Agent(CODEX));
-    *swept.window.admit_outcome.lock().unwrap() = Some(match how {
-        "kept for the user" => HeldOutcome::OnlyUser,
-        "not written" => HeldOutcome::NotWritten,
-        "no question" => HeldOutcome::Gone,
-        "the core says own pane" => HeldOutcome::OwnCall,
-        _ => HeldOutcome::Answered,
-    });
-    *swept.window.runs_in.lock().unwrap() = match how {
-        "not placed" => None,
-        "own pane" => Some(PANE),
-        _ => Some(OTHER),
-    };
-    match how {
-        "isolated" => swept.gate.set_isolated(PANE, true),
-        "vault" => swept.gate.vault_was_locked(),
-        _ => {}
-    }
-    let made = swept
-        .gate
-        .make_client_unticketed("laptop", Level::Run)
-        .expect("the client is made");
-    let key = made.key.for_hello();
-    let peer = Peer::of_number(std::process::id()).expect("this process");
-    let knock = Knock {
-        connection: CLIENT,
-        peer: Some(&peer),
-        protocol: PROTOCOL,
-        role: "mcp",
-        name: "claude-code",
-        key: Some(&key),
-    };
-    let (client, _) = swept.gate.hello_from(&knock).await.expect("let in");
-    let tool = match how {
-        "text" => text(PANE, "yes\r"),
-        "another pane" => enter(OTHER),
-        _ => enter(PANE),
-    };
-    let said = swept.gate.call_from(CLIENT, &client, 1, tool).await;
-    (swept, said)
-}
-
-/// The production change this fails for: an Enter of a client that the core
-/// takes as its answer to a question of Mimir's hook being put to the user
-/// all the same, going in without the core having bound it, or the core not
-/// hearing in which pane the client runs.
-#[tokio::test]
-async fn an_enter_the_core_binds_goes_in_and_nobody_is_asked() {
-    let (swept, said) = enter_while_the_hook_asks("all of it holds").await;
-    assert!(matches!(said, ServerMessage::Done { .. }), "{said:?}");
-    assert_eq!(questions(&swept), 0);
-    // Asked first without anything written, then bound, each time with the
-    // pane of the client.
-    assert_eq!(
-        admits(&swept),
-        [(PANE, Some(OTHER), false), (PANE, Some(OTHER), true)]
-    );
-    // The Enter alone, by the way of text for an agent.
-    let talked = swept.window.talked.lock().unwrap().clone();
-    assert_eq!(talked, [(PANE, None, true)]);
-}
-
-/// The production change this fails for: the gate asking the core to bind
-/// an Enter, or letting one in unasked, where one of the things it has to
-/// know itself does not hold; each of them failing open.
-#[tokio::test]
-async fn without_any_one_of_the_gates_conditions_nothing_is_bound() {
-    for how in [
-        // The user's one switch is off.
-        "switch off",
-        // The pane is isolated, or a vault was locked.
-        "isolated",
-        "vault",
-        // Nobody proved where the client runs, or it runs in that very pane.
-        "not placed",
-        "own pane",
-        // Text with its Enter is no Enter alone.
-        "text",
-        // A pane the switch has not taken.
-        "another pane",
-    ] {
-        let (swept, said) = enter_while_the_hook_asks(how).await;
-        assert!(admits(&swept).is_empty(), "{how}: {:?}", admits(&swept));
-        // Nothing went to the agent on a proof: the user was asked, or the
-        // call was refused.
-        let talked = swept.window.talked.lock().unwrap().clone();
-        assert!(talked.is_empty(), "{how}: {talked:?}");
-        assert!(
-            questions(&swept) == 1 || refused(&said).is_some(),
-            "{how}: {said:?}"
-        );
-    }
-}
-
-/// The production change this fails for: the gate letting an Enter in
-/// unasked where the core does not say "it goes" (a call that is kept for
-/// the user, one it does not know, an entry it could not write), or binding
-/// after the core said no.
-#[tokio::test]
-async fn what_the_core_does_not_admit_is_put_to_the_user_as_before() {
-    for how in [
-        "kept for the user",
-        "not written",
-        "no question",
-        "the core says own pane",
-    ] {
-        let (swept, said) = enter_while_the_hook_asks(how).await;
-        // Asked once, and never bound.
-        assert_eq!(admits(&swept), [(PANE, Some(OTHER), false)], "{how}");
-        let talked = swept.window.talked.lock().unwrap().clone();
-        assert!(talked.is_empty(), "{how}: {talked:?}");
-        assert_eq!(questions(&swept), 1, "{how}: {said:?}");
-    }
 }

@@ -76,6 +76,9 @@ pub(crate) enum Unanswered {
     Vault,
     /// The pane was isolated or closed.
     Pane,
+    /// The question also stood in the terminal of its pane, and its call is
+    /// over there: it was answered by hand (`super::terminal_key`).
+    ByHand,
     /// The core let go of the question: it ended.
     CoreGone,
 }
@@ -105,6 +108,7 @@ impl Ended {
             Ended::Without(Unanswered::HookGone | Unanswered::CoreGone) => "hook_held_no_gone",
             Ended::Without(Unanswered::Vault) => "hook_held_no_vault",
             Ended::Without(Unanswered::Pane) => "hook_held_no_pane",
+            Ended::Without(Unanswered::ByHand) => "hook_held_by_hand",
         }
     }
 
@@ -119,6 +123,8 @@ impl Ended {
             Ended::Without(Unanswered::HookGone | Unanswered::CoreGone) => Held::No("gone"),
             Ended::Without(Unanswered::Vault) => Held::No("vault_locked"),
             Ended::Without(Unanswered::Pane) => Held::No("no_pane"),
+            // No hook waits for the answer to such a question.
+            Ended::Without(Unanswered::ByHand) => Held::No("gone"),
         }
     }
 }
@@ -176,6 +182,10 @@ pub(crate) struct Put {
     /// The names of the fields of the call that are neither judged nor
     /// shown ([`mimir_judge::call::unshown_fields`]).
     pub(crate) more: Vec<String>,
+    /// The hook holds nothing: Claude Code asks about the call in the
+    /// terminal as well, and this is what it calls the call
+    /// ([`Put::in_terminal`]).
+    pub(crate) terminal: Option<String>,
 }
 
 impl Put {
@@ -211,7 +221,29 @@ impl Put {
             patience,
             directory: call.directory().map(str::to_owned),
             more: Vec::new(),
+            terminal: None,
         }
+    }
+
+    /// The same question about a call its hook does not hold (a pane in a
+    /// session of tmux, a pane on an SSH host: nothing proves to the hook
+    /// who listens at its socket): Claude Code asks in the terminal as
+    /// well. `call`: what Claude Code calls the call. No hook waits for the
+    /// answer; the core presses the key for it where it can
+    /// (`super::terminal_key`).
+    pub(crate) fn in_terminal(mut self, call: String) -> Self {
+        self.terminal = Some(call);
+        self
+    }
+
+    /// What this question shows of its call, as one number: two words of a
+    /// hook on one call that show something else have another one.
+    fn print(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self.tool, &self.what, self.cut).hash(&mut hasher);
+        (&self.directory, &self.more).hash(&mut hasher);
+        hasher.finish()
     }
 
     /// The same question about a call with these fields that are neither
@@ -237,6 +269,8 @@ pub(crate) struct HeldCall {
     until: Instant,
     directory: Option<String>,
     more: Vec<String>,
+    /// The question stands in the terminal as well ([`Put::in_terminal`]).
+    pub(super) terminal: Option<InTerminal>,
     /// Where the hook server hears how it ended.
     answer: oneshot::Sender<Ended>,
     /// Where whoever answered hears whether the entry of the answer is in
@@ -259,8 +293,24 @@ impl HeldCall {
             left_ms: u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
             directory: self.directory.clone().map(Said::new),
             more: self.more.clone(),
+            terminal: self.terminal.is_some(),
+            by_hand: self.terminal.as_ref().is_some_and(|there| there.by_hand),
         }
     }
+}
+
+/// What is known of a question that stands in the terminal of its pane as
+/// well.
+pub(crate) struct InTerminal {
+    /// What Claude Code calls the call.
+    pub(super) call: String,
+    /// Its call was seen among the open calls of the pane: once it is open
+    /// no more, the question was answered in the terminal.
+    pub(super) seen_open: bool,
+    /// When the question came, the core could not say that a key it
+    /// presses would answer this question: the window says that the
+    /// terminal has to be answered by hand.
+    pub(super) by_hand: bool,
 }
 
 /// What the hook server gets for a call that is held now: its number, and
@@ -317,6 +367,11 @@ impl HeldCalls {
                 until: now + put.patience,
                 directory: put.directory,
                 more: put.more,
+                terminal: put.terminal.map(|call| InTerminal {
+                    call,
+                    seen_open: false,
+                    by_hand: false,
+                }),
                 answer,
                 written: is_written,
             },
@@ -355,6 +410,20 @@ impl HeldCalls {
             .filter(|(_, call)| call.pane == pane)
             .map(|(question, _)| *question)
             .collect()
+    }
+
+    /// The questions of a pane that stand in its terminal as well, with
+    /// their numbers, the oldest first.
+    pub(super) fn in_terminal_mut(
+        &mut self,
+        pane: PaneId,
+    ) -> impl Iterator<Item = (u64, &mut InTerminal)> {
+        self.open.iter_mut().filter_map(move |(question, call)| {
+            if call.pane != pane {
+                return None;
+            }
+            Some((*question, call.terminal.as_mut()?))
+        })
     }
 
     /// Keeps every call of a pane for the user: no AI client says yes to one
@@ -515,11 +584,52 @@ impl State {
         }
         // The question of an isolated pane is the user's alone.
         put.only_user |= self.typed_into.is_isolated(put.pane);
+        // One question for one call: a second word of a hook on a call whose
+        // question stands in the terminal puts no second one.
+        // A second word that says something else of the same call than the
+        // first did: one of the two is not the hook of that call, and nobody
+        // here can say which. The question leaves the window, and no key is
+        // pressed for that call (`super::terminal_key`): the terminal shows
+        // what is really asked, and is answered by hand.
+        let terminal = put.terminal.clone();
+        let print = put.print();
+        if let Some(call) = &terminal {
+            let pane = put.pane;
+            let standing: Vec<u64> = self
+                .held
+                .in_terminal_mut(pane)
+                .filter(|(_, there)| there.call == *call)
+                .map(|(question, _)| question)
+                .collect();
+            // Held against the first word on this call, also where its
+            // question was answered already.
+            if !self.terminal.is_as_first_shown(pane, call, print) {
+                self.terminal.distrust(pane, call.clone());
+                for question in standing {
+                    self.held_over(question, Unanswered::ByHand);
+                }
+                return Err("busy");
+            }
+            // One question for one call.
+            if !standing.is_empty() || self.terminal.is_distrusted(pane, call) {
+                return Err("busy");
+            }
+        }
         if Self::held_vault_waits() {
             return Err("vault_locked");
         }
         let now = Instant::now();
+        let pane = put.pane;
         let waiting = self.held.put(put, now)?;
+        // Whether a key of the core's would answer this question, as far as
+        // that can be said now: the window says so with the question.
+        if let Some(call) = terminal {
+            let by_hand = !self.key_could_go(pane, &call);
+            let here = self.held.in_terminal_mut(pane);
+            for (_, there) in here.filter(|(_, there)| there.call == call) {
+                there.by_hand = by_hand;
+            }
+        }
         if let Some(call) = self.held.get(waiting.question) {
             let call = call.told(waiting.question, now);
             self.tell_held(Event::CallHeld { call });

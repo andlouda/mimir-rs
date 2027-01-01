@@ -52,6 +52,8 @@ impl Workspace {
             left_ms,
             directory,
             more,
+            terminal,
+            by_hand,
         } = call;
         let id = bar_id(question);
         // What the core says is left of its time, counted from the moment
@@ -64,6 +66,8 @@ impl Workspace {
             cut,
             directory: directory.map(mimir_proto::Said::into_string),
             more,
+            terminal,
+            by_hand,
         };
         let (answer, answered) = oneshot::channel();
         let what = what.into_string();

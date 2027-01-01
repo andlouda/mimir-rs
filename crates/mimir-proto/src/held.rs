@@ -44,6 +44,17 @@ pub struct HeldCall {
     /// `only_user` is set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<String>,
+    /// The hook of the call holds nothing (a pane in a session of tmux, a
+    /// pane on an SSH host): the agent asks the same question in the
+    /// terminal of the pane. After an answer here the core presses the key
+    /// there itself, where it can say which question is in front.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal: bool,
+    /// Such a question, and when it came the core could not say that a key
+    /// it presses would answer it (another call of the pane waits as well,
+    /// or the pane is in doubt): the terminal has to be answered by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 /// What became of an answer to a held call (`Request::AnswerHeld`).

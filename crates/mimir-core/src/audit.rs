@@ -322,12 +322,13 @@ pub const HOOK_EVENTS: [&str; 15] = [
 /// never anything of the call. Which client answered stands in the entry of
 /// its tool in the log of the control interface.
 ///
-/// The last of them is about a call that was not held: its hook had Claude
-/// Code ask in the terminal, and an AI client answered that question with an
-/// Enter the core let through (`crate::core::client_enter`; one entry for
-/// each call, written before the Enter).
-pub const HELD_EVENTS: [&str; 11] = [
-    "hook_asked_yes_client",
+/// `hook_held_by_hand` and `hook_key_sent` are about a question that also
+/// stood in a terminal (`crate::core::terminal_key`): it was answered there
+/// by hand before anybody answered in Mimir; and the core pressed the key
+/// there for an answer given in Mimir, whose own entry stands before it.
+pub const HELD_EVENTS: [&str; 12] = [
+    "hook_held_by_hand",
+    "hook_key_sent",
     "hook_held",
     "hook_held_yes_user",
     "hook_held_yes_client",

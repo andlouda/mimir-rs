@@ -162,6 +162,8 @@ fn held(question: u64, command: &str) -> HeldCall {
         left_ms: u64::try_from(PATIENCE.as_millis()).unwrap(),
         directory: Some(Said::new("/home/dev/project".to_owned())),
         more: Vec::new(),
+        terminal: false,
+        by_hand: false,
     }
 }
 
@@ -253,6 +255,107 @@ fn the_question_of_an_isolated_pane_stands_in_the_window(cx: &mut TestAppContext
     setup.pass(ANSWER_REST);
     setup.yes_key();
     assert_eq!(setup.core.answers(), [(1, true)]);
+}
+
+// No question of Mimir stops the app (`docs/SPEC.md`, "Keine Rückfrage von
+// Mimir hält die App an"; the owner's word of 1 January 2027).
+
+impl Core {
+    /// How many times something was typed into a pane, and how many bytes.
+    fn typed(&self) -> (usize, usize) {
+        let requests = self.requests.borrow();
+        let inputs = requests.iter().filter_map(|request| match request {
+            Request::Input { bytes, .. } => Some(bytes.len()),
+            _ => None,
+        });
+        inputs.fold((0, 0), |(times, bytes), more| (times + 1, bytes + more))
+    }
+}
+
+impl Setup<'_> {
+    /// What has the keyboard in the window.
+    fn focused(&mut self) -> Option<gpui::FocusHandle> {
+        self.cx.update(|window, cx| window.focused(cx))
+    }
+
+    /// Types what a user types for a program in a pane, and says what of it
+    /// reached the core as input for a pane.
+    fn types_for_a_pane(&mut self) -> (usize, usize) {
+        let before = self.core.typed();
+        self.cx.simulate_keystrokes("l s space - l a enter y n escape");
+        self.cx.run_until_parked();
+        let after = self.core.typed();
+        (after.0 - before.0, after.1 - before.1)
+    }
+}
+
+/// The production change this fails for: a question taking the keyboard
+/// from the pane that has it when it appears, or handing it elsewhere when
+/// it ends or is hidden.
+#[gpui::test]
+fn a_question_takes_the_keyboard_from_nobody(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let before = setup.focused();
+    setup.hold(held(1, "rm -rf build"));
+    assert_eq!(setup.focused(), before, "it appeared");
+    setup.hold(held(2, "rm -rf target"));
+    assert_eq!(setup.focused(), before, "a second one");
+    setup.click("ai-question-close");
+    assert_eq!(setup.focused(), before, "one was hidden");
+    for question in [1, 2] {
+        setup.workspace.update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_event(Event::HeldCallOver { question }, window, cx)
+        });
+        setup.cx.run_until_parked();
+    }
+    assert_eq!(setup.focused(), before, "they ended");
+}
+
+/// The production change this fails for: keys typed for a terminal being
+/// taken by a question that stands (Enter, y, n and Escape among them), or
+/// answering it: only the two chords and a click answer.
+#[gpui::test]
+fn what_is_typed_goes_to_the_pane_and_answers_nothing(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    // What the same keys do while no question stands. (Where the pane of
+    // this test takes no keys at all, both are nothing, and the test says
+    // only that nothing was answered.)
+    let alone = setup.types_for_a_pane();
+    setup.hold(held(1, "rm -rf build"));
+    setup.hold(held(2, "rm -rf target"));
+    setup.pass(ANSWER_REST);
+    let beside_questions = setup.types_for_a_pane();
+    assert_eq!(beside_questions, alone, "the pane got what it always gets");
+    assert!(setup.core.answers().is_empty(), "a key for a terminal answered");
+    assert_eq!(setup.hidden(), 0);
+    assert!(setup.question().contains("rm -rf build"), "it still stands");
+    // Several that wait are one bar with a count, and no second bar.
+    let bar = setup.cx.debug_bounds("ai-question-text").expect("the bar");
+    let window = setup.cx.update(|window, _| window.viewport_size());
+    assert!(bar.size.height < window.height * 0.5, "{bar:?} in {window:?}");
+}
+
+/// The production change this fails for: a question in one window keeping
+/// another window from being used, or standing there as well.
+#[gpui::test]
+fn a_question_in_one_window_leaves_another_window_alone(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.hold(held(1, "rm -rf build"));
+    {
+        let other_core = Rc::new(Core::default());
+        let client: Rc<dyn CoreClient> = other_core.clone();
+        let (other, other_cx) = setup.cx.add_window_view(|window, cx| {
+            Workspace::new(client, FirstPanes::Plain, window, cx)
+        });
+        other_cx.run_until_parked();
+        let asks = other.read_with(other_cx, |workspace, _| workspace.question());
+        assert_eq!(asks, None, "the question is the first window's");
+        other_cx.simulate_keystrokes("l s enter");
+        other_cx.run_until_parked();
+        assert!(other_core.answers().is_empty());
+    }
+    assert!(setup.question().contains("rm -rf build"));
+    assert!(setup.core.answers().is_empty());
 }
 
 /// The production change this fails for: the question not saying where the

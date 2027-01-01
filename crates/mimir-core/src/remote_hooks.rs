@@ -465,8 +465,10 @@ pub fn todays_check_prefix() -> String {
 /// host has to be set up anew. On a host nothing proves to the checker that
 /// the process at the forwarded socket is the way to Mimir: any process of
 /// that user can put its own socket there, and a yes from it would become
-/// "allow". The scripts hold nothing either; what they were in the draft is
-/// in the history of this branch (`49ba5de8`).
+/// "allow". The scripts hold nothing either: they tell the core of the call
+/// they ask about (a line that says `asks`), the same question stands in
+/// Mimir's window, and the core presses the key in the terminal on an
+/// answer it logged itself (`crate::core::terminal_key`).
 ///
 /// This is the one place that says it.
 pub const HOSTS_HOLD: bool = false;
@@ -2173,10 +2175,12 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, slot: OwnedSema
                 core: &shared.link,
                 patience: hook_server::hold::PATIENCE,
             };
-            // Only where the hooks of hosts hold at all ([`HOSTS_HOLD`]): else
-            // such a line is a check nobody can read, as on every day before.
-            let held = HOSTS_HOLD
-                && hook_server::hold::serve(&line, &mut stream, find_pane, &serving, &mut places)
+            // The hooks of hosts hold nothing ([`HOSTS_HOLD`]): they tell of
+            // the call they ask about in the terminal, and the same question
+            // goes into the window. A line from a host that asks for a yes
+            // is refused there (`hook_server::hold::serve`).
+            let held =
+                hook_server::hold::serve(&line, &mut stream, find_pane, &serving, &mut places)
                     .await;
             if held {
                 return;

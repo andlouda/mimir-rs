@@ -709,10 +709,11 @@ mod question_doubt;
 #[path = "question_heard_tests.rs"]
 mod question_heard;
 
-// The one exception to that rule (`super::client_enter`).
+// The key the core itself presses for a question that stands in a terminal
+// and in the window (`super::terminal_key`): the rule above stays as it is.
 #[cfg(test)]
-#[path = "client_enter_tests.rs"]
-mod client_enter;
+#[path = "terminal_key_tests.rs"]
+mod terminal_key;
 
 // Held calls of an isolated pane, which need a real core and its panes.
 #[cfg(test)]

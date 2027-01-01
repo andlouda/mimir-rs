@@ -62,9 +62,13 @@ pub(crate) trait Holds: Sync {
     fn hold(&self, put: Put) -> Reply<'_, Result<Waiting, &'static str>>;
     /// Tells the core that the question is over without an answer.
     fn over(&self, question: u64, why: Unanswered) -> Reply<'_, ()>;
-    /// Tells the core of a call the hook has Claude Code ask about in the
-    /// terminal, as the core judged it (`crate::core::client_enter`).
-    fn note(&self, pane: PaneId, call: String, only_user: bool) -> Reply<'_, ()>;
+    /// Tells the core that a question that also stands in the terminal of a
+    /// pane was answered in Mimir, once the entry of the answer is in the
+    /// log (`crate::core::terminal_key`).
+    fn answered(&self, pane: PaneId, call: String, yes: bool) -> Reply<'_, ()>;
+    /// Tells the core that a word of a hook on this call was not taken: no
+    /// key is pressed for the call (`crate::core::terminal_key`).
+    fn distrust(&self, pane: PaneId, call: String) -> Reply<'_, ()>;
 }
 
 impl Holds for CoreLink {
@@ -76,8 +80,12 @@ impl Holds for CoreLink {
         Box::pin(self.held_over(question, why))
     }
 
-    fn note(&self, pane: PaneId, call: String, only_user: bool) -> Reply<'_, ()> {
-        Box::pin(self.note_asked(pane, call, only_user))
+    fn answered(&self, pane: PaneId, call: String, yes: bool) -> Reply<'_, ()> {
+        Box::pin(self.terminal_answered(pane, call, yes))
+    }
+
+    fn distrust(&self, pane: PaneId, call: String) -> Reply<'_, ()> {
+        Box::pin(self.terminal_distrusted(pane, call))
     }
 }
 
@@ -118,7 +126,7 @@ where
         patience,
     } = serving;
     let (profile, patience) = (*profile, *patience);
-    let hold = match guard::read_hold_line(line) {
+    let mut hold = match guard::read_hold_line(line) {
         HoldRead::NotAHold => return false,
         HoldRead::Unreadable => {
             let code = RefusalCode::Protocol;
@@ -138,6 +146,11 @@ where
     };
     // A held call is judged like a check, and counts like one.
     if !checker.takes_one(Some(pane)) {
+        // A word on a call that is not even read: whatever else was said of
+        // that call is held against nothing, so no key is pressed for it.
+        if let (true, Some(call)) = (hold.asks, hold.id.clone()) {
+            core.distrust(pane, call).await;
+        }
         refuse(stream, log, Some(pane), profile, RefusalCode::Busy, "busy").await;
         return true;
     }
@@ -152,18 +165,26 @@ where
     // What either of them keeps is kept: the hook's word only adds to the
     // core's own (`mimir_judge::call::HoldWords::kept`).
     let kept = kept || hold.kept;
-    // The hook holds nothing and has Claude Code ask in the terminal: the
-    // core notes which call that question is about, and whether it is the
-    // user's alone. No question goes into the window, and the answer is
-    // neither a yes nor a no. A call without an id is noted by nobody: what
-    // stands there is unknown then, and only the user answers it.
-    if hold.asks {
-        if let Some(id) = hold.id.filter(|_| !checker.vault_waits()) {
-            let only_user = kept || !hold.more.is_empty();
-            core.note(pane, id, only_user).await;
+    // The hook holds nothing and has Claude Code ask in the terminal (a pane
+    // in a session of tmux, a pane on an SSH host): the same question goes
+    // into the window, under the id Claude Code gave the call, and nobody
+    // waits at this connection for its answer. The core presses the key in
+    // the terminal where it can (`crate::core::terminal_key`). A call
+    // without an id gets no question: nobody could say which dialog it is.
+    let noted = mimir_judge::call::NOTED.as_bytes();
+    let terminal = match (hold.asks, hold.id.take()) {
+        (false, _) => None,
+        (true, Some(id)) => Some(id),
+        (true, None) => {
+            let _ = timeout(WRITE_PATIENCE, stream.write_all(noted)).await;
+            return true;
         }
-        let noted = mimir_judge::call::NOTED.as_bytes();
-        let _ = timeout(WRITE_PATIENCE, stream.write_all(noted)).await;
+    };
+    // A hook on a host never holds ([`crate::remote_hooks::HOSTS_HOLD`]):
+    // a line from there that asks for a yes is none of Mimir's scripts.
+    if profile.is_some() && terminal.is_none() {
+        let code = RefusalCode::Protocol;
+        refuse(stream, log, Some(pane), profile, code, "check_failed").await;
         return true;
     }
     if checker.vault_waits() {
@@ -180,6 +201,9 @@ where
     };
     // The log first: no question without its entry.
     if !record(log, PUT_WORD, Some(pane), None, profile).await {
+        if let Some(call) = &terminal {
+            core.distrust(pane, call.clone()).await;
+        }
         say(stream, Held::No("not_logged")).await;
         return true;
     }
@@ -189,6 +213,10 @@ where
     // Nor to a call the window cannot show whole: its text cut, or fields
     // beside it that nobody sees ([`Put::of`], [`Put::with_more`]).
     let put = Put::of(&hold.call, pane, rule, kept, patience).with_more(hold.more);
+    let put = match &terminal {
+        Some(call) => put.in_terminal(call.clone()),
+        None => put,
+    };
     let waiting = match core.hold(put).await {
         Ok(waiting) => waiting,
         Err(why) => {
@@ -208,7 +236,13 @@ where
         answer,
         written,
     } = waiting;
-    let ended = wait(stream, checker, *core, question, answer, patience).await;
+    // The hook of a question in the terminal hears that it was taken, and
+    // goes on to ask there; its connection ends, and ends nothing.
+    if terminal.is_some() {
+        let _ = timeout(WRITE_PATIENCE, stream.write_all(noted)).await;
+    }
+    let with_hook = terminal.is_none();
+    let ended = wait(stream, checker, *core, (question, answer), patience, with_hook).await;
     // No yes without its entry.
     let logged = record(log, ended.word(), Some(pane), None, profile).await;
     let held = match ended.held() {
@@ -219,7 +253,21 @@ where
     // (finding L2 of the review of `w-ask`). For an end without an answer
     // nobody listens.
     let _ = written.send(logged);
-    say(stream, held).await;
+    match terminal {
+        None => say(stream, held).await,
+        // No hook waits. An answer whose entry is in the log may press its
+        // key in the terminal: the core says whether it does.
+        Some(call) => {
+            let yes = match ended {
+                Ended::Yes(_) => Some(true),
+                Ended::No(_) => Some(false),
+                Ended::Without(_) => None,
+            };
+            if let Some(yes) = yes.filter(|_| logged) {
+                core.answered(pane, call, yes).await;
+            }
+        }
+    }
     true
 }
 
@@ -230,13 +278,21 @@ async fn wait<H: Holds>(
     stream: &mut UnixStream,
     checker: &Checker,
     core: &H,
-    question: u64,
-    mut answer: oneshot::Receiver<Ended>,
+    (question, mut answer): (u64, oneshot::Receiver<Ended>),
     patience: Duration,
+    with_hook: bool,
 ) -> Ended {
     let time = tokio::time::sleep(patience);
     tokio::pin!(time);
-    let gone = hook_gone(stream);
+    // The end of the hook's connection ends a question only where the hook
+    // waits at it.
+    let gone = async {
+        if with_hook {
+            hook_gone(stream).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     tokio::pin!(gone);
     let mut look = tokio::time::interval(VAULT_LOOK);
     let why = loop {
