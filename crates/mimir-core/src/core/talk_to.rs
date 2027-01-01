@@ -46,12 +46,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::{
-    is_text_for_an_agent, AgentEvidence, AgentInFront, ErrorCode, InFront, PaneId, Request,
-    Response,
+    is_text_for_an_agent, AgentEvidence, AgentInFront, AgentProgram, ErrorCode, InFront, PaneId,
+    Request, Response,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 
+use super::question_doubt::runs_checks;
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
 use crate::agent_front;
@@ -140,6 +141,8 @@ pub(super) struct Write {
     request: Request,
     stamp: Stamp,
     permit: TalkPermit,
+    /// Who was proven to get it.
+    program: AgentProgram,
 }
 
 /// One call with what the core knows of its pane.
@@ -181,11 +184,11 @@ impl State {
                 },
             };
             let response = match response {
-                // Of an agent alone: no other program has a dialog of the
-                // hook.
+                // Of an agent that runs the hook alone: no other program has
+                // a dialog of it.
                 Response::AgentInFront {
-                    front: InFront::Agent(_),
-                } if in_doubt => Response::AgentInFront {
+                    front: InFront::Agent(agent),
+                } if in_doubt && runs_checks(agent.program) => Response::AgentInFront {
                     front: InFront::Unknown,
                 },
                 other => other,
@@ -236,10 +239,12 @@ impl State {
             request,
             stamp,
             permit,
+            program,
         } = write;
         self.look_at_the_hook_socket();
-        let may =
-            permit.holds() && !self.typed_into.is_isolated(pane) && !self.enter_is_the_users(pane);
+        let is_the_users = self.own_question_stands(pane)
+            || (runs_checks(program) && self.question_in_doubt(pane));
+        let may = permit.holds() && !self.typed_into.is_isolated(pane) && !is_the_users;
         if !may {
             let _ = reply.send(error(ErrorCode::Unavailable, HELD_BACK));
             return;
@@ -343,25 +348,26 @@ impl Asked {
     }
 
     /// Writes into the pane, held to the permit of the call.
-    async fn write(&self, request: Request) -> Response {
+    async fn write(&self, request: Request, program: AgentProgram) -> Response {
         let write = Write {
             pane: self.wanted.pane,
             request,
             stamp: Stamp::now(InputSource::Client),
             permit: self.wanted.permit.clone(),
+            program,
         };
         sent(&self.back, |reply| Envelope::TalkWrite(write, reply)).await
     }
 
     /// Puts the text into the pane: between the marks, or not at all. `Err`
     /// says why nothing was sent.
-    async fn paste(&self, text: &str) -> Result<(), Response> {
+    async fn paste(&self, text: &str, program: AgentProgram) -> Result<(), Response> {
         let pane = self.wanted.pane;
         let marked = Request::PasteAsText {
             pane,
             text: text.to_owned(),
         };
-        let mut pasted = self.write(marked).await;
+        let mut pasted = self.write(marked, program).await;
         // A program on the alternate screen that asks for the marks gets it
         // the same way: the agent is proven, which the rule against that
         // screen stands in for elsewhere. And in a session of tmux that this
@@ -373,7 +379,7 @@ impl Asked {
                 text: text.to_owned(),
                 confirmed: false,
             };
-            pasted = self.write(paste).await;
+            pasted = self.write(paste, program).await;
         }
         match pasted {
             Response::Done => Ok(()),
@@ -399,7 +405,7 @@ async fn carry_out(asked: Asked, _turn: Talk) -> Response {
         return error(ErrorCode::Unavailable, NO_AGENT);
     };
     if let Some(text) = text {
-        if let Err(refused) = asked.paste(text).await {
+        if let Err(refused) = asked.paste(text, agent.program).await {
             return refused;
         }
     }
@@ -420,6 +426,7 @@ async fn carry_out(asked: Asked, _turn: Talk) -> Response {
     } else {
         NO_AGENT
     };
+    let program = agent.program;
     // The very process the text went to, and nobody else.
     if asked.proven().await != Some(agent) {
         return error(ErrorCode::Unavailable, over);
@@ -428,7 +435,7 @@ async fn carry_out(asked: Asked, _turn: Talk) -> Response {
         pane: asked.wanted.pane,
         bytes: vec![b'\r'],
     };
-    match asked.write(entered).await {
+    match asked.write(entered, program).await {
         held if says(&held, HELD_BACK) => error(ErrorCode::Unavailable, over),
         answer => answer,
     }

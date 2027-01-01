@@ -59,6 +59,11 @@ pub struct AgentEvent {
     pub call: Option<String>,
     /// The id of the subagent that told it, in the same form.
     pub subagent: Option<String>,
+    /// Nothing of the agent runs on that could ask the user something: its
+    /// turn ended and no subagent is left, or it says that it sits idle.
+    pub at_rest: bool,
+    /// A prompt that the agent sent itself, as far as its hook can tell.
+    pub self_made: bool,
     /// The tool of this call starts a subagent.
     pub starts_subagent: bool,
     /// The event says no more than the command Mimir writes on an SSH host

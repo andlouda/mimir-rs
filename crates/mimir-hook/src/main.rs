@@ -41,6 +41,11 @@
 //! - `tool_use_id`, `agent_id`: 1 to 64 of `A-Z a-z 0-9 _ -`.
 //! - `notification_type`, `source`, `reason`: 1 to 32 of `a-z _`.
 //!
+//! For two events Claude Code gives no reason, and the program puts a word of
+//! its own there, made of a field that stays here ([`own_word`]): `at_rest`
+//! for a `Stop` after which nothing runs on that could ask the user, and
+//! `self_made` for a prompt that Claude Code sent itself.
+//!
 //! Mimir checks all of it again: it does not take this program at its word.
 //!
 //! `--instance <name>` in front of everything says which instance of Mimir
@@ -250,6 +255,39 @@ struct Input {
     notification_type: Option<Value>,
     source: Option<Value>,
     reason: Option<Value>,
+    background_tasks: Option<Value>,
+    prompt: Option<Value>,
+}
+
+/// With what a prompt begins that Claude Code sends itself when something it
+/// ran in the background is over (seen with 2.1.358). Not every prompt nobody
+/// typed has it: one that was scheduled looks like a typed one.
+const SELF_MADE: &str = "<task-notification>";
+
+/// The one kind of task in the background that never asks the user.
+const SHELL: &str = "shell";
+
+/// What the hook says itself in the place of a reason, for the events that
+/// have none.
+fn own_word(event: &str, input: &Input) -> Option<&'static str> {
+    match event {
+        // What it does not say, or what is no shell, may ask.
+        "Stop" => match &input.background_tasks {
+            Some(Value::Array(tasks)) => tasks
+                .iter()
+                .all(|task| task.get("type").and_then(Value::as_str) == Some(SHELL))
+                .then_some("at_rest"),
+            _ => None,
+        },
+        "UserPromptSubmit" => match &input.prompt {
+            Some(Value::String(text)) => text
+                .trim_start()
+                .starts_with(SELF_MADE)
+                .then_some("self_made"),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The line for Mimir, with its line break. `None` if the input is no
@@ -261,8 +299,11 @@ fn line_for(input: &[u8], mark: &str) -> Option<Vec<u8>> {
     if first != Some(&b'{') {
         return None;
     }
-    let input: Input = serde_json::from_slice(input).ok()?;
-    let name = text(input.hook_event_name).filter(|name| EVENTS.contains(&name.as_str()))?;
+    let mut input: Input = serde_json::from_slice(input).ok()?;
+    let name = text(input.hook_event_name.take()).filter(|name| EVENTS.contains(&name.as_str()))?;
+    if matches!(name.as_str(), "Stop" | "UserPromptSubmit") {
+        input.reason = own_word(&name, &input).map(Value::from);
+    }
     let mut event = Map::new();
     event.insert("hook_event_name".to_owned(), Value::String(name));
     let fields: [Field; 8] = [

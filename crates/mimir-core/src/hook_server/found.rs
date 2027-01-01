@@ -8,10 +8,11 @@
 //! loss: an agent in a session of tmux that no pane shows sends one with every
 //! call.
 
-use std::sync::{Mutex, PoisonError};
+use std::future::Future;
 use std::time::Instant;
 
 use mimir_proto::PaneId;
+use tokio::sync::Mutex;
 
 use crate::core::UNTOLD;
 
@@ -72,14 +73,44 @@ pub(crate) struct Losses {
 }
 
 impl Losses {
-    /// Whether the core is to be told now.
-    pub(crate) fn is_to_tell(&self) -> bool {
-        let now = Instant::now();
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        if told.is_some_and(|told| now.duration_since(told) < UNTOLD) {
-            return false;
+    /// Has the core told by `telling`, unless it was told just now. Back only
+    /// once the core has the word in its queue, whoever put it there: a hook
+    /// that hears before that could ask first (finding L6 of the review of
+    /// `c481c9e0..9d07e04f`).
+    pub(crate) async fn tell(&self, telling: impl Future<Output = ()>) {
+        let mut told = self.told.lock().await;
+        if told.is_some_and(|told| told.elapsed() < UNTOLD) {
+            return;
         }
-        *told = Some(now);
-        true
+        telling.await;
+        *told = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The production change this fails for: the second of two at once being
+    /// let go while the word of the first is still on its way, or a flood of
+    /// them being told one by one.
+    #[tokio::test]
+    async fn whoever_comes_meanwhile_waits_until_the_core_was_told() {
+        let (losses, told) = (Losses::default(), AtomicU32::new(0));
+        let slowly = || async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            told.fetch_add(1, Ordering::Relaxed);
+        };
+        let second = async {
+            losses.tell(slowly()).await;
+            told.load(Ordering::Relaxed)
+        };
+        let ((), seen) = tokio::join!(losses.tell(slowly()), second);
+        assert_eq!(seen, 1, "told before the second one is let go");
+        losses.tell(slowly()).await;
+        assert_eq!(told.load(Ordering::Relaxed), 1);
     }
 }

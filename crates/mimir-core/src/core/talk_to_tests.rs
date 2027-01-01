@@ -106,12 +106,28 @@ async fn read_until(at: &Path, is_enough: impl Fn(&str) -> bool) {
 
 impl Setup {
     async fn new() -> Self {
-        Self::with(false).await
+        Self::with(true).await
     }
 
-    /// `hooks`: with the socket of the hooks ([`Setup::socket`]).
+    /// `hooks`: with the socket of the hooks ([`Setup::socket`]). Which hooks
+    /// are set up on this machine nobody can say.
     async fn with(hooks: bool) -> Self {
+        Self::made(hooks, None).await
+    }
+
+    /// With a home whose settings file of Claude Code says this.
+    async fn with_settings(settings: &str) -> Self {
+        Self::made(true, Some(settings)).await
+    }
+
+    async fn made(hooks: bool, settings: Option<&str>) -> Self {
         let place = tempfile::tempdir().expect("a place");
+        let home = settings.map(|settings| {
+            let home = place.path().join("home");
+            std::fs::create_dir_all(home.join(".claude")).expect("a home");
+            std::fs::write(home.join(".claude/settings.json"), settings).expect("settings");
+            home
+        });
         let machine = LocalHost::new(
             "/bin/sh".into(),
             TmuxServer {
@@ -129,6 +145,7 @@ impl Setup {
         });
         let options = CoreOptions {
             hooks: bound,
+            home,
             shell: "/bin/sh".into(),
             ..CoreOptions::default()
         };
@@ -214,6 +231,23 @@ impl Setup {
         assert_eq!(answer.await.expect("an answer"), Response::Done);
         // The word that the pane took it comes back to the core behind it.
         tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    /// The turn of the agent is over, and nothing of it runs on.
+    async fn rests(&self) {
+        let event = HookEvent {
+            session_id: Some(SESSION.to_owned()),
+            reason: Some("at_rest".to_owned()),
+            ..HookEvent::named(E::Stop)
+        };
+        self.event(event).await;
+    }
+
+    /// The user's prompt, and the agent is done with it: the one thing that
+    /// ends a doubt.
+    async fn user_has_an_answer(&self) {
+        self.user_prompts().await;
+        self.rests().await;
     }
 
     /// The user's prompt: their Enter, and the event of Claude Code.
@@ -419,6 +453,7 @@ async fn the_last_look_holds_a_write_back_by_itself() {
             },
             stamp: Stamp::now(InputSource::Client),
             permit,
+            program: AgentProgram::ClaudeCode,
         };
         let (reply, answer) = tokio::sync::oneshot::channel();
         let told = Envelope::TalkWrite(write, reply);
@@ -512,37 +547,44 @@ async fn a_call_beside_it_does_not_end_the_question_of_mimirs_hook() {
     }
 }
 
-/// The user answered, and the command runs for long: text for the agent goes
-/// in again. And one the user refused is over with the next prompt. The
-/// production change this fails for: the mark outliving the answer.
+/// Seen with Claude Code 2.1.358: a line typed while the agent's own dialog
+/// stands goes into its input line, the Enter sends it off as a prompt, and the
+/// dialog stands on. So neither the Enter nor the prompt says that the question
+/// is over: the end of its call does, and of one the user refused the agent at
+/// rest. The production change this fails for: the key of the user or their
+/// prompt being taken for the answer, and the next Enter of a client for the
+/// yes; or the question outliving its call.
 #[tokio::test]
-async fn the_users_answer_ends_the_question_of_mimirs_hook() {
+async fn no_key_and_no_prompt_of_the_user_ends_the_question_of_mimirs_hook() {
     let setup = Setup::new().await;
     setup.works().await;
     setup.verdict(Verdict::ask("remote")).await;
     setup.hook(E::PreToolUse, Some("t1")).await;
     setup.hook(E::PermissionRequest, Some("t1")).await;
     assert_eq!(setup.front().await, InFront::Unknown);
-    let typed = Request::Input {
-        pane: setup.pane,
-        bytes: b"\r".to_vec(),
-    };
-    assert_eq!(setup.core.request(typed).await, Response::Done);
-    let mut front = InFront::Unknown;
-    for _ in 0..200 {
-        front = setup.front().await;
-        if front == claude() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(front, claude(), "the command runs");
+    setup.input(Stamp::now(InputSource::User), b"typed").await;
+    setup.user_prompts().await;
+    assert_eq!(setup.front().await, InFront::Unknown, "typed beside it");
+    assert!(
+        !setup.asking().await,
+        "the window says no more that it asks"
+    );
+    setup.user_prompts().await;
+    setup.hook(E::Stop, None).await;
+    assert_eq!(setup.front().await, InFront::Unknown, "a second line");
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    assert_eq!(setup.front().await, claude(), "its call is over");
 
+    // Refused: no end of it is told.
     setup.verdict(Verdict::ask("rm")).await;
     setup.hook(E::PreToolUse, Some("t2")).await;
     assert_eq!(setup.front().await, InFront::Unknown);
+    setup.rests().await;
+    assert_eq!(setup.front().await, InFront::Unknown, "older than it");
     setup.user_prompts().await;
-    assert_eq!(setup.front().await, claude(), "the next prompt");
+    assert_eq!(setup.front().await, InFront::Unknown, "the prompt alone");
+    setup.rests().await;
+    assert_eq!(setup.front().await, claude(), "the agent is done with it");
 }
 
 const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";

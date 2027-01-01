@@ -595,8 +595,10 @@ enum Envelope {
         keys: mimir_agents::AnswerKeys,
         /// It is the user's own, or has their yes.
         is_the_users: bool,
-        /// It holds an Enter.
+        /// It is an Enter of theirs that may have sent off a prompt.
         enter: bool,
+        /// And no hook of this machine will tell of it.
+        unheard: bool,
     },
     /// Lines of hooks on the host of this profile were lost to a limit:
     /// one of this pane, or lines nobody read (`None`).
@@ -651,6 +653,10 @@ enum Envelope {
     /// test.
     #[cfg(test)]
     CameBack(PaneId),
+    /// Has the core forget what it heard of a pane, as a new run has not
+    /// heard it, for a test.
+    #[cfg(test)]
+    ForgetHeard(PaneId),
     /// Whether an Enter in this pane is the user's alone, and whether a
     /// question of the hook is in the books, for a test: who is in front of a
     /// pane on a host nobody can make up.
@@ -2455,9 +2461,13 @@ async fn serve(
                 keys,
                 is_the_users,
                 enter,
+                unheard,
             }) => {
-                if is_the_users && enter {
+                if enter {
                     state.user_entered(pane);
+                }
+                if unheard {
+                    state.user_entered_unheard(pane);
                 }
                 state.answer_seen(pane, keys, is_the_users);
             }
@@ -2519,6 +2529,12 @@ async fn serve(
             }
             #[cfg(test)]
             Some(Envelope::CameBack(pane)) => state.came_back(pane, true),
+            #[cfg(test)]
+            Some(Envelope::ForgetHeard(pane)) => {
+                state.hook_states.remove(&pane);
+                state.check_counts.remove(&pane);
+                state.pane_gone(pane);
+            }
             Some(Envelope::Record {
                 site,
                 pane,
@@ -5390,7 +5406,7 @@ impl State {
         hooks::Candidates {
             host: Arc::clone(&self.host),
             claimed,
-            panes_here: claimed.is_some() && !panes.is_empty(),
+            claimed_here: claimed.is_some_and(|pane| !self.pane_hosts.contains_key(&pane)),
             panes,
         }
     }
@@ -5413,11 +5429,12 @@ impl State {
             self.adopted_marks.insert(pane, mark);
         }
         let before = self.hook_states.remove(&pane);
+        let was_kept = HookState::was_kept(before.as_ref(), event);
         let home = self.options.home.as_deref();
         if let Some(kept) = hooks::apply_from(before, event, at_ms, home, sender) {
             self.hook_states.insert(pane, kept);
         }
-        self.check_asked_over(pane, event);
+        self.check_asked_over(pane, event, was_kept);
     }
 
     /// The level of the record for panes of this site: the setting of this
@@ -5844,8 +5861,8 @@ impl State {
 
     /// What an event of a pane says of the question the checking hook made
     /// Claude Code ask.
-    fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent) {
-        self.own_question_heard(pane, event);
+    fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent, was_kept: bool) {
+        self.own_question_heard(pane, event, was_kept);
         // The next session may run in another mode.
         if event.kind == AgentEventKind::SessionEnded {
             if let Some(counts) = self.check_counts.get_mut(&pane) {
@@ -5957,11 +5974,12 @@ impl State {
             return;
         }
         let before = self.hook_states.remove(&pane).filter(HookState::is_remote);
+        let was_kept = HookState::was_kept(before.as_ref(), event);
         if let Some(kept) = hooks::apply_remote(before, event, at_ms) {
             self.hook_states.insert(pane, kept);
         }
         self.lost_lines_healed(pane, event);
-        self.check_asked_over(pane, event);
+        self.check_asked_over(pane, event, was_kept);
     }
 
     /// A pane on a host entered a session that was there already, and the
@@ -9752,6 +9770,7 @@ mod checked_calls;
 mod closed;
 mod entered;
 mod hands;
+mod hooks_here;
 mod pane_root;
 mod past_sessions;
 mod peer_inside;

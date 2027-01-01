@@ -1,7 +1,7 @@
 //! Panes in which a question of Mimir's own checking hook may stand that the
-//! core does not know of (`docs/SPEC.md`, "Der Agent fragt gerade selbst
-//! etwas"; findings M1 to M3 of the review of `43d38de9..c481c9e0`, and M1
-//! and M2 of the review of `w-sec2` before them).
+//! core does not know of, and what ends that and a question it does know of
+//! (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas"; findings M1 to M4
+//! of the review of `c481c9e0..9d07e04f`, and those of the three before it).
 //!
 //! **The rule.** After anything that makes the core unsure whether a question
 //! of Mimir's hook stands in a pane, a client's Enter to the agent of that
@@ -10,38 +10,46 @@
 //!
 //! What makes it unsure:
 //!
-//! - **A line of a hook was lost** ([`Doubt::Lost`]): turned away at a limit,
+//! - **A line of a hook was lost** ([`Why::Lost`]): turned away at a limit,
 //!   not read or not readable, from a sender nobody can place, or dropped
 //!   because the log could not be written; or the socket of the hooks is not
 //!   where the hooks look for it ([`crate::hook_server::SocketWatch`]).
 //! - **The pane came back to a session that ran before it**
-//!   ([`Doubt::CameBack`]): what stood there then is known to nobody.
-//! - **A call of a checked tool is open** ([`super::checked_calls`]). Claude
-//!   Code shows its dialog before it tells of it (seen with 2.1.358 on 1
-//!   January 2027).
-//! - **A checking hook stands on a host that cannot tell Mimir anything**
-//!   ([`SshHost::checks_unheard`]).
+//!   ([`Why::CameBack`]): what stood there then is known to nobody.
+//! - **What was known of a question is known no more** ([`Why::Unproven`]):
+//!   its session began or ended, another agent was found in the pane, or the
+//!   user pressed a key that may have answered it.
+//! - **A call of a checked tool is open** ([`super::checked_calls`]).
+//! - **Checking hooks may ask and cannot tell Mimir anything**: on a host
+//!   ([`SshHost::checks_unheard`]), or here in a run without their socket.
 //!
-//! What ends the first two is the prompt of the user's: `UserPromptSubmit` of
-//! the kept session, right after the pane took an Enter that the user pressed
-//! or said yes to ([`State::takes_a_prompt_of_the_users`]). An Enter that the
-//! agent takes for a prompt is none that a dialog took, so none stood. That
-//! event alone is no evidence: Claude Code sends it for itself whenever a
-//! subagent in the background is done, while the dialog of another one stands
-//! (seen on the same day). The end of a turn and the notice of an idle agent
-//! say nothing of subagents either.
+//! # What ends it
 //!
-//! In a pane of which no hook was ever heard no such event will come. There
-//! the Enter with the user's word ends the doubt by itself.
+//! **The agent at rest** ([`AgentEvent::at_rest`]): its turn ended and it says
+//! itself that no subagent is left, or that it sits idle. Seen with Claude Code
+//! 2.1.358 on 1 January 2027 (`docs/PROBE-RESULTS.md`): neither comes while
+//! any dialog stands. It counts for what is older than the last prompt of the
+//! user's ([`State::users_prompt`]): a program in the pane can forge the
+//! event, and not the Enter of the user.
+//!
+//! **No prompt and no Enter ends anything.** What is typed while a dialog
+//! stands goes into the input line of the agent, its Enter sends it, and the
+//! dialog stands on. Three versions of this rule took the prompt for the
+//! evidence.
+//!
+//! One exception, without evidence: where the settings of this machine hold no
+//! hook that reports ([`super::hooks_here`]) nobody will ever tell. There the
+//! Enter with the user's word ends the doubt by itself.
 //!
 //! All of it only ever has Mimir ask once more, and says nothing about who
-//! is in front: a shell at its prompt has no dialog.
+//! is in front: a shell at its prompt has no dialog, and neither has an agent
+//! that runs no hook of Mimir's ([`runs_checks`]).
 //!
 //! [`SshHost::checks_unheard`]: crate::ssh::SshHost::checks_unheard
 
 use std::time::{Duration, Instant};
 
-use mimir_proto::{AgentEvent, AgentEventKind, PaneId};
+use mimir_proto::{AgentEvent, AgentEventKind, AgentProgram, PaneId};
 
 use super::agent_state::is_checked_tool;
 use super::State;
@@ -54,16 +62,34 @@ pub(crate) const UNTOLD: Duration = Duration::from_secs(1);
 /// How long after the pane took the user's Enter the event of their prompt
 /// may come: the hook has to start, and over SSH its line has to travel. One
 /// that comes later is taken for one the agent sent for itself, and Mimir
-/// asks once more.
+/// asks once more. (One typed while the agent works comes at once as well.)
 const PROMPT_FOLLOWS: Duration = Duration::from_secs(5);
 
 /// Why a pane is in doubt.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Doubt {
-    /// Lines that may be its own were lost, last at this moment.
-    Lost(Instant),
+pub(super) enum Why {
+    /// Lines that may be its own were lost.
+    Lost,
     /// Its session ran before the pane did.
     CameBack,
+    /// A question stood, and nobody can say whether it still does.
+    Unproven,
+}
+
+/// A pane in doubt.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Doubt {
+    why: Why,
+    /// What a prompt has to be younger than to count against it. After a loss
+    /// more may be lost for a while, untold.
+    since: Instant,
+}
+
+/// Whether Mimir's checking hook can run in this agent at all.
+pub(super) fn runs_checks(program: AgentProgram) -> bool {
+    mimir_agents::adapters()
+        .iter()
+        .any(|adapter| adapter.program() == program && adapter.abilities().checks)
 }
 
 impl State {
@@ -88,15 +114,15 @@ impl State {
         if (may_check && has_open_call) || host.is_some_and(|host| host.checks_unheard()) {
             return true;
         }
-        match more.doubt.get(&pane) {
+        // The hooks of this machine ask by their own rules where they find no
+        // socket, and nobody hears of it.
+        if host.is_none() && self.hook_socket.is_none() {
+            return true;
+        }
+        match more.doubt.get(&pane).map(|doubt| doubt.why) {
             None => false,
-            Some(Doubt::Lost(_)) => true,
-            Some(Doubt::CameBack) => match host {
-                Some(host) => host.hooks_wanted() && host.may_check(),
-                // Without that socket no hook of this machine asks for
-                // Mimir.
-                None => self.hook_socket.is_some(),
-            },
+            Some(Why::Lost | Why::Unproven) => true,
+            Some(Why::CameBack) => host.is_none_or(|host| host.hooks_wanted() && host.may_check()),
         }
     }
 
@@ -109,10 +135,13 @@ impl State {
         }
     }
 
-    /// An event of the kept session, for its open calls. `users_prompt`: it
-    /// is a prompt of the user's.
-    pub(super) fn calls_heard(&mut self, pane: PaneId, event: &AgentEvent, users_prompt: bool) {
+    /// An event of the kept session, for its open calls.
+    pub(super) fn calls_heard(&mut self, pane: PaneId, event: &AgentEvent) {
         let is_marked = self.own_question_stands(pane);
+        if event.kind == AgentEventKind::AsksPermission && is_marked && !event.by_notice {
+            let calls = self.agent_more.calls.entry(pane).or_default();
+            calls.dialog_told(event.subagent.as_deref());
+        }
         let Some(calls) = self.agent_more.calls.get_mut(&pane) else {
             return;
         };
@@ -121,23 +150,25 @@ impl State {
                 calls.ended(event.call.as_deref());
             }
             AgentEventKind::SubagentEnded => calls.agent_ended(event.subagent.as_deref()),
-            // The mark takes over, where it stands.
-            AgentEventKind::AsksPermission if is_marked && !event.by_notice => {
-                calls.dialog_told(event.subagent.as_deref());
-            }
-            // Its subagents may go on into the next session (`/clear`).
-            AgentEventKind::SessionBegan | AgentEventKind::SessionEnded => calls.prompted(),
-            AgentEventKind::Prompt if users_prompt => calls.prompted(),
             _ => {}
         }
     }
 
+    /// Whether a call is open of which a question of the hook may come.
+    pub(super) fn has_open_call(&self, pane: PaneId) -> bool {
+        let calls = self.agent_more.calls.get(&pane);
+        calls.is_some_and(super::checked_calls::CheckedCalls::may_ask)
+    }
+
     /// Lines of hooks were lost that may have been about these panes.
     pub(super) fn lines_put_in_doubt(&mut self, panes: impl IntoIterator<Item = PaneId>) {
-        let now = Instant::now();
+        let doubt = Doubt {
+            why: Why::Lost,
+            since: Instant::now() + UNTOLD,
+        };
         for pane in panes {
             if self.panes.contains_key(&pane) {
-                self.agent_more.doubt.insert(pane, Doubt::Lost(now));
+                self.agent_more.doubt.insert(pane, doubt);
             }
         }
     }
@@ -169,34 +200,82 @@ impl State {
     /// A pane is about to enter a session; `ran`: it was there before.
     pub(super) fn came_back(&mut self, pane: PaneId, ran: bool) {
         if ran {
-            self.agent_more.doubt.insert(pane, Doubt::CameBack);
+            let doubt = Doubt {
+                why: Why::CameBack,
+                since: Instant::now(),
+            };
+            self.agent_more.doubt.insert(pane, doubt);
         }
+    }
+
+    /// What was known of a question in this pane is known no more: from here on
+    /// it is in doubt. `since`: when the question came. What is in doubt
+    /// already stays so for its own reason, which is the younger one.
+    pub(super) fn unproven(&mut self, pane: PaneId, since: Instant) {
+        let doubt = Doubt {
+            why: Why::Unproven,
+            since: self
+                .agent_more
+                .doubt
+                .get(&pane)
+                .map_or(since, |before| before.since.max(since)),
+        };
+        self.agent_more.doubt.insert(pane, doubt);
     }
 
     /// The pane took an Enter that the user pressed or said yes to.
     pub(super) fn user_entered(&mut self, pane: PaneId) {
-        let more = &mut self.agent_more;
-        more.entered.insert(pane, Instant::now());
-        // Nobody will tell of a prompt where no hook was ever heard.
-        if !self.hook_states.contains_key(&pane) && !self.agent_more.checked.contains(&pane) {
-            self.end_doubt(pane);
+        self.agent_more.entered.insert(pane, Instant::now());
+    }
+
+    /// The same where no hook of this machine will ever tell of a prompt.
+    pub(super) fn user_entered_unheard(&mut self, pane: PaneId) {
+        // A hook was heard meanwhile, whatever the files say.
+        if !self.hook_states.contains_key(&pane) {
+            self.end_doubt(pane, Instant::now());
         }
     }
 
-    /// The kept session took a prompt: whether it is the one the user's last
-    /// Enter sent off. One Enter is one prompt.
-    pub(super) fn takes_a_prompt_of_the_users(&mut self, pane: PaneId) -> bool {
-        let entered = self.agent_more.entered.remove(&pane);
-        entered.is_some_and(|at| at.elapsed() <= PROMPT_FOLLOWS)
+    /// Whether the pane is in doubt, and by what was heard so far nobody will
+    /// tell when that is over: then the files are asked
+    /// ([`super::hooks_here`]).
+    pub(super) fn may_never_hear(&self, pane: PaneId) -> bool {
+        self.agent_more.doubt.contains_key(&pane)
+            && !self.pane_hosts.contains_key(&pane)
+            && !self.hook_states.contains_key(&pane)
     }
 
-    /// Not right after a loss: more may be lost by then, untold.
-    pub(super) fn end_doubt(&mut self, pane: PaneId) {
-        let is_fresh = matches!(
-            self.agent_more.doubt.get(&pane),
-            Some(Doubt::Lost(last)) if last.elapsed() <= UNTOLD
-        );
-        if !is_fresh {
+    /// The kept session took a prompt. If it is the one the user's last Enter
+    /// sent off, what is older than that Enter may end when the agent is at
+    /// rest. One Enter is one prompt.
+    pub(super) fn users_prompt(&mut self, pane: PaneId, event: &AgentEvent) {
+        if event.self_made {
+            return;
+        }
+        let entered = self.agent_more.entered.remove(&pane);
+        if let Some(at) = entered.filter(|at| at.elapsed() <= PROMPT_FOLLOWS) {
+            self.agent_more.prompted.insert(pane, at);
+        }
+    }
+
+    /// The kept session says that nothing of it runs that could ask.
+    pub(super) fn agent_rests(&mut self, pane: PaneId) {
+        let Some(prompt) = self.agent_more.prompted.get(&pane).copied() else {
+            return;
+        };
+        if let Some(calls) = self.agent_more.calls.get_mut(&pane) {
+            calls.at_rest(prompt);
+        }
+        self.end_doubt(pane, prompt);
+        let asked = self.agent_more.asked_at.get(&pane);
+        if asked.is_some_and(|asked| *asked < prompt) {
+            self.own_question_is_over(pane);
+        }
+    }
+
+    fn end_doubt(&mut self, pane: PaneId, prompt: Instant) {
+        let doubt = self.agent_more.doubt.get(&pane);
+        if doubt.is_some_and(|doubt| doubt.since < prompt) {
             self.agent_more.doubt.remove(&pane);
         }
     }

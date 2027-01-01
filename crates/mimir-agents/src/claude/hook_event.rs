@@ -13,6 +13,12 @@ const ASKING_PERMISSION: &str = "permission_prompt";
 const ASKING_INPUT: [&str; 2] = ["elicitation_dialog", "agent_needs_input"];
 /// The notice that says it sits idle at its prompt.
 const IDLE: &str = "idle_prompt";
+/// What Mimir's own hook says in the place of a reason: of a `Stop`, that
+/// nothing runs on that could ask the user; of a `UserPromptSubmit`, that
+/// Claude Code sent it itself. Claude Code gives neither event a reason, and
+/// an older Mimir reads the line all the same.
+const AT_REST: &str = "at_rest";
+const SELF_MADE: &str = "self_made";
 /// The source of a `SessionStart` after the session was made shorter.
 const COMPACTED: &str = "compact";
 
@@ -93,7 +99,7 @@ pub struct HookEvent {
     pub notification_type: Option<String>,
     /// 1 to 32 of `a-z _`.
     pub source: Option<String>,
-    /// 1 to 32 of `a-z _`.
+    /// 1 to 32 of `a-z _`. Of a `Stop` and a prompt a word of Mimir's hook.
     pub reason: Option<String>,
 }
 
@@ -138,9 +144,12 @@ impl HookEvent {
             HookEventName::SubagentStop => K::SubagentEnded,
             HookEventName::PreCompact => K::HistoryShortens,
         };
+        let says = |word| self.reason.as_deref() == Some(word);
         AgentEvent {
             agent: AgentKind::ClaudeCode,
             kind,
+            at_rest: kind == K::Idle || (kind == K::TurnEnded && says(AT_REST)),
+            self_made: kind == K::Prompt && says(SELF_MADE),
             by_notice: self.name == HookEventName::Notification,
             fits_host_command: self.fits_host_command(),
             starts_subagent: self

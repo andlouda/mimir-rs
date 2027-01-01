@@ -667,8 +667,7 @@ impl Shared {
         match lost {
             None => {}
             Some(Loss::Of(pane)) => self.link.lost_local(Some(pane)).await,
-            Some(Loss::OfAny) if self.losses.is_to_tell() => self.link.lost_local(None).await,
-            Some(Loss::OfAny) => {}
+            Some(Loss::OfAny) => self.losses.tell(self.link.lost_local(None)).await,
         }
     }
 
@@ -990,7 +989,7 @@ async fn pane_and_first(
     }
     let not_proven = || match candidates.claimed {
         // It names a pane of this run, and is not seen to come from it.
-        Some(pane) if candidates.panes_here => Found::NotProven(pane),
+        Some(pane) if candidates.claimed_here => Found::NotProven(pane),
         Some(_) => Found::Nobody,
         None if all_known => Found::Nobody,
         None => Found::Unknown,

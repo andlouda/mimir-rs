@@ -22,11 +22,57 @@ impl Setup {
         assert!(self.core.envelopes.send(back).await.is_ok());
     }
 
-    /// The user's prompt on a host, by lines without ids.
-    async fn user_prompts_there(&self, session: Option<&str>) {
+    /// The user's prompt on a host, and about a minute after its answer the
+    /// notice that the agent is idle: its `Stop` does not say what runs on.
+    async fn user_has_an_answer_there(&self, session: Option<&str>) {
         self.user_enters().await;
-        self.remote_of(session, E::UserPromptSubmit, None, None)
-            .await;
+        for name in [E::UserPromptSubmit, E::Stop] {
+            self.remote_of(session, name, None, None).await;
+        }
+        assert!(self.is_the_users().await, "before the notice");
+        self.idles_there(session).await;
+    }
+
+    async fn idles_there(&self, session: Option<&str>) {
+        let event = HookEvent {
+            session_id: session.map(str::to_owned),
+            notification_type: Some("idle_prompt".to_owned()),
+            ..HookEvent::named(E::Notification)
+        };
+        let told = Envelope::RemoteHookEvent {
+            profile: HOST.to_owned(),
+            pane: self.pane,
+            mark: mark(),
+            event: event.neutral(),
+            at_ms: hook_server::now_ms(),
+        };
+        assert!(self.core.envelopes.send(told).await.is_ok());
+    }
+
+    /// The agent of this session is at rest.
+    async fn rests_in(&self, session: &str) {
+        let event = HookEvent {
+            session_id: Some(session.to_owned()),
+            reason: Some("at_rest".to_owned()),
+            ..HookEvent::named(E::Stop)
+        };
+        self.event(event).await;
+    }
+
+    /// A subagent is done, and Claude Code sends itself a prompt.
+    async fn prompts_itself(&self) {
+        let event = HookEvent {
+            session_id: Some(SESSION.to_owned()),
+            reason: Some("self_made".to_owned()),
+            ..HookEvent::named(E::UserPromptSubmit)
+        };
+        self.event(event).await;
+    }
+
+    /// As after a start of Mimir: no hook was heard of this pane.
+    async fn forget_what_was_heard(&self) {
+        let forgets = Envelope::ForgetHeard(self.pane);
+        assert!(self.core.envelopes.send(forgets).await.is_ok());
     }
 
     /// The notice of this kind, of the kept session.
@@ -50,7 +96,7 @@ impl Setup {
         self.event(event).await;
     }
 
-    async fn event(&self, event: HookEvent) {
+    pub(super) async fn event(&self, event: HookEvent) {
         let told = Envelope::HookEvent {
             pane: self.pane,
             mark: mark(),
@@ -67,15 +113,16 @@ async fn a_second() {
     tokio::time::sleep(Duration::from_millis(1_100)).await;
 }
 
-/// Finding M1, seen with Claude Code 2.1.358: with the dialog of a subagent
-/// open the agent ends its turn, another subagent is done and Claude Code sends
-/// itself a prompt, and it may say that it is idle. The production change this
-/// fails for: any of them ending a doubt, or a prompt that the user did not
-/// send off; or the prompt of the user ending none.
+/// Seen with Claude Code 2.1.358: with a dialog open the agent ends its turn,
+/// another subagent is done and Claude Code sends itself a prompt, and the
+/// prompt of the user goes in as well. What does not come is a `Stop` that says
+/// that nothing runs on. The production change this fails for: any of the
+/// others ending a doubt; that one doing so without a prompt of the user's
+/// before it, which a program in the pane cannot forge; or it ending none.
 #[tokio::test]
-async fn a_doubt_ends_with_the_prompt_of_the_user_and_with_nothing_else() {
+async fn a_doubt_ends_with_the_agent_at_rest_after_the_users_prompt_and_with_nothing_else() {
     for came_back in [false, true] {
-        let setup = Setup::with(true).await;
+        let setup = Setup::new().await;
         setup.works().await;
         assert!(!setup.is_the_users().await);
         if came_back {
@@ -89,7 +136,10 @@ async fn a_doubt_ends_with_the_prompt_of_the_user_and_with_nothing_else() {
         assert!(setup.is_the_users().await, "the end of a turn");
         setup.notice("idle_prompt").await;
         assert!(setup.is_the_users().await, "the notice of an idle agent");
+        setup.rests().await;
+        assert!(setup.is_the_users().await, "a forged rest");
         setup.hook(E::UserPromptSubmit, None).await;
+        setup.rests().await;
         assert!(setup.is_the_users().await, "a prompt nobody sent off");
         setup.hook(E::SessionStart, None).await;
         assert!(setup.is_the_users().await, "a session that begins");
@@ -98,15 +148,33 @@ async fn a_doubt_ends_with_the_prompt_of_the_user_and_with_nothing_else() {
         let client = Stamp::now(InputSource::Client);
         setup.input(client, b"\x05\x15true\r").await;
         setup.hook(E::UserPromptSubmit, None).await;
+        setup.rests().await;
         assert!(setup.is_the_users().await, "a command of a client");
-        // The user's own, with the prompt of another session behind it.
+        // Alt+Enter makes a new line and sends nothing off.
+        setup
+            .input(Stamp::now(InputSource::User), b"one\x1b\r")
+            .await;
+        setup.hook(E::UserPromptSubmit, None).await;
+        setup.rests().await;
+        assert!(setup.is_the_users().await, "a new line");
+        // The user's own, with the prompt of another session behind it that
+        // the agent started in its turn.
+        setup.works().await;
         setup.user_enters().await;
         let other = "9c1d7e2f-5a43-4f0e-9d2a-6c1e8f3b2a11";
         setup.hook_of(other, E::UserPromptSubmit, None).await;
+        setup.rests().await;
         assert!(setup.is_the_users().await, "of another session");
+        // And with the one Claude Code says it made itself.
+        setup.prompts_itself().await;
+        setup.rests().await;
+        assert!(setup.is_the_users().await, "a self-made prompt");
 
         setup.hook(E::UserPromptSubmit, None).await;
-        assert!(!setup.is_the_users().await, "the prompt of the user");
+        setup.hook(E::Stop, None).await;
+        assert!(setup.is_the_users().await, "a subagent runs on");
+        setup.rests().await;
+        assert!(!setup.is_the_users().await, "nothing runs on");
     }
 }
 
@@ -122,38 +190,230 @@ async fn the_users_yes_to_a_client_counts_as_their_enter() {
     setup.input(Stamp::agreed(), b"go on\r").await;
     assert!(setup.is_the_users().await, "the Enter alone is no evidence");
     setup.hook(E::UserPromptSubmit, None).await;
+    setup.rests().await;
     assert!(!setup.is_the_users().await);
     // One Enter is one prompt.
     setup.link().lost_local(None).await;
     a_second().await;
     setup.hook(E::UserPromptSubmit, None).await;
+    setup.rests().await;
     assert!(setup.is_the_users().await);
 }
 
-/// Finding M1, 3: where no hook was ever heard only an Enter can end the
-/// doubt, and a command that a client runs unasked at a shell prompt (one that
-/// brings the window of tmux with the dialog to the front) is such an Enter.
-/// The production change this fails for: that one counting.
-#[tokio::test]
-async fn a_command_of_a_client_ends_no_doubt_where_no_hook_was_heard() {
-    let setup = Setup::with(true).await;
-    setup.came_back().await;
-    let client = Stamp::now(InputSource::Client);
-    setup
-        .input(client, b"\x05\x15tmux select-window -t 1\r")
-        .await;
-    assert!(setup.is_the_users().await);
-    setup.user_enters().await;
-    assert!(!setup.is_the_users().await, "the user's own");
+/// A settings file with these hooks of Mimir's.
+fn settings(events: &[&str]) -> String {
+    let entry = |event: &&str| {
+        let command = match *event {
+            "PreToolUse" => "/opt/mimir/mimir-hook check",
+            _ => "/opt/mimir/mimir-hook",
+        };
+        format!(r#""{event}":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]"#)
+    };
+    let events: Vec<String> = events.iter().map(entry).collect();
+    format!(r#"{{"hooks":{{{}}}}}"#, events.join(","))
+}
 
-    let setup = Setup::with(true).await;
+/// Finding M1 of the review of `c481c9e0..9d07e04f`: two dialogs stand, Mimir
+/// is started again, the user answers the first with Enter, and the next Enter
+/// of a client is the yes to the second. That the core heard of no hook yet
+/// says nothing right after a start: every pane is like that. The production
+/// change this fails for: the Enter ending the doubt although a hook reports
+/// here, or nobody can say; or a pane in which none does never getting out of
+/// it (finding L1); or the Enter of a client counting there.
+#[tokio::test]
+async fn the_enter_alone_ends_a_doubt_only_where_the_settings_hold_no_reporting_hook() {
+    let both = settings(&["PreToolUse", "UserPromptSubmit", "Stop"]);
+    for (here, is_over) in [
+        (Some(both.as_str()), false),
+        (Some("no settings at all"), false),
+        (None, false),
+        (Some(settings(&["PreToolUse"]).as_str()), true),
+        (Some("{}"), true),
+    ] {
+        for stamp in [Stamp::now(InputSource::User), Stamp::agreed()] {
+            let setup = Setup::made(true, here).await;
+            // It checks, which says nothing of whether it reports.
+            setup.verdict(Verdict::NONE).await;
+            setup.came_back().await;
+            let client = Stamp::now(InputSource::Client);
+            setup
+                .input(client, b"\x05\x15tmux select-window -t 1\r")
+                .await;
+            assert!(setup.is_the_users().await, "{here:?}: a client's command");
+            setup.input(stamp, b"\r").await;
+            assert_eq!(setup.is_the_users().await, !is_over, "{here:?}");
+        }
+    }
+    // Until one was heard all the same.
+    let setup = Setup::with_settings("{}").await;
+    setup.works().await;
     setup.came_back().await;
-    setup.input(Stamp::agreed(), b"go on\r").await;
-    assert!(!setup.is_the_users().await, "or with their yes");
-    // Without hooks of this machine there is nothing to doubt.
+    setup.user_enters().await;
+    assert!(setup.is_the_users().await);
+    setup.user_has_an_answer().await;
+    assert!(!setup.is_the_users().await);
+}
+
+/// Finding M4: a run that could not bind the socket of the hooks. They find
+/// nobody there and ask by their own rules. The production change this fails
+/// for: nothing being in doubt where nothing can be heard.
+#[tokio::test]
+async fn a_run_without_the_socket_of_the_hooks_leaves_every_enter_to_the_user() {
+    let setup = Setup::with(false).await;
+    setup.enter_is_the_users("nobody hears the hooks").await;
+    setup.user_has_an_answer().await;
+    assert_eq!(setup.front().await, InFront::Unknown, "and nobody will");
+}
+
+/// The production change this fails for: an agent that runs no hook of
+/// Mimir's being held back by a doubt about one that does, or a write for
+/// Claude Code not being held back.
+#[tokio::test]
+async fn a_doubt_is_about_an_agent_that_runs_the_hook() {
     let setup = Setup::new().await;
     setup.came_back().await;
-    assert!(!setup.is_the_users().await);
+    for (program, is_held) in [
+        (AgentProgram::ClaudeCode, true),
+        (AgentProgram::OpenCode, false),
+        (AgentProgram::Codex, false),
+    ] {
+        assert_eq!(super::super::runs_checks(program), is_held);
+        let write = super::super::Write {
+            pane: setup.pane,
+            request: Request::Input {
+                pane: setup.pane,
+                bytes: b"x".to_vec(),
+            },
+            stamp: Stamp::now(InputSource::Client),
+            permit: TalkPermit::new(),
+            program,
+        };
+        let (reply, answer) = oneshot::channel();
+        let told = Envelope::TalkWrite(write, reply);
+        assert!(setup.core.envelopes.send(told).await.is_ok());
+        let answer = answer.await.expect("an answer");
+        assert_eq!(answer != Response::Done, is_held, "{program:?}");
+    }
+}
+
+/// Finding M2: two subagents, two dialogs, on a host whose lines name nothing;
+/// the user answers the first, its subagent is done, and Claude Code sends
+/// itself a prompt. With names the same, and after a start of Mimir. The
+/// production change this fails for: that prompt being the user's word, or the
+/// answer to one dialog counting for both.
+#[tokio::test]
+async fn the_answer_to_one_of_two_dialogs_leaves_the_other_to_the_user() {
+    for with_names in [false, true] {
+        for after_a_start in [false, true] {
+            let what = format!("names {with_names}, after a start {after_a_start}");
+            let name = |name: &'static str| with_names.then_some(name);
+            let session = if with_names { THERE } else { None };
+            let setup = Setup::new().await;
+            setup.on_host(host(true, None)).await;
+            setup
+                .remote_of(session, E::UserPromptSubmit, None, None)
+                .await;
+            for (agent, call) in [("a1", "t1"), ("a2", "t2")] {
+                for (event, call) in [
+                    (E::SubagentStart, None),
+                    (E::PreToolUse, name(call)),
+                    (E::PermissionRequest, None),
+                ] {
+                    setup.remote_of(session, event, call, name(agent)).await;
+                }
+            }
+            setup.remote_of(session, E::Stop, None, None).await;
+            if after_a_start {
+                setup.forget_what_was_heard().await;
+                setup.came_back().await;
+            }
+            assert!(setup.is_the_users().await, "{what}: both stand");
+            setup.user_enters().await;
+            setup
+                .remote_of(session, E::SubagentStop, None, name("a1"))
+                .await;
+            setup
+                .remote_of(session, E::UserPromptSubmit, None, None)
+                .await;
+            setup.remote_of(session, E::Stop, None, None).await;
+            assert!(setup.is_the_users().await, "{what}: one stands");
+            // The user types a prompt beside it, which goes in.
+            setup.user_enters().await;
+            setup
+                .remote_of(session, E::UserPromptSubmit, None, None)
+                .await;
+            setup.remote_of(session, E::Stop, None, None).await;
+            assert!(setup.is_the_users().await, "{what}: it stands on");
+            // Answered as well: by name both calls are over then. Without, or
+            // where nobody knows what stood there, the agent has to say that
+            // it is idle.
+            setup.user_enters().await;
+            setup
+                .remote_of(session, E::SubagentStop, None, name("a2"))
+                .await;
+            let is_known = with_names && !after_a_start;
+            assert_eq!(setup.is_the_users().await, !is_known, "{what}: answered");
+            setup.user_enters().await;
+            setup
+                .remote_of(session, E::UserPromptSubmit, None, None)
+                .await;
+            setup.idles_there(session).await;
+            assert!(!setup.is_the_users().await, "{what}: over");
+        }
+    }
+}
+
+/// Finding M3: a client writes `/clear` while a subagent asks, and a hook of
+/// the user's holds the two events of the session up until the dialog stands.
+/// Or a program in the pane says that a session ended, naming none. The
+/// production change this fails for: a session that begins or ends taking the
+/// question with it; or that question never ending.
+#[tokio::test]
+async fn a_session_that_begins_or_ends_leaves_the_question_to_the_user() {
+    const NEXT: &str = "9c1d7e2f-5a43-4f0e-9d2a-6c1e8f3b2a11";
+    for forged in [false, true] {
+        let setup = Setup::new().await;
+        setup.works().await;
+        setup.of_a_subagent("a1", E::SubagentStart, None).await;
+        setup.verdict(Verdict::ask("rm")).await;
+        setup.of_a_subagent("a1", E::PreToolUse, Some("t1")).await;
+        setup.of_a_subagent("a1", E::PermissionRequest, None).await;
+        if forged {
+            setup.event(HookEvent::named(E::SessionEnd)).await;
+            assert!(setup.is_the_users().await, "forged");
+            // Nor does the call of another one, named by nobody it kept.
+            setup.hook_of(NEXT, E::Stop, None).await;
+            assert!(setup.is_the_users().await, "forged, and a turn behind it");
+            continue;
+        }
+        setup.hook(E::SessionEnd, None).await;
+        assert!(setup.is_the_users().await, "ended");
+        setup.hook_of(NEXT, E::SessionStart, None).await;
+        assert!(setup.is_the_users().await, "began");
+        setup.user_enters().await;
+        setup.hook_of(NEXT, E::UserPromptSubmit, None).await;
+        setup.hook_of(NEXT, E::Stop, None).await;
+        assert!(setup.is_the_users().await, "the subagent runs on");
+        setup.rests_in(NEXT).await;
+        assert!(!setup.is_the_users().await);
+    }
+}
+
+/// The same with the question in no call the core knows, and with a session
+/// that nobody had named before: a program below the agent can send such a
+/// line. The production change this fails for: an event being asked whether it
+/// is the kept session's after it took its place.
+#[tokio::test]
+async fn a_session_nobody_knew_speaks_for_no_question() {
+    let other = "9c1d7e2f-5a43-4f0e-9d2a-6c1e8f3b2a11";
+    let setup = Setup::new().await;
+    setup.hook(E::SessionStart, None).await;
+    setup.hook_asked("rm").await;
+    setup.hook_of(other, E::Stop, None).await;
+    assert!(setup.is_the_users().await);
+    setup.hook_of(other, E::SessionStart, None).await;
+    assert!(!setup.asking().await);
+    assert!(setup.is_the_users().await, "a doubt in its place");
 }
 
 /// The same for a question the core knows of. The production change this fails
@@ -189,8 +449,16 @@ async fn a_known_question_outlives_what_the_agent_and_a_client_do() {
         .await;
     setup.hook(E::Stop, None).await;
     assert!(setup.asking().await, "a command of a client is no answer");
-    setup.user_enters().await;
-    assert!(!setup.is_the_users().await, "the answer of the user is");
+    setup.user_prompts().await;
+    setup.hook(E::Stop, None).await;
+    assert!(
+        setup.is_the_users().await,
+        "a line the user typed beside it"
+    );
+    setup.of_a_subagent("a1", E::PostToolUse, Some("t1")).await;
+    setup.of_a_subagent("a1", E::SubagentStop, None).await;
+    setup.hook(E::Stop, None).await;
+    assert!(!setup.is_the_users().await, "the end of its call is");
 }
 
 /// A local call between its beginning and the last word of the hook, and the
@@ -244,7 +512,9 @@ async fn on_a_host_every_dialog_is_the_users_without_a_check_before() {
         setup.remote(E::PermissionRequest).await;
         assert!(setup.asking().await, "{check} {seen:?}: the dialog");
         assert!(setup.is_the_users().await, "{check} {seen:?}: the dialog");
-        setup.user_prompts_there(None).await;
+        // The user refuses it, and has the agent do something else.
+        setup.user_enters().await;
+        setup.user_has_an_answer_there(None).await;
         assert!(!setup.is_the_users().await, "{check} {seen:?}: it is over");
     }
     // A host on which no hook of Mimir's checks.
@@ -299,14 +569,17 @@ async fn a_call_that_began_on_a_host_holds_the_enter_until_it_is_over() {
     setup
         .remote_of(THERE, E::PreToolUse, Some("t2"), Some("a1"))
         .await;
-    setup.user_prompts_there(THERE).await;
+    setup.user_enters().await;
+    setup
+        .remote_of(THERE, E::UserPromptSubmit, None, None)
+        .await;
     assert!(setup.is_the_users().await, "its dialog may be to come");
     setup
         .remote_of(THERE, E::SubagentStop, None, Some("a1"))
         .await;
     assert!(!setup.is_the_users().await, "the subagent is over");
 
-    // Once its dialog was told and the user answered it, it may run for long.
+    // Once its dialog was told and the user pressed Enter, it may run or stand.
     setup
         .remote_of(THERE, E::PreToolUse, Some("t3"), None)
         .await;
@@ -315,7 +588,11 @@ async fn a_call_that_began_on_a_host_holds_the_enter_until_it_is_over() {
         .await;
     assert!(setup.asking().await);
     setup.user_enters().await;
-    assert!(!setup.is_the_users().await, "answered");
+    assert!(setup.is_the_users().await, "answered, or typed beside it");
+    setup
+        .remote_of(THERE, E::PostToolUse, Some("t3"), None)
+        .await;
+    assert!(!setup.is_the_users().await, "over");
 
     let setup = Setup::new().await;
     setup.on_host(host(false, Some(false))).await;
@@ -327,7 +604,7 @@ async fn a_call_that_began_on_a_host_holds_the_enter_until_it_is_over() {
 /// production change this fails for: the calls being counted, or the user
 /// never getting out of it.
 #[tokio::test]
-async fn without_ids_a_call_holds_until_the_prompt_of_the_user() {
+async fn without_ids_a_call_holds_until_the_agent_is_at_rest() {
     let setup = Setup::new().await;
     setup.on_host(host(true, None)).await;
     setup.remote(E::UserPromptSubmit).await;
@@ -335,8 +612,9 @@ async fn without_ids_a_call_holds_until_the_prompt_of_the_user() {
     setup.remote(E::PostToolUse).await;
     setup.remote(E::Stop).await;
     setup.remote(E::UserPromptSubmit).await;
+    setup.idles_there(None).await;
     assert!(setup.is_the_users().await);
-    setup.user_prompts_there(None).await;
+    setup.user_has_an_answer_there(None).await;
     assert!(!setup.is_the_users().await);
 
     // Nor do the counts end the mark of a question, once a prompt came while
@@ -354,7 +632,7 @@ async fn without_ids_a_call_holds_until_the_prompt_of_the_user() {
 /// this fails for: nothing being in doubt then, or the doubt holding on after
 /// the next prompt of the user.
 #[tokio::test]
-async fn a_pane_that_came_back_on_a_host_is_in_doubt_until_the_users_prompt() {
+async fn a_pane_that_came_back_on_a_host_is_in_doubt_until_the_agent_is_at_rest() {
     let setup = Setup::new().await;
     setup.on_host(host(true, None)).await;
     setup.came_back().await;
@@ -364,7 +642,7 @@ async fn a_pane_that_came_back_on_a_host_is_in_doubt_until_the_users_prompt() {
         .remote_of(THERE, E::UserPromptSubmit, None, None)
         .await;
     assert!(setup.is_the_users().await, "no prompt of the user's");
-    setup.user_prompts_there(THERE).await;
+    setup.user_has_an_answer_there(THERE).await;
     assert!(!setup.is_the_users().await);
 
     // Where no hook of Mimir's checks there is nothing to doubt.
@@ -385,7 +663,9 @@ async fn a_host_whose_checking_hook_is_never_heard_leaves_every_enter_to_the_use
         let setup = Setup::new().await;
         setup.on_host(there).await;
         assert_eq!(setup.is_the_users().await, is_the_users, "{seen:?}");
-        setup.user_prompts_there(None).await;
+        setup.user_enters().await;
+        setup.remote(E::UserPromptSubmit).await;
+        setup.idles_there(None).await;
         assert_eq!(setup.is_the_users().await, is_the_users, "{seen:?}");
     }
 }
@@ -406,13 +686,15 @@ async fn lost_lines_of_a_host_put_its_panes_in_doubt() {
         assert!(!setup.is_the_users().await, "of another host");
         setup.link().lost_remote(HOST, pane, 1).await;
         assert!(setup.is_the_users().await);
-        setup.user_prompts_there(None).await;
+        setup.user_enters().await;
+        setup.remote(E::UserPromptSubmit).await;
+        setup.idles_there(None).await;
         assert!(setup.is_the_users().await, "right after the loss");
         a_second().await;
         assert!(setup.is_the_users().await, "time alone ends nothing");
         setup.remote(E::Stop).await;
         assert!(setup.is_the_users().await, "nor does the end of the turn");
-        setup.user_prompts_there(None).await;
+        setup.user_has_an_answer_there(None).await;
         assert!(!setup.is_the_users().await);
     }
 }
@@ -423,7 +705,8 @@ async fn lost_lines_of_a_host_put_its_panes_in_doubt() {
 /// without a word to the core.
 #[tokio::test]
 async fn a_full_hook_socket_here_leaves_no_enter_to_a_client() {
-    let setup = Setup::with(true).await;
+    // This agent reports nothing, and its settings say so.
+    let setup = Setup::with_settings("{}").await;
     assert_eq!(setup.front().await, claude());
     let socket = setup._place.path().join("private/hook.sock");
     let mut held = Vec::new();
@@ -439,8 +722,8 @@ async fn a_full_hook_socket_here_leaves_no_enter_to_a_client() {
     setup.enter_is_the_users("the socket is full").await;
     drop(held);
 
-    // This agent reports nothing, so no event ends it: the Enter that the
-    // pane took, which had the user's yes, does.
+    // So no event ends it: the Enter that the pane took, which had the
+    // user's yes, does.
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     setup.enter_is_the_users("time alone ends nothing").await;
     let enter = Request::Input {
@@ -631,10 +914,10 @@ async fn a_hook_socket_that_was_moved_away_leaves_no_enter_to_a_client() {
     assert_eq!(setup.front().await, InFront::Unknown, "before the proof");
     rename(&aside, setup.socket()).expect("moved back");
     a_second().await;
-    setup.user_prompts().await;
+    setup.user_has_an_answer().await;
     assert_eq!(setup.front().await, InFront::Unknown, "it was away since");
     a_second().await;
-    setup.user_prompts().await;
+    setup.user_has_an_answer().await;
     assert_eq!(setup.front().await, claude());
     let answer = setup
         .talk_while(async { rename(setup.socket(), &aside).expect("moved") })
@@ -649,10 +932,10 @@ async fn a_hook_socket_that_was_moved_away_leaves_no_enter_to_a_client() {
     assert_eq!(
         setup.front().await,
         InFront::Unknown,
-        "only a prompt ends it"
+        "only the agent at rest after a prompt ends it"
     );
     a_second().await;
-    setup.user_prompts().await;
+    setup.user_has_an_answer().await;
     assert_eq!(setup.front().await, claude());
 }
 
