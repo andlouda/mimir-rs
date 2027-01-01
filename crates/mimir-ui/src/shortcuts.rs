@@ -79,6 +79,11 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-y", "keys.ai_allow", Scope::Window),
     shortcut("ctrl-shift-n", "keys.ai_refuse", Scope::Window),
     shortcut(
+        crate::workspace::SHOW_QUESTIONS_KEYS,
+        "keys.ai_show_questions",
+        Scope::Window,
+    ),
+    shortcut(
         crate::closing::CLOSE_KEYS,
         "keys.close_message",
         Scope::Window,

@@ -83,6 +83,12 @@ pub const PERMISSION_MODES: [&str; 7] = [
 /// less answers `newer` or `unreadable`, and the hook says the call again in
 /// the next older form.
 pub const MODED_VERSION: u64 = 3;
+/// The version of a line that names its call ([`ABOUT_CALL`], beside the mark),
+/// so that the core knows of which call it still awaits the last word of a hook
+/// (finding L1 of the review of `0f95595d..bd596304`). It may name the
+/// permission mode as well. Only the Mimir of the pane gets one; one of before
+/// answers `newer`.
+pub const NAMED_VERSION: u64 = 4;
 /// The rule a core answers with to a line of a version above the ones it
 /// reads: the hook sends the call again in an older form.
 pub const NEWER: &str = "newer";
@@ -469,23 +475,41 @@ impl Call {
     /// the call runs stands beside the input of the tool, not in it, and
     /// makes the line one of [`PLACED_VERSION`].
     pub fn check_line(&self, mark: Option<&str>) -> Vec<u8> {
-        self.line(mark, true, None)
+        self.line(mark, true, None, None)
+    }
+
+    /// The same for the Mimir of the pane, with the id Claude Code gave the
+    /// call and the permission mode, if the event names one: a line of
+    /// [`NAMED_VERSION`].
+    pub fn named_check_line(
+        &self,
+        mark: Option<&str>,
+        mode: Option<&'static str>,
+        id: &str,
+    ) -> Vec<u8> {
+        self.line(mark, true, mode, Some(id))
     }
 
     /// The same with the permission mode the agent runs in, a word of
     /// [`permission_mode`]: a line of [`MODED_VERSION`].
     pub fn moded_check_line(&self, mark: Option<&str>, mode: &'static str) -> Vec<u8> {
-        self.line(mark, true, Some(mode))
+        self.line(mark, true, Some(mode), None)
     }
 
     /// The line for a core that reads version 1 only: the tool and its
     /// judged fields, nothing of where the call runs. The hook's own
     /// verdict has used that already.
     pub fn plain_check_line(&self, mark: Option<&str>) -> Vec<u8> {
-        self.line(mark, false, None)
+        self.line(mark, false, None, None)
     }
 
-    fn line(&self, mark: Option<&str>, placed: bool, mode: Option<&'static str>) -> Vec<u8> {
+    fn line(
+        &self,
+        mark: Option<&str>,
+        placed: bool,
+        mode: Option<&'static str>,
+        id: Option<&str>,
+    ) -> Vec<u8> {
         let mut input = Map::new();
         for (name, value) in self.judged() {
             input.insert(name.to_owned(), Value::String(value.to_owned()));
@@ -504,14 +528,18 @@ impl Call {
         if let (Some(mode), Some(object)) = (mode, check.as_object_mut()) {
             object.insert(PERMISSION_MODE.to_owned(), Value::from(mode));
         }
-        let version = match mode {
-            Some(_) => MODED_VERSION,
-            None if placed => PLACED_VERSION,
-            None => 1,
+        let version = match (id, mode) {
+            (Some(_), _) => NAMED_VERSION,
+            (None, Some(_)) => MODED_VERSION,
+            (None, None) if placed => PLACED_VERSION,
+            (None, None) => 1,
         };
         let mut line = json!({"v": version, "check": check});
         if let (Some(mark), Some(object)) = (mark, line.as_object_mut()) {
             object.insert("mark".to_owned(), Value::String(mark.to_owned()));
+        }
+        if let (Some(id), Some(object)) = (id, line.as_object_mut()) {
+            object.insert(ABOUT_CALL.to_owned(), Value::String(id.to_owned()));
         }
         let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
         bytes.push(b'\n');

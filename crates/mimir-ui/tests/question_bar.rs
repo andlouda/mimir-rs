@@ -28,8 +28,8 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::{DesktopNotice, DesktopNotifier};
 use mimir_ui::theme::{TextSize, PROSE_LINE};
 use mimir_ui::workspace::{
-    self, time_left_text, visible_text, Ask, FirstPanes, Workspace, ANSWER_REST, BLANK_RUN,
-    QUESTION_LINES, QUESTION_SHARE,
+    self, question_most, time_left_text, visible_text, Ask, FirstPanes, Workspace, ANSWER_REST,
+    BLANK_RUN, QUESTION_LINES,
 };
 
 /// The small window the question has to fit.
@@ -315,7 +315,7 @@ fn assert_wholly_readable(setup: &mut Setup, pixels: u32, what: &str) {
         "{what} at {pixels}: {bar:?} in {window:?}"
     );
     assert!(
-        f32::from(bar.size.height) <= f32::from(window.size.height) * QUESTION_SHARE + 1.,
+        f32::from(bar.size.height) <= question_most(f32::from(window.size.height), scale) + 1.,
         "{what} at {pixels}: the bar keeps to its share: {bar:?}"
     );
     assert!(inside(text, bar), "{what} at {pixels}: {text:?} in {bar:?}");
@@ -850,4 +850,32 @@ fn a_question_that_offers_once_alone_says_why_and_what_would_change_it(cx: &mut 
     }
     assert!(why_once::no_always(Offer::Once, false).is_none());
     assert!(why_once::no_always(Offer::Pane, false).is_none());
+}
+
+/// Every question can be hidden, one about a call of a client as well. The
+/// production change this fails for: that question having no control for it, the
+/// hiding answering it, or its time standing still while it is hidden.
+#[gpui::test]
+fn a_question_of_a_client_can_be_hidden_and_is_not_answered_by_it(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.activate_window();
+    let patience = Duration::from_secs(60);
+    let (shown, _signal) = Shown::new(patience);
+    let tool = Tool::SendEnter { pane: 1 };
+    let mut verdict = setup.ask_shown(1, tool, None, Offer::Once, shown);
+    setup.pass(ANSWER_REST);
+    setup.click("ai-question-close");
+    assert!(setup.shown("ai-question").is_none());
+    let row = setup.bounds("ai-question-hidden");
+    let window = setup.window();
+    assert!(inside(row, window), "{row:?}");
+    let show = setup.bounds("ai-question-show");
+    assert!(inside(show, row), "{show:?} in {row:?}, a narrow window");
+    setup.pass(Duration::from_secs(20));
+    setup.click("ai-question-show");
+    assert!(setup.left().unwrap() <= patience - Duration::from_secs(20));
+    assert!(verdict.try_recv().is_err(), "nobody answered");
+    setup.pass(ANSWER_REST);
+    setup.click("ai-question-refuse");
+    assert_eq!(verdict.try_recv(), Ok(Verdict::Refuse));
 }

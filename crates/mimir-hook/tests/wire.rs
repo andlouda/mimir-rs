@@ -132,8 +132,13 @@ fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
         let (_place, socket, seen) = core_of_before(refusal, b"none\n");
         assert_eq!(asked(&check(&socket, &event("ls"))), None);
         let newest = seen.recv_timeout(BOUND).expect("the line of today");
-        assert_eq!(newest["v"], 3);
+        assert_eq!(newest["v"], 4);
+        assert_eq!(newest["call"], "toolu_01ABC");
         assert_eq!(newest["check"]["permission_mode"], "default");
+        let moded = seen.recv_timeout(BOUND).expect("the line with the mode");
+        assert_eq!(moded["v"], 3);
+        assert_eq!(moded.get("call"), None);
+        assert_eq!(moded["check"]["permission_mode"], "default");
         let first = seen.recv_timeout(BOUND).expect("the line with the place");
         let second = seen.recv_timeout(BOUND).expect("the line of before");
         assert_eq!(first["v"], 2);
@@ -156,12 +161,12 @@ fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
     let (_place, socket, _seen) = core_of_before(b"ask unreadable\n", b"ask own\n");
     let reason = asked(&check(&socket, &event("make deploy"))).expect("a question");
     assert!(reason.contains("(rule own)"), "{reason}");
-    // A core that reads none of the three forms is asked three times and no
+    // A core that reads none of the four forms is asked four times and no
     // more, and its word stands.
     let (_place, socket, seen) = core_of_before(b"ask unreadable\n", b"ask unreadable\n");
     let reason = asked(&check(&socket, &event("ls"))).expect("a question");
     assert!(reason.contains("(rule unreadable)"), "{reason}");
-    for _ in 0..3 {
+    for _ in 0..4 {
         let line = seen.recv_timeout(BOUND).expect("the call once more");
         assert!(line.get("check").is_some(), "{line}");
     }
@@ -221,7 +226,6 @@ fn the_mode_of_the_agent_is_sent_as_one_word_of_the_list() {
         assert_eq!(asked(&check(&socket, &input)), None, "{case}");
         let sent = seen.recv_timeout(BOUND).expect("a line");
         assert_eq!(sent["check"]["permission_mode"], case[1], "{case}");
-        let version = if case[1].is_null() { 2 } else { 3 };
-        assert_eq!(sent["v"], version, "{case}");
+        assert_eq!(sent["v"], 4, "{case}");
     }
 }

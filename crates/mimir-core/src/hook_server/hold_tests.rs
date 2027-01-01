@@ -40,6 +40,8 @@ struct Core {
     /// The answers to such questions the core was told of, once their
     /// entries were written: the pane, the call, and yes or no.
     answers: Mutex<Vec<(PaneId, String, bool)>>,
+    /// The calls the core was told that their hook waits with.
+    holding: Mutex<Vec<(PaneId, String)>>,
     /// The calls the core was told to press no key for.
     distrusted: Mutex<Vec<(PaneId, String)>>,
 }
@@ -76,6 +78,12 @@ impl Holds for Core {
         })
     }
 
+    fn holds(&self, pane: PaneId, call: String) -> Reply<'_, ()> {
+        Box::pin(async move {
+            self.holding.lock().unwrap().push((pane, call));
+        })
+    }
+
     fn distrust(&self, pane: PaneId, call: String) -> Reply<'_, ()> {
         Box::pin(async move {
             self.distrusted.lock().unwrap().push((pane, call));
@@ -87,6 +95,12 @@ impl Holds for Core {
             self.answers.lock().unwrap().push((pane, call, yes));
         })
     }
+}
+
+/// A checker where no vault ever was. The seals of the process are those of
+/// whichever test set them first.
+fn without_a_vault() -> Checker {
+    Checker::with_seals(None, Seals::default())
 }
 
 fn bash(command: &str) -> Call {
@@ -172,7 +186,7 @@ async fn a_yes_reaches_the_hook_with_both_entries_in_the_log() {
         ends: Some(Ended::Yes(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("rm -rf build", "rm");
     let served = serve_line(&core, &checker, &line, pane(), LONG).await;
     assert!(served.held);
@@ -214,7 +228,7 @@ async fn everything_but_a_yes_reaches_the_hook_as_a_no() {
             ends: Some(ended),
             ..Core::default()
         };
-        let checker = Checker::new(None);
+        let checker = without_a_vault();
         let line = hold_line("rm -rf build", "rm");
         let served = serve_line(&core, &checker, &line, pane(), LONG).await;
         assert_eq!(served.said, said, "{ended:?}");
@@ -228,7 +242,7 @@ async fn everything_but_a_yes_reaches_the_hook_as_a_no() {
 #[tokio::test]
 async fn without_an_answer_in_time_it_is_a_no_and_the_core_hears_it() {
     let core = Core::default();
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("rm -rf build", "rm");
     let patience = Duration::from_millis(200);
     let served = serve_line(&core, &checker, &line, pane(), patience).await;
@@ -246,7 +260,7 @@ async fn a_core_that_is_gone_or_holds_nothing_is_a_no() {
             refuses: Some(why),
             ..Core::default()
         };
-        let checker = Checker::new(None);
+        let checker = without_a_vault();
         let line = hold_line("rm -rf build", "rm");
         let served = serve_line(&core, &checker, &line, pane(), LONG).await;
         assert_eq!(served.said, format!("no {why}\n"));
@@ -254,7 +268,7 @@ async fn a_core_that_is_gone_or_holds_nothing_is_a_no() {
     }
     // It took the question and then let go of it.
     let core = Core::default();
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("rm -rf build", "rm");
     let serving = serve_line(&core, &checker, &line, pane(), LONG);
     tokio::pin!(serving);
@@ -309,7 +323,7 @@ async fn what_the_core_denies_is_never_put_to_anybody() {
         ends: Some(Ended::Yes(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("cat ~/.ssh/id_ed25519", "rm");
     let served = serve_line(&core, &checker, &line, pane(), LONG).await;
     assert!(served.held);
@@ -322,7 +336,7 @@ async fn what_the_core_denies_is_never_put_to_anybody() {
 /// proven, or a line that says `hold` and is no such line, being put.
 #[tokio::test]
 async fn no_pane_and_no_line_hold_nothing() {
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("rm -rf build", "rm");
     for found in [Found::Nobody, Found::Unknown, Found::NotProven(PaneId(3))] {
         let core = Core::default();
@@ -349,7 +363,7 @@ async fn no_pane_and_no_line_hold_nothing() {
 #[tokio::test]
 async fn a_line_that_holds_nothing_is_left_to_the_other_readers() {
     let core = Core::default();
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let check = bash("rm -rf build").check_line(Some(MARK));
     for line in [
         &check[..check.len() - 1],
@@ -386,7 +400,7 @@ async fn everything_but_the_fixed_core_is_for_clients() {
             ends,
             ..Core::default()
         };
-        let checker = Checker::new(None);
+        let checker = without_a_vault();
         let line = hold_line(command, rule);
         serve_line(&core, &checker, &line, pane(), LONG).await;
         let puts = core.puts.lock().unwrap();
@@ -399,7 +413,7 @@ async fn everything_but_the_fixed_core_is_for_clients() {
         ends,
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("ls -la", "mimir_late");
     serve_line(&core, &checker, &line, pane(), LONG).await;
     assert_eq!(core.puts.lock().unwrap()[0].1, "mimir_late");
@@ -411,7 +425,7 @@ async fn everything_but_the_fixed_core_is_for_clients() {
     };
     let blind = Checker {
         blind: true,
-        ..Checker::new(None)
+        ..without_a_vault()
     };
     let line = hold_line("rm -rf build", "rm");
     serve_line(&core, &blind, &line, pane(), LONG).await;
@@ -429,7 +443,7 @@ async fn whoever_answered_hears_it_with_the_entry_and_not_before() {
         ends: Some(Ended::Yes(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("rm -rf build", "rm");
     let served = serve_line(&core, &checker, &line, pane(), LONG).await;
     assert_eq!(served.said, "yes\n");
@@ -455,7 +469,7 @@ async fn an_answer_that_is_there_counts_before_the_time() {
         ends: Some(Ended::Yes(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let line = hold_line("rm -rf build", "rm");
     for _ in 0..10 {
         let served = serve_line(&core, &checker, &line, pane(), Duration::ZERO).await;
@@ -473,7 +487,7 @@ async fn held_calls_count_against_the_rate_of_the_checks() {
         ends: Some(Ended::No(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let now = std::time::Instant::now();
     // The room of this second is taken.
     while checker.takes_one(Some(PaneId(3))) {}
@@ -496,7 +510,7 @@ async fn a_call_the_window_cannot_show_whole_is_kept_for_the_user() {
         ends: Some(Ended::No(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let plain = hold_line("rm -rf build", "rm");
     serve_line(&core, &checker, &plain, pane(), LONG).await;
     assert!(!core.puts.lock().unwrap()[0].2, "a plain rm is a client's");
@@ -548,7 +562,7 @@ async fn the_hooks_word_keeps_a_question_for_the_user_and_never_frees_one() {
         ends: Some(Ended::No(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let kept = HoldWords {
         kept: true,
         asks: false,
@@ -584,7 +598,7 @@ async fn a_call_asked_about_in_the_terminal_gets_the_same_question_and_no_yes() 
         ends: Some(Ended::Yes(Who::User)),
         ..Core::default()
     };
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let asks = HoldWords {
         kept: false,
         asks: true,
@@ -674,7 +688,7 @@ async fn a_call_asked_about_in_the_terminal_gets_the_same_question_and_no_yes() 
 #[tokio::test]
 async fn a_hook_that_is_gone_ends_its_question() {
     let core = Core::default();
-    let checker = Checker::new(None);
+    let checker = without_a_vault();
     let place = tempfile::tempdir().unwrap();
     let log = Arc::new(AuditLog::open(place.path()).unwrap());
     let (mut stream, hook) = UnixStream::pair().unwrap();

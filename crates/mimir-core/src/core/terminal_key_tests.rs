@@ -6,8 +6,6 @@
 //! failing closed: no key, and the terminal is answered by hand. Through a
 //! real core, with the panes of `talk_to_tests.rs`, whose program writes
 //! down every byte it is given.
-//!
-//! Written without having been run (`W-ASK-NOTES.txt`).
 
 use mimir_proto::HeldCall;
 
@@ -33,7 +31,7 @@ impl Setup {
             .in_terminal(call.to_owned());
         let waiting = self.link().hold(put).await.expect("a question");
         self.hook(E::PreToolUse, Some(call)).await;
-        self.hook_asked("rm").await;
+        self.hook_asked_about(call).await;
         waiting
     }
 
@@ -62,14 +60,17 @@ impl Setup {
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
 
-    /// How often this key was typed into the pane.
+    /// How often this key was typed into the pane: beside the marks of the text
+    /// it began with.
     fn typed(&self, key: char) -> usize {
-        read(&self.read).matches(key).count()
+        let read = read(&self.read);
+        let read = read.replace("\u{1b}[200~", "").replace(PASTE_ENDS, "");
+        read.matches(key).count()
     }
 
     /// How many entries say that the core pressed a key.
     fn keys_logged(&self) -> usize {
-        let Ok(files) = std::fs::read_dir(self._place.path().join("audit")) else {
+        let Ok(files) = std::fs::read_dir(self._place.path().join("audit/hooks")) else {
             return 0;
         };
         files
@@ -110,7 +111,7 @@ async fn an_answer_in_mimir_presses_its_one_key_in_the_terminal() {
     let _question = setup.asks_in_the_terminal("t1").await;
     setup.dialog_stands("t1").await;
     setup.answered_in_mimir("t1", false).await;
-    read_until(&setup.read, |read| read.contains(ESCAPE)).await;
+    read_until(&setup.read, |read| read.ends_with(ESCAPE)).await;
     assert_eq!(setup.typed(ESCAPE), 1);
     assert_eq!(setup.typed(ENTER), 0);
 }
@@ -147,7 +148,7 @@ async fn two_waiting_dialogs_get_no_key_until_one_is_left() {
     // The first is answered by hand, and the dialog of the second is told.
     setup.hook(E::PostToolUse, Some("t1")).await;
     setup.dialog_stands("t2").await;
-    read_until(&setup.read, |read| read.contains(ESCAPE)).await;
+    read_until(&setup.read, |read| read.ends_with(ESCAPE)).await;
     assert_eq!(setup.typed(ESCAPE), 1);
     assert_eq!(
         setup.typed(ENTER),

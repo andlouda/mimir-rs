@@ -19,13 +19,14 @@ use mimir_proto::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::core::{Core, CoreLink, CoreOptions, Envelope, TmuxServer, TmuxSocket};
+use crate::core::{About, Core, CoreLink, CoreOptions, Envelope, Speaker, TmuxServer, TmuxSocket};
 use crate::guard::Verdict;
 use crate::hook_server::{self, HookListener};
 use crate::host::{
     Answer, Capabilities, Host, HostError, LocalHost, PaneHooks, Session, SessionSpec,
 };
 use crate::input_latch::{InputSource, Stamp};
+use crate::lineage::ProcessId;
 use crate::pane_mark::PaneMark;
 use crate::record::RecordSite;
 use crate::remote_hooks::{plan_checked, Checking, HookSender, HostFile, HostSettings};
@@ -34,50 +35,9 @@ use crate::talk_permit::TalkPermit;
 
 const PASTE_ENDS: &str = "\u{1b}[201~";
 
-/// This machine, which says of every pane that Claude Code is in front.
-struct WithAnAgent {
-    machine: LocalHost,
-}
-
-fn claude() -> InFront {
-    InFront::Agent(AgentInFront {
-        program: AgentProgram::ClaudeCode,
-        process: 50,
-        started: 7,
-        evidence: AgentEvidence::HostSays,
-        path: None,
-    })
-}
-
-impl Host for WithAnAgent {
-    fn name(&self) -> String {
-        "with an agent".to_owned()
-    }
-
-    fn capabilities(&self) -> Answer<'_, Capabilities> {
-        self.machine.capabilities()
-    }
-
-    fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
-        self.machine.open(spec)
-    }
-
-    fn open_with_hooks(&self, spec: SessionSpec, hooks: &PaneHooks) -> Result<Session, HostError> {
-        self.machine.open_with_hooks(spec, hooks)
-    }
-
-    fn sessions(&self) -> Answer<'_, Vec<String>> {
-        Box::pin(async { Vec::new() })
-    }
-
-    fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>> {
-        self.machine.end_session(name)
-    }
-
-    fn agent_in_front(&self, _process: u32) -> Answer<'_, Result<InFront, HostError>> {
-        Box::pin(async { Ok(claude()) })
-    }
-}
+#[path = "talk_to_front.rs"]
+mod front;
+use front::{agent, claude, speaker, WithAnAgent};
 
 /// A core with a pane whose program takes pasted text and writes down all it
 /// reads.
@@ -204,7 +164,13 @@ impl Setup {
 
     /// The checking hook says that it asks nothing about this call.
     async fn hook_settled(&self, call: &str) {
-        self.link().hook_settled(self.pane, call.to_owned()).await;
+        self.hook_settled_by(call, speaker()).await;
+    }
+
+    async fn hook_settled_by(&self, call: &str, by: Speaker) {
+        self.link()
+            .hook_settled(self.pane, call.to_owned(), by)
+            .await;
     }
 
     /// A call the hook let be began.
@@ -229,8 +195,22 @@ impl Setup {
         let told = Envelope::Request(input, stamp, reply);
         assert!(self.core.envelopes.send(told).await.is_ok());
         assert_eq!(answer.await.expect("an answer"), Response::Done);
-        // The word that the pane took it comes back to the core behind it.
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        self.all_is_looked_at().await;
+    }
+
+    /// The word that a pane took something comes back to the core behind the
+    /// answer, and with it what the core looks at then: back once that is over.
+    async fn all_is_looked_at(&self) {
+        for _ in 0..1000 {
+            let (reply, answer) = oneshot::channel();
+            let asked = Envelope::AllIsLookedAt(reply);
+            assert!(self.core.envelopes.send(asked).await.is_ok());
+            if answer.await.expect("an answer") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the look never ended");
     }
 
     /// The turn of the agent is over, and nothing of it runs on.
@@ -256,12 +236,21 @@ impl Setup {
         self.hook(E::UserPromptSubmit, None).await;
     }
 
+    /// The core judged a call for a hook of before, which names none.
     async fn verdict(&self, verdict: Verdict) {
+        self.verdict_about(None, verdict).await;
+    }
+
+    async fn verdict_about(&self, call: Option<&str>, verdict: Verdict) {
         let told = Envelope::Checked {
             site: RecordSite::Local,
             pane: self.pane,
             verdict,
             mode: None,
+            about: About {
+                call: call.map(str::to_owned),
+                by: speaker(),
+            },
             at_ms: 1,
         };
         assert!(self.core.envelopes.send(told).await.is_ok());
@@ -269,13 +258,20 @@ impl Setup {
 
     /// The checking hook says that its last word on a call is a question.
     async fn hook_asked(&self, rule: &'static str) {
-        self.link().hook_asked(self.pane, rule, None).await;
+        let about = About {
+            call: None,
+            by: speaker(),
+        };
+        self.link().hook_asked(self.pane, rule, about).await;
     }
 
     /// The same, and which call it is about.
     async fn hook_asked_about(&self, call: &str) {
-        let call = Some(call.to_owned());
-        self.link().hook_asked(self.pane, "rm", call).await;
+        let about = About {
+            call: Some(call.to_owned()),
+            by: speaker(),
+        };
+        self.link().hook_asked(self.pane, "rm", about).await;
     }
 
     fn link(&self) -> CoreLink {
@@ -294,7 +290,24 @@ impl Setup {
 
     /// The same about a call of this tool.
     async fn hook_about(&self, session: &str, tool: &str, name: E, call: Option<&str>) {
-        let event = HookEvent {
+        let event = Self::named(session, tool, name, call);
+        self.event_from(agent(), event).await;
+    }
+
+    /// An event of this session from another process than the agent's.
+    async fn hook_from(
+        &self,
+        sender: Option<ProcessId>,
+        session: &str,
+        name: E,
+        call: Option<&str>,
+    ) {
+        let event = Self::named(session, "Bash", name, call);
+        self.event_from(sender, event).await;
+    }
+
+    fn named(session: &str, tool: &str, name: E, call: Option<&str>) -> HookEvent {
+        HookEvent {
             name,
             session_id: Some(session.to_owned()),
             transcript_path: None,
@@ -304,13 +317,16 @@ impl Setup {
             notification_type: None,
             source: None,
             reason: None,
-        };
+        }
+    }
+
+    async fn event_from(&self, sender: Option<ProcessId>, event: HookEvent) {
         let told = Envelope::HookEvent {
             pane: self.pane,
             mark: PaneMark::parse("0123456789abcdef0123456789abcdef").expect("a mark"),
             event: event.neutral(),
             at_ms: 1,
-            sender: None,
+            sender,
         };
         assert!(self.core.envelopes.send(told).await.is_ok());
     }
@@ -545,8 +561,11 @@ async fn a_call_beside_it_does_not_end_the_question_of_mimirs_hook() {
         setup.hook(E::PreToolUse, Some("t3")).await;
         setup.hook(E::PostToolUse, Some("t3")).await;
         let other = "5d1c2b3a-0000-4f0e-9d2a-6c1e8f3b2a10";
-        setup.hook_of(other, E::UserPromptSubmit, None).await;
-        setup.hook_of(other, E::Stop, None).await;
+        // It runs as a process of its own.
+        let started = ProcessId::of(std::os::unix::process::parent_id());
+        for name in [E::UserPromptSubmit, E::Stop] {
+            setup.hook_from(started, other, name, None).await;
+        }
         assert_eq!(setup.front().await, InFront::Unknown, "the dialog stands");
         setup.hook(E::PostToolUse, Some("t1")).await;
         assert_eq!(setup.front().await, claude());

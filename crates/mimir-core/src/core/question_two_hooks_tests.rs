@@ -6,6 +6,7 @@
 //! stricter word and asks.
 
 use super::*;
+use crate::hook_server::Placed;
 
 /// In which order the words about the call come.
 #[derive(Debug, Clone, Copy)]
@@ -144,7 +145,12 @@ async fn the_line_that_names_its_call_holds_that_call_alone() {
     let line = guard::asked_line(mark().as_str(), "rm", Some("t1"));
     let line = line.strip_suffix(b"\n").expect("a line");
     let pane = setup.pane;
-    let found = |_| async move { Found::Pane(pane) };
+    let found = |_| async move {
+        Placed {
+            found: Found::Pane(pane),
+            agent: agent(),
+        }
+    };
     let link = setup.link();
     let answer = hook_server::answer_check(line, found, &checker, None, &log, &link).await;
     assert_eq!(answer.expect("an answer").verdict, Some(Verdict::ask("rm")));

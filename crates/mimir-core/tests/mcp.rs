@@ -288,6 +288,14 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             marker: None,
             blanked: 0,
         },
+        Tool::HeldCall { pane, .. } => ServerMessage::Content {
+            id,
+            pane: *pane,
+            text: "No call is held in this pane.".into(),
+            complete: true,
+            marker: None,
+            blanked: 0,
+        },
         Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
             ServerMessage::Opened {
                 id,
@@ -1510,7 +1518,13 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
         );
         let destroys = matches!(
             *name,
-            "send_enter" | "send_key" | "close_pane" | "end_host_session" | "run_command"
+            "send_enter"
+                | "send_key"
+                | "close_pane"
+                | "end_host_session"
+                | "run_command"
+                // Its yes lets a command of another agent run.
+                | "held_call"
         );
         assert_eq!(hints["readOnlyHint"], reads_only, "{name}");
         assert_eq!(hints["destructiveHint"], destroys, "{name}");
@@ -1919,6 +1933,12 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 assert!(intro.contains("pane 3"), "{intro}");
                 assert!(intro.contains("It is complete."), "{intro}");
                 assert_eq!(shown, SCREEN.trim_end_matches('\n'));
+            }
+            "held_call" => {
+                assert_eq!(structured["pane"], 3);
+                let held = "No call is held in this pane.";
+                assert!(structured.to_string().contains(held), "{structured}");
+                assert!(text.contains(held), "{text}");
             }
             "open_pane" => {
                 // The number of the new pane, not of the one beside it.

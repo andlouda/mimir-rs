@@ -212,7 +212,11 @@ pub fn read_hold_line(line: &[u8]) -> HoldRead {
         return HoldRead::Unreadable;
     };
     match read_check_line(&check) {
-        CheckLine::Check { mark, call, mode } => HoldRead::Hold(Box::new(HoldLine {
+        // The id of a held call stands in its own member, and nowhere else.
+        CheckLine::Check { id: Some(_), .. } => HoldRead::Unreadable,
+        CheckLine::Check {
+            mark, call, mode, ..
+        } => HoldRead::Hold(Box::new(HoldLine {
             mark,
             call,
             mode,

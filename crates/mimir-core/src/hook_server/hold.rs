@@ -66,6 +66,9 @@ pub(crate) trait Holds: Sync {
     /// pane was answered in Mimir, once the entry of the answer is in the
     /// log (`crate::core::terminal_key`).
     fn answered(&self, pane: PaneId, call: String, yes: bool) -> Reply<'_, ()>;
+    /// Tells the core that the hook of this pane waits with this call and asks
+    /// nothing in the terminal (`crate::core`, `checked_calls`).
+    fn holds(&self, pane: PaneId, call: String) -> Reply<'_, ()>;
     /// Tells the core that a word of a hook on this call was not taken: no
     /// key is pressed for the call (`crate::core::terminal_key`).
     fn distrust(&self, pane: PaneId, call: String) -> Reply<'_, ()>;
@@ -82,6 +85,10 @@ impl Holds for CoreLink {
 
     fn answered(&self, pane: PaneId, call: String, yes: bool) -> Reply<'_, ()> {
         Box::pin(self.terminal_answered(pane, call, yes))
+    }
+
+    fn holds(&self, pane: PaneId, call: String) -> Reply<'_, ()> {
+        Box::pin(self.hook_holds(pane, call))
     }
 
     fn distrust(&self, pane: PaneId, call: String) -> Reply<'_, ()> {
@@ -144,6 +151,11 @@ where
         refuse(stream, log, None, profile, code, "no_pane").await;
         return true;
     };
+    // Whatever comes of it, this hook asks nothing in the terminal: a no is a
+    // denial.
+    if let (false, None, Some(call)) = (hold.asks, profile, hold.id.clone()) {
+        core.holds(pane, call).await;
+    }
     // A held call is judged like a check, and counts like one.
     if !checker.takes_one(Some(pane)) {
         // A word on a call that is not even read: whatever else was said of

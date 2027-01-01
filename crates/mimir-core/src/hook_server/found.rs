@@ -14,7 +14,8 @@ use std::time::Instant;
 use mimir_proto::PaneId;
 use tokio::sync::Mutex;
 
-use crate::core::UNTOLD;
+use crate::core::{count_for, Speaker, UNTOLD};
+use crate::lineage::ProcessId;
 
 /// Whose a line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,34 @@ pub(crate) enum Loss {
     Of(PaneId),
     /// Whose it was is not known.
     OfAny,
+}
+
+/// Whose a line about a call is, with the Claude Code whose hook sent it, where
+/// the processes of this machine show that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) found: Found,
+    pub(crate) agent: Option<ProcessId>,
+}
+
+impl From<Found> for Placed {
+    fn from(found: Found) -> Self {
+        Self { found, agent: None }
+    }
+}
+
+impl Placed {
+    /// Who said it, and how many checking entries of Mimir's that one has.
+    pub(crate) async fn speaker(self) -> Speaker {
+        let entries = match self.agent {
+            Some(agent) => count_for(agent).await,
+            None => None,
+        };
+        Speaker {
+            agent: self.agent,
+            entries,
+        }
+    }
 }
 
 impl Found {

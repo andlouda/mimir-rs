@@ -6,13 +6,19 @@
 
 use super::*;
 
-/// Two Claude Code processes in one pane.
-const FIRST: Option<u32> = Some(50);
-const SECOND: Option<u32> = Some(60);
+/// A second Claude Code process in the pane of [`agent`].
+pub(super) fn second() -> Option<ProcessId> {
+    ProcessId::of(std::os::unix::process::parent_id())
+}
 
 impl Setup {
     /// An event of the session that is kept, from this process.
-    async fn process_says(&self, sender: Option<u32>, name: E, reason: Option<&str>) {
+    pub(super) async fn process_says(
+        &self,
+        sender: Option<ProcessId>,
+        name: E,
+        reason: Option<&str>,
+    ) {
         let event = HookEvent {
             session_id: Some(SESSION.to_owned()),
             reason: reason.map(str::to_owned),
@@ -37,19 +43,19 @@ impl Setup {
 async fn the_rest_of_another_process_with_the_same_session_ends_nothing() {
     let setup = Setup::new().await;
     setup.verdict(Verdict::NONE).await;
-    setup.process_says(FIRST, E::SessionStart, None).await;
+    setup.process_says(agent(), E::SessionStart, None).await;
     setup.came_back().await;
     setup.hook(E::PreToolUse, Some("t1")).await;
     setup.user_enters().await;
-    setup.process_says(FIRST, E::UserPromptSubmit, None).await;
+    setup.process_says(agent(), E::UserPromptSubmit, None).await;
     for name in [E::SessionStart, E::UserPromptSubmit] {
-        setup.process_says(SECOND, name, None).await;
+        setup.process_says(second(), name, None).await;
     }
-    for sender in [SECOND, None] {
+    for sender in [second(), None] {
         setup.process_says(sender, E::Stop, Some("at_rest")).await;
         assert!(setup.is_the_users().await, "{sender:?}");
     }
-    setup.process_says(FIRST, E::Stop, Some("at_rest")).await;
+    setup.process_says(agent(), E::Stop, Some("at_rest")).await;
     assert!(!setup.is_the_users().await);
 }
 
@@ -244,12 +250,6 @@ async fn an_enter_ends_no_doubt_in_a_pane_whose_hooks_were_heard() {
         }
         setup.came_back().await;
         setup.user_enters().await;
-        for _ in 0..50 {
-            if !setup.is_the_users().await {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
         assert_eq!(setup.is_the_users().await, was_heard);
     }
 }

@@ -52,6 +52,8 @@ use mimir_proto::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 
+use super::hooks_here;
+use super::question_doubt::runs_checks;
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
 use crate::agent_front;
@@ -169,6 +171,7 @@ impl State {
         // Whom what may stand there holds up: who sits in front is said later.
         let held = AgentProgram::ALL.map(|program| (program, self.holds_back(pane, program)));
         let mut all_held = false;
+        let mut silently = false;
         let back = self.back.clone();
         tokio::spawn(async move {
             let response = match asked {
@@ -179,7 +182,16 @@ impl State {
                     all_held = !is_heard;
                     front
                 }
-                Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
+                Some((host, root)) => {
+                    // And a checking hook whose program is gone has Claude Code
+                    // ask, and nobody tells (finding M1 of the review of
+                    // `0f95595d..bd596304`).
+                    let silent = hooks_here::may_ask_in_silence(host.as_ref(), root.clone());
+                    let front = agent_front::answer(host.as_ref(), root);
+                    let (front, is_silent) = tokio::join!(front, silent);
+                    silently = is_silent;
+                    front
+                }
                 None => Response::AgentInFront {
                     front: InFront::Unknown,
                 },
@@ -189,9 +201,14 @@ impl State {
                 // hook.
                 Response::AgentInFront {
                     front: InFront::Agent(agent),
-                } if all_held || held.contains(&(agent.program, true)) => Response::AgentInFront {
-                    front: InFront::Unknown,
-                },
+                } if all_held
+                    || (silently && runs_checks(agent.program))
+                    || held.contains(&(agent.program, true)) =>
+                {
+                    Response::AgentInFront {
+                        front: InFront::Unknown,
+                    }
+                }
                 other => other,
             };
             let _ = reply.send(response);

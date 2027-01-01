@@ -584,6 +584,11 @@ const ALL: &[Trigger] = &[
         &["keys.ai_refuse"],
         Parity::Exception(Reason::ClientQuestion),
     ),
+    shown(
+        "workspace::ShowQuestions",
+        &["keys.ai_show_questions"],
+        Parity::Exception(Reason::ClientQuestion),
+    ),
     // Hides words at the user's screen and changes nothing they stand for.
     shown("message::CloseMessage", &["keys.close_message"], HAND),
     shown("workspace::Pane1", &["keys.pane_by_digit"], FOCUS),
@@ -748,6 +753,15 @@ const ALL: &[Trigger] = &[
     // Bars in the window.
     entry(
         "click:question-bar.answer",
+        Parity::Exception(Reason::ClientQuestion),
+    ),
+    // Hides the question or brings it back: nothing is answered.
+    entry(
+        "click:question-bar.hide",
+        Parity::Exception(Reason::ClientQuestion),
+    ),
+    entry(
+        "click:question-bar.show",
         Parity::Exception(Reason::ClientQuestion),
     ),
     entry("click:tmux-offer", Parity::Exception(Reason::RootOnHost)),

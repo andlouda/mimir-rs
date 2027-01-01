@@ -42,7 +42,7 @@ use gpui::{
     Window,
 };
 
-use super::{AllowAi, RefuseAi, Workspace};
+use super::{AllowAi, RefuseAi, ShowQuestions, Workspace};
 use crate::agent_panel::cleaned;
 use crate::ai_page::as_asked;
 use crate::desktop_notice::question_notice;
@@ -234,8 +234,7 @@ pub(super) struct Question {
     /// It asks about a call of an agent that Mimir's checking hook holds,
     /// and about no call of an AI client (`held_calls`): what it says of it.
     held: Option<HeldWords>,
-    /// The user closed it without an answer (only a question about a held
-    /// call can be closed). It stands behind every question that is not
+    /// The user closed it without an answer. It stands behind every question that is not
     /// hidden, answers nothing, and comes back by the row that counts the
     /// hidden ones.
     hidden: bool,
@@ -369,10 +368,32 @@ impl Responder {
 
 pub use crate::answer_rest::ANSWER_REST;
 
-/// The most of the window's height the bar with a question takes.
-pub const QUESTION_SHARE: f32 = 0.9;
+/// The most of the window's height the bar with a question takes: the panes
+/// keep the other half, and the text scrolls (`docs/SPEC.md`, "Keine Rückfrage
+/// von Mimir hält die App an").
+pub const QUESTION_SHARE: f32 = 0.5;
+/// What it may take all the same in a window so low that half of it holds
+/// neither the text nor the answers, at the usual size of the text.
+const QUESTION_ROOM: f32 = 260.;
+/// The most of the window's height it takes even then.
+const QUESTION_SHARE_LOW: f32 = 0.9;
+/// The keys that bring the hidden questions back.
+pub const SHOW_QUESTIONS_KEYS: &str = "ctrl-shift-alt-j";
 /// How many lines of the question the answers always leave in view.
 pub const QUESTION_LINES: f32 = 2.;
+
+/// How high the bar with a question may be in a window of this height, with a
+/// text of this scale.
+pub fn question_most(height: f32, scale: f32) -> f32 {
+    let low = (QUESTION_ROOM * scale).min(height * QUESTION_SHARE_LOW);
+    (height * QUESTION_SHARE).max(low)
+}
+
+/// The same in this window.
+pub(super) fn question_room(window: &Window) -> Pixels {
+    let height = f32::from(window.viewport_size().height);
+    px(question_most(height, theme::scale(window)))
+}
 
 /// How long the user has left to answer, as the bar says it.
 /// In whole seconds, rounded up: "0 s" only once the time is up.
@@ -796,15 +817,14 @@ impl Workspace {
     }
 
     /// The user closes the question `id` without an answer (`docs/SPEC.md`,
-    /// "Die Frage lässt sich schließen"). Only a question about a held call
-    /// can be closed, and only the one that stands at the front. Nothing is
-    /// answered: it goes behind the others, and the row that counts the
+    /// "Die Frage lässt sich schließen"): the one that stands at the front.
+    /// Nothing is answered, and its time goes on: it goes behind the others, and the row that counts the
     /// hidden ones brings it back.
     fn hide_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let closable = self
             .questions
             .front()
-            .is_some_and(|first| first.id == id && first.held.is_some() && !first.hidden);
+            .is_some_and(|first| first.id == id && !first.hidden);
         if !closable {
             return;
         }
@@ -859,6 +879,37 @@ impl Workspace {
         if let Some(first) = self.questions.front_mut() {
             first.unchanged = None;
             first.read_on = None;
+        }
+    }
+
+    /// Whether a question asks the user something now: one that is not hidden.
+    pub(super) fn question_asks(&self) -> bool {
+        self.questions.iter().any(|question| !question.hidden)
+    }
+
+    /// Hides the question that stands at the front. `false` where none does.
+    pub(super) fn hide_front_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let front = self.questions.front().filter(|first| !first.hidden);
+        let Some(id) = front.map(|first| first.id) else {
+            return false;
+        };
+        self.hide_question(id, window, cx);
+        true
+    }
+
+    /// The key for "show".
+    pub(super) fn show_questions(
+        &mut self,
+        _: &ShowQuestions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hidden_questions() > 0 {
+            self.show_hidden_questions(window, cx);
         }
     }
 
@@ -1405,12 +1456,20 @@ impl Workspace {
     fn held_parts(&self, first: &Question, held: &HeldWords) -> Vec<Part> {
         let tool = &first.question.tool;
         let pane = tool.pane().map(|pane| pane.to_string()).unwrap_or_default();
-        let mut text = t!(
-            "question.held",
-            pane = pane,
-            tool = as_asked(&held.tool),
-            rule = as_asked(&held.rule)
-        )
+        let (tool_name, rule) = (as_asked(&held.tool), as_asked(&held.rule));
+        // Where the terminal asks as well nothing is held: only that question
+        // is in its place here.
+        let in_terminal = held.terminal || held.by_hand;
+        let mut text = if in_terminal {
+            t!(
+                "question.held_asked",
+                pane = pane,
+                tool = tool_name,
+                rule = rule
+            )
+        } else {
+            t!("question.held", pane = pane, tool = tool_name, rule = rule)
+        }
         .into_owned();
         text.push(' ');
         // Isolated since the question came: the core keeps it for the user
@@ -1423,8 +1482,10 @@ impl Workspace {
         } else {
             t!("question.held_clients_too")
         });
-        text.push(' ');
-        text.push_str(&t!("question.held_no_answer"));
+        if !in_terminal {
+            text.push(' ');
+            text.push_str(&t!("question.held_no_answer"));
+        }
         // The same question stands in the terminal: what an answer here
         // does there, or that it has to be answered there by hand.
         if held.by_hand {
@@ -1608,7 +1669,7 @@ impl Workspace {
     }
 
     /// The row in the place of the bar while every question that is left is
-    /// hidden: how many held calls wait, and the one control that brings
+    /// hidden: how many wait, and the one control that brings
     /// them back. Fixed words only.
     fn hidden_row(&self, cx: &mut Context<Self>) -> Div {
         let count = self.hidden_questions();
@@ -1620,13 +1681,14 @@ impl Workspace {
             .border_1()
             .border_color(rgb(theme::LINE))
             .hover(|style| style.bg(rgb(theme::LINE)))
-            .child(t!("question.held_show").into_owned())
+            .child(t!("question.show").into_owned())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.show_hidden_questions(window, cx)),
             );
         div()
             .debug_selector(|| "ai-question-hidden".into())
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1641,7 +1703,13 @@ impl Workspace {
             .font_family(theme::PROSE_FONT)
             .text_size(theme::m(theme::PROSE_SIZE))
             .line_height(theme::m(theme::PROSE_LINE))
-            .child(t!("question.held_hidden", count = count).into_owned())
+            // The words give way in a narrow window, the control never.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(t!("question.hidden", count = count).into_owned()),
+            )
             .child(show)
     }
 
@@ -1650,7 +1718,7 @@ impl Workspace {
     /// The user has to be able to read the whole question before a yes, in
     /// any window and at any text size: the text stands above the answers,
     /// which wrap into further rows; the bar is at most
-    /// [`QUESTION_SHARE`] of the window high, and the text scrolls in it to
+    /// [`question_room`] high, and the text scrolls in it to
     /// its last character. The answers get no more room than leaves
     /// [`QUESTION_LINES`] lines to the text, and scroll themselves beyond
     /// that. The buttons carry fixed words only: what a client brings into
@@ -1720,19 +1788,17 @@ impl Workspace {
             t!("question.refuse").into_owned(),
             Verdict::Refuse,
         );
-        // A question about a held call can be closed: it is hidden, nothing
-        // is answered, and it stays within reach (`hide_question`).
-        let close = first.held.is_some().then(|| {
-            answer(
-                "ai-question-close",
-                t!("question.held_close").into_owned(),
-                theme::TEXT,
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| this.hide_question(id, window, cx)),
-            )
-        });
+        // Every question can be closed: it is hidden, nothing is answered,
+        // and it stays within reach (`hide_question`).
+        let close = answer(
+            "ai-question-close",
+            t!("question.hide").into_owned(),
+            theme::TEXT,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| this.hide_question(id, window, cx)),
+        );
         // Why the yes is not possible yet stands where the yes will be. Its
         // words keep their room afterwards, not to be seen: no button moves
         // under the pointer when the end of the text comes into view.
@@ -1837,7 +1903,7 @@ impl Workspace {
         // The heights, from the size of the window and the text size, at
         // every frame: the bar, and what of it the answers may have.
         let rem = window.rem_size();
-        let room = window.viewport_size().height * QUESTION_SHARE;
+        let room = question_room(window);
         let kept_for_text = theme::m(theme::PROSE_LINE * QUESTION_LINES).to_pixels(rem);
         // Padding above and below, the gap between text and answers, and
         // the line along the top.
@@ -1848,8 +1914,9 @@ impl Workspace {
         let question = div()
             .id(("ai-question-text", id))
             .debug_selector(|| "ai-question-text".into())
+            .flex_1()
+            .min_w_0()
             .min_h_0()
-            .flex_shrink(1.)
             .overflow_y_scroll()
             .track_scroll(&first.scroll)
             .child(
@@ -1902,7 +1969,6 @@ impl Workspace {
             .items_center()
             .gap(theme::m(theme::PAD_SMALL))
             .children(time)
-            .children(close)
             .child(refuse)
             .children(always)
             .children(for_pane)
@@ -1914,6 +1980,9 @@ impl Workspace {
         Some(
             div()
                 .debug_selector(|| "ai-question".into())
+                // A click in the bar leaves the keyboard where the user has
+                // it: in the pane they type into.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .flex_shrink_0()
                 .max_h(room)
                 .flex()
@@ -1928,7 +1997,17 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(question)
+                // The control that hides it stands where every message has
+                // its own, and takes no room from the answers.
+                .child(
+                    div()
+                        .min_h_0()
+                        .flex_shrink(1.)
+                        .flex()
+                        .gap(theme::m(theme::PAD_SMALL))
+                        .child(question)
+                        .child(close.self_start()),
+                )
                 .child(answers)
                 // Behind the text: it is measured when the text is.
                 .child(measure),

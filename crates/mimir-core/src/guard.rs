@@ -60,8 +60,8 @@ pub use mimir_judge::call::{
     judged_fields, reason, settled_line, verdict, verdict_only_bar, Call, Decision, Held, Verdict,
     ABOUT_CALL, ASKED, DIRECTORY, HELD_WHYS, HOLD, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS,
     HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE, HOME, HOOKS_FOLLOW_AUTO_MODE,
-    MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE,
-    PLACED_VERSION, RULES, SETTLED, TOOLS,
+    MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NAMED_VERSION, NEWER,
+    PERMISSION_MODE, PLACED_VERSION, RULES, SETTLED, TOOLS,
 };
 
 mod holding;
@@ -279,20 +279,25 @@ pub enum CheckLine {
         mark: Option<PaneMark>,
         call: Call,
         mode: Option<PermissionMode>,
+        /// What Claude Code calls the call, in the one form ([`is_call_id`]).
+        /// `None` from a hook of before, and from the scripts of a host.
+        id: Option<String>,
     },
     /// A check that is not exactly as the hook sends one: the answer.
     Unreadable(Verdict),
 }
 
 /// Reads a line (without its line break) as a check. Strict: the version
-/// 1, [`PLACED_VERSION`] or [`MODED_VERSION`], at most a mark besides, the tool one of
+/// 1, [`PLACED_VERSION`], [`MODED_VERSION`] or [`NAMED_VERSION`], at most a mark
+/// besides, the tool one of
 /// [`TOOLS`], its input an object of only its judged fields, each a string
 /// without a NUL, Bash with its command, and at most where the call runs
 /// besides: its working directory (`cwd`, an absolute path; finding R3 of
 /// the seventh review) and the homes of its user (`home`, a list of one or
 /// two absolute paths; finding J4 of the review of 24 December 2026). A line
-/// of [`MODED_VERSION`], and no other, names the permission mode of the
-/// agent, a word of [`PermissionMode`].
+/// of [`MODED_VERSION`] names the permission mode of the agent, a word of
+/// [`PermissionMode`]; one of [`NAMED_VERSION`] the id of the call, and the
+/// mode if there is one; no other line names either.
 /// Anything else that names `check` is [`Verdict::ask`] with `unreadable`;
 /// a version above the ones read here with [`NEWER`], so that a newer hook
 /// can say it again in an older form; a line longer than
@@ -312,12 +317,16 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
     if line.len() > MAX_CHECK_LINE {
         return CheckLine::Unreadable(Verdict::ask("too_long"));
     }
-    let moded = match fields.remove("v").and_then(|v| v.as_u64()) {
-        Some(1 | PLACED_VERSION) => false,
-        Some(MODED_VERSION) => true,
-        Some(version) if version > MODED_VERSION => {
+    let version = match fields.remove("v").and_then(|v| v.as_u64()) {
+        Some(version @ 1..=NAMED_VERSION) => version,
+        Some(version) if version > NAMED_VERSION => {
             return CheckLine::Unreadable(Verdict::ask(NEWER));
         }
+        _ => return unreadable,
+    };
+    let id = match fields.remove(ABOUT_CALL) {
+        Some(Value::String(id)) if version == NAMED_VERSION && is_call_id(&id) => Some(id),
+        None if version != NAMED_VERSION => None,
         _ => return unreadable,
     };
     let mark = match fields.remove("mark") {
@@ -363,15 +372,15 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         Some(_) => return unreadable,
         None => Vec::new(),
     };
-    let mode = if moded {
-        let said = check.remove(PERMISSION_MODE);
-        let mode = said.as_ref().and_then(Value::as_str);
-        match mode.and_then(PermissionMode::from_word) {
+    let may_name = version == MODED_VERSION || version == NAMED_VERSION;
+    let said = may_name.then(|| check.remove(PERMISSION_MODE)).flatten();
+    let mode = match said {
+        Some(said) => match said.as_str().and_then(PermissionMode::from_word) {
             Some(mode) => Some(mode),
             None => return unreadable,
-        }
-    } else {
-        None
+        },
+        None if version == MODED_VERSION => return unreadable,
+        None => None,
     };
     if !check.is_empty() {
         return unreadable;
@@ -404,6 +413,7 @@ pub fn read_check_line(line: &[u8]) -> CheckLine {
         .in_directory(directory.as_deref())
         .at_homes(homes.iter().map(String::as_str)),
         mode,
+        id,
     }
 }
 

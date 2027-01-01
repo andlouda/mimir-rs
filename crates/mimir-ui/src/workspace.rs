@@ -124,7 +124,8 @@ pub use agent::{
 };
 
 pub use access::{
-    time_left_text, visible_text, Ask, ANSWER_REST, BLANK_RUN, QUESTION_LINES, QUESTION_SHARE,
+    question_most, time_left_text, visible_text, Ask, ANSWER_REST, BLANK_RUN, QUESTION_LINES,
+    QUESTION_SHARE, SHOW_QUESTIONS_KEYS,
 };
 pub(crate) use auto_mode::vault_lock_words;
 pub use branch::BRANCHES_EVERY;
@@ -181,6 +182,8 @@ actions!(
         AllowAi,
         /// Says no to what an AI client asks to do.
         RefuseAi,
+        /// Brings the questions back that the user has hidden.
+        ShowQuestions,
         /// Give the keyboard to the pane with this digit in the sidebar.
         Pane1,
         Pane2,
@@ -313,6 +316,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
+        KeyBinding::new(SHOW_QUESTIONS_KEYS, ShowQuestions, Some(KEY_CONTEXT)),
         crate::closing::key(KEY_CONTEXT),
         // With Shift a digit key arrives on Linux as the sign above the
         // digit; `digit_of_shifted_key` takes care of that. Alt and a digit
@@ -8814,6 +8818,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))
+            .on_action(cx.listener(Self::show_questions))
             .on_action(cx.listener(Self::close_message))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
             .on_action(cx.listener(|this, _: &Pane2, window, cx| this.go_to_digit(2, window, cx)))

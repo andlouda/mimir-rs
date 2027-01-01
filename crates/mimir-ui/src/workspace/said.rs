@@ -252,23 +252,26 @@ impl Workspace {
     pub(super) fn close_message(
         &mut self,
         _: &CloseMessage,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some((kind, words)) = self.said().into_iter().next() {
             self.close_said(kind, &words, cx);
-        } else if !self.leave_first_bar(cx) {
+        } else if !self.leave_first_bar(window, cx) {
             self.close_pane_message(cx);
         }
     }
 
     /// "No" or "later" to the bar that stands first, in the order the window
-    /// draws them. `false` if none stands.
-    fn leave_first_bar(&mut self, cx: &mut Context<Self>) -> bool {
+    /// draws them. `false` if none stands. A question of the bar of questions
+    /// is hidden, which answers nothing; the two bars beside it go before it:
+    /// while one of them stands, the keys that answer the question rest.
+    fn leave_first_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.lift_asked().is_some() {
             self.drop_lift(cx);
         } else if self.preset_question().is_some() {
             self.drop_preset_question(cx);
+        } else if self.hide_front_question(window, cx) {
         } else if self.tmux_offer().is_some() {
             self.decline_tmux_offer(cx);
         } else if self.keygen_retry.is_some() {

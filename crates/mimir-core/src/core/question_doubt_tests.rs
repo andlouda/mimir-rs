@@ -120,7 +120,7 @@ impl Setup {
             mark: mark(),
             event: event.neutral(),
             at_ms: hook_server::now_ms(),
-            sender: None,
+            sender: agent(),
         };
         assert!(self.core.envelopes.send(told).await.is_ok());
     }
@@ -562,7 +562,7 @@ async fn the_line_of_the_hook_sets_the_mark_and_is_logged_once() {
     let line = line.strip_suffix(b"\n").expect("a line");
     for round in 0..2 {
         let pane = setup.pane;
-        let found = |_| async move { Found::Pane(pane) };
+        let found = |_| async move { Found::Pane(pane).into() };
         let answer =
             hook_server::answer_check(line, found, &checker, None, &log, &setup.link()).await;
         let answer = answer.expect("an answer");

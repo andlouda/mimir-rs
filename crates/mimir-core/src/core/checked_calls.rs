@@ -10,16 +10,21 @@
 //! one beside it ([`crate::hooks::calls`]) is for what the window shows, and a
 //! prompt empties it. What ends a call here:
 //!
-//! - the end of that very call, by its id, or of the subagent that made it;
-//! - on this machine the last word of the hook: it asks nothing about this
-//!   call ([`CheckedCalls::settled`]). The scripts on a host say no such
-//!   word. **Unless any hook asked about it**: two may check the same call
+//! - the end of that very call, by its id, of the subagent that made it, or of
+//!   the process that made it: a dialog goes with its program;
+//! - on this machine the last words of the hooks: **as many as checking entries
+//!   stand in the settings of that Claude Code**, each saying that it asks
+//!   nothing about this call ([`CheckedCalls::settled`]). One that never spoke
+//!   may have had the shell around it ask: its program is gone, it was ended, or
+//!   it did not reach the core (findings M1 and L1 of the review of
+//!   `0f95595d..bd596304`). Where nobody can say how many stand there, no word
+//!   counts. The scripts on a host say no such word.
+//!   **Unless any hook asked about it**: two may check the same call
 //!   and not agree (two Mimirs, two versions, one too slow), and Claude Code
 //!   takes the stricter word. In whichever order the two come, "asked" wins
 //!   ([`CheckedCalls::asked`]; finding M1 of the review of
 //!   `9d07e04f..0f95595d`). Where a question came that names no call, every
-//!   call may be the one, and no such word counts. Nor while fewer last words
-//!   came than calls were judged: one of the hooks may have been ended;
+//!   call may be the one, and no such word counts;
 //! - the agent at rest, after a prompt of the user's that is younger than the
 //!   call ([`super::question_doubt`]).
 //!
@@ -28,11 +33,41 @@
 //! on 1 January 2027, the agent's own dialog as well as that of a subagent).
 //! What cannot be told apart stays open: Mimir then asks once more.
 
-use std::collections::VecDeque;
 use std::time::Instant;
 
-/// The most calls, and the most words of the hook, that are kept of a pane.
+use crate::lineage::ProcessId;
+
+/// The most calls that are kept of a pane.
 const MOST: usize = 64;
+
+/// Who said something of a call, as far as the processes show it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Speaker {
+    /// The Claude Code whose hook it was; `None` where nobody can say.
+    pub(crate) agent: Option<ProcessId>,
+    /// How many checking entries of Mimir's stand in the settings that one
+    /// takes its hooks from ([`super::checking_entries`]); `None` where nobody
+    /// can say.
+    pub(crate) entries: Option<u32>,
+}
+
+/// Which call a line of a hook is about, and who said it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct About {
+    /// What Claude Code calls the call; `None` from a hook of before.
+    pub(crate) call: Option<String>,
+    pub(crate) by: Speaker,
+}
+
+/// Whose call it is, by the processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    /// Nobody has said anything of it yet.
+    Unheard,
+    One(ProcessId),
+    /// Two said different things, or one cannot be told.
+    Unknown,
+}
 
 #[derive(Debug)]
 struct Call {
@@ -40,17 +75,28 @@ struct Call {
     id: Option<String>,
     /// The subagent that made it; `None` for the agent itself.
     agent: Option<String>,
+    /// The Claude Code that made it.
+    maker: Maker,
     /// Its beginning was told, and with it who made it. Not yet, where the
     /// word of a hook was quicker.
     begun: bool,
     /// Mimir's hook was known to check, or may have, when it began: what the
     /// settings say later takes no dialog away that stands.
     checked: bool,
-    /// A hook of this machine said that it asks nothing about it.
-    settled: bool,
+    /// How often the core judged it for a hook that named it.
+    judged: u32,
+    /// How many hooks said as their last word that they ask nothing about it.
+    settled: u32,
+    /// How many such words it takes: the most entries that were seen to stand.
+    needed: u32,
+    /// Nobody could say how many it takes.
+    uncounted: bool,
     /// A hook of Mimir's asks the user about it, or may be the one that does.
     /// Nothing takes that back but the end of the call.
     asked: bool,
+    /// Its hook has the question put in the window of Mimir and asks nothing
+    /// in the terminal.
+    held: bool,
     /// A dialog that may be about it was told.
     told: bool,
     /// When the core heard of it.
@@ -58,14 +104,56 @@ struct Call {
 }
 
 impl Call {
+    fn of(id: Option<&str>) -> Self {
+        Self {
+            id: id.map(str::to_owned),
+            agent: None,
+            maker: Maker::Unheard,
+            begun: false,
+            checked: true,
+            judged: 0,
+            settled: 0,
+            needed: 1,
+            uncounted: false,
+            asked: false,
+            held: false,
+            told: false,
+            since: Instant::now(),
+        }
+    }
+
     /// Whether nothing says yet that no question of the hook comes of it.
     fn is_open(&self) -> bool {
-        self.asked || !self.settled
+        self.asked || self.uncounted || self.settled < self.needed.max(self.judged)
+    }
+
+    /// Whether anything but "I ask nothing" is known of it.
+    fn is_there(&self) -> bool {
+        self.begun || self.asked
     }
 
     /// Whether this agent may have made it.
     fn may_be_of(&self, agent: Option<&str>) -> bool {
         !self.begun || self.agent.as_deref() == agent
+    }
+
+    fn is_heard_of(&mut self, agent: Option<ProcessId>) {
+        self.maker = match (self.maker, agent) {
+            (Maker::Unheard, Some(agent)) => Maker::One(agent),
+            (Maker::One(known), Some(agent)) if known == agent => Maker::One(known),
+            _ => Maker::Unknown,
+        };
+    }
+
+    /// Takes a word of a hook. Whether its judgement was one that named the
+    /// call, or there was none: then nothing is known of a judgement without a
+    /// name.
+    fn word_came(&mut self, by: Speaker) {
+        self.is_heard_of(by.agent);
+        match by.entries {
+            Some(entries) => self.needed = self.needed.max(entries),
+            None => self.uncounted = true,
+        }
     }
 }
 
@@ -73,9 +161,6 @@ impl Call {
 #[derive(Debug, Default)]
 pub(super) struct CheckedCalls {
     calls: Vec<Call>,
-    /// Calls the hook said it asks nothing about before their beginning was
-    /// told: both hooks run at once.
-    words: VecDeque<String>,
     /// More began than are kept, last at this moment; and whether Mimir's hook
     /// was known to check then, or may have.
     more: Option<(Instant, bool)>,
@@ -83,7 +168,8 @@ pub(super) struct CheckedCalls {
     unnamed: Unnamed,
 }
 
-/// Questions of Mimir's hook of which nobody said which call they are about.
+/// What hooks of before did, whose check names no call: questions of Mimir's
+/// hook of which nobody said which call they are about.
 #[derive(Debug, Default)]
 struct Unnamed {
     /// The core judged "ask", and the last word of that hook, which names the
@@ -110,8 +196,8 @@ impl Unnamed {
         self.judged > 0 || self.said > 0
     }
 
-    /// A last word came. Whose judgement it was is not said; how many are
-    /// still to come is known all the same.
+    /// A last word came whose judgement named no call. Whose judgement it was
+    /// is not said; how many are still to come is known all the same.
     fn word_came(&mut self, asks: bool) {
         if asks && self.judged > 0 {
             self.judged -= 1;
@@ -123,35 +209,57 @@ impl Unnamed {
 
 impl CheckedCalls {
     /// A call of a checked tool began. `checked`: Mimir's hook checks there,
-    /// as far as anybody knows.
-    pub(super) fn began(&mut self, id: Option<&str>, agent: Option<&str>, checked: bool) {
-        if let Some(known) = self.named(id) {
-            if !known.begun {
-                known.begun = true;
-                known.agent = agent.map(str::to_owned);
-            }
-            known.checked |= checked;
+    /// as far as anybody knows; `maker`: the Claude Code that told it.
+    pub(super) fn began(
+        &mut self,
+        id: Option<&str>,
+        agent: Option<&str>,
+        checked: bool,
+        maker: Option<ProcessId>,
+    ) {
+        let Some(call) = self.entry(id, checked) else {
             return;
+        };
+        if !call.begun {
+            call.begun = true;
+            call.agent = agent.map(str::to_owned);
+            call.checked = checked || call.asked || call.judged > 0;
         }
-        if self.calls.len() >= MOST {
-            self.is_full(checked);
-            return;
-        }
-        let word = self
-            .words
-            .iter()
-            .position(|word| Some(word.as_str()) == id)
-            .and_then(|at| self.words.remove(at));
-        self.calls.push(Call {
-            id: id.map(str::to_owned),
-            agent: agent.map(str::to_owned),
-            begun: true,
-            checked,
-            settled: word.is_some(),
-            asked: false,
-            told: false,
-            since: Instant::now(),
+        call.checked |= checked;
+        call.is_heard_of(maker);
+    }
+
+    /// The call of this id, kept from here on. `None` where there is no room.
+    fn entry(&mut self, id: Option<&str>, checked: bool) -> Option<&mut Call> {
+        let known = id.and_then(|id| {
+            self.calls
+                .iter()
+                .position(|call| call.id.as_deref() == Some(id))
         });
+        let at = match known {
+            Some(at) => at,
+            None => {
+                if self.calls.len() >= MOST {
+                    // One of which every hook said that it asks nothing makes
+                    // room: what is heard of it later begins anew, and open.
+                    let is_unnamed = self.unnamed.any();
+                    let idle = self
+                        .calls
+                        .iter()
+                        .position(|call| !is_unnamed && !call.is_open());
+                    match idle {
+                        Some(idle) => drop(self.calls.remove(idle)),
+                        None => {
+                            self.is_full(checked);
+                            return None;
+                        }
+                    }
+                }
+                self.calls.push(Call::of(id));
+                self.calls.len() - 1
+            }
+        };
+        self.calls.get_mut(at)
     }
 
     fn is_full(&mut self, checked: bool) {
@@ -159,55 +267,44 @@ impl CheckedCalls {
         self.more = Some((Instant::now(), checked || was_checked));
     }
 
-    /// The call of this id, if it has one and is kept.
-    fn named(&mut self, id: Option<&str>) -> Option<&mut Call> {
-        let id = id?;
-        self.calls
-            .iter_mut()
-            .find(|call| call.id.as_deref() == Some(id))
-    }
-
-    /// The core judged that the user is to be asked. The last word of that
-    /// hook, which names the call, comes behind it, or never.
-    pub(super) fn judged_ask(&mut self) {
-        self.unnamed.judged = self.unnamed.judged.saturating_add(1);
-        self.unnamed.since = Some(Instant::now());
-    }
-
-    /// The core judged anything else. A last word comes behind that too.
-    pub(super) fn judged_no_ask(&mut self) {
-        self.unnamed.awaited = self.unnamed.awaited.saturating_add(1);
+    /// The core judged a call for a hook; `asks`: that the user is to be
+    /// asked. The last word of that hook, which names the call, comes behind
+    /// it, or never. `id`: `None` from a hook of before.
+    pub(super) fn judged(&mut self, asks: bool, id: Option<&str>, by: Speaker) {
+        if id.is_some() {
+            if let Some(call) = self.entry(id, true) {
+                call.judged = call.judged.saturating_add(1);
+                call.word_came(by);
+            }
+            return;
+        }
+        let count = match asks {
+            true => &mut self.unnamed.judged,
+            false => &mut self.unnamed.awaited,
+        };
+        *count = count.saturating_add(1);
         self.unnamed.since = Some(Instant::now());
     }
 
     /// A hook said its last word on this call, and it is a question: from here
     /// on no word of another hook settles that call. `None`: it did not say
     /// which call.
-    pub(super) fn asked(&mut self, id: Option<&str>) {
-        self.unnamed.word_came(true);
-        let Some(named) = id else {
+    pub(super) fn asked(&mut self, id: Option<&str>, by: Speaker) {
+        if id.is_none() {
+            self.unnamed.word_came(true);
             self.unnamed.said = self.unnamed.said.saturating_add(1);
             self.unnamed.since = Some(Instant::now());
             return;
-        };
-        if let Some(call) = self.named(id) {
+        }
+        let mut was_named = false;
+        if let Some(call) = self.entry(id, true) {
+            call.word_came(by);
             call.asked = true;
-            return;
+            was_named = call.judged > 0;
         }
-        if self.calls.len() >= MOST {
-            self.is_full(true);
-            return;
+        if !was_named {
+            self.unnamed.word_came(true);
         }
-        self.calls.push(Call {
-            id: Some(named.to_owned()),
-            agent: None,
-            begun: false,
-            checked: true,
-            settled: false,
-            asked: true,
-            told: false,
-            since: Instant::now(),
-        });
     }
 
     /// Whether a question came that named no call.
@@ -223,17 +320,37 @@ impl CheckedCalls {
 
     /// A hook of this machine said its last word on this call, and it is no
     /// question of that hook. What another one asked stands
-    /// ([`CheckedCalls::asked`]).
-    pub(super) fn settled(&mut self, id: &str) {
-        self.unnamed.word_came(false);
-        if let Some(call) = self.named(Some(id)) {
-            call.settled = true;
-            return;
+    /// ([`CheckedCalls::asked`]), and so does what another one did not say yet.
+    pub(super) fn settled(&mut self, id: &str, by: Speaker) {
+        let mut was_named = false;
+        if let Some(call) = self.entry(Some(id), true) {
+            call.word_came(by);
+            call.settled = call.settled.saturating_add(1);
+            was_named = call.judged >= call.settled;
         }
-        if self.words.len() >= MOST {
-            self.words.pop_front();
+        if !was_named {
+            self.unnamed.word_came(false);
         }
-        self.words.push_back(id.to_owned());
+    }
+
+    /// The hook of this call has the question put in the window of Mimir: it
+    /// asks nothing in the terminal, whatever comes of it, and the shell around
+    /// it denies where it fails.
+    pub(super) fn held(&mut self, id: &str) {
+        if let Some(call) = self.entry(Some(id), true) {
+            call.held = true;
+        }
+    }
+
+    /// Whether this call was held, and every hook has said since that it asks
+    /// nothing, of every call there is: no question of theirs stands in the
+    /// terminal.
+    pub(super) fn was_held_and_all_are_settled(&self, id: &str) -> bool {
+        let named = |call: &&Call| call.id.as_deref() == Some(id);
+        self.calls.iter().find(named).is_some_and(|call| call.held)
+            && self.more.is_none()
+            && !self.unnamed.any()
+            && !self.calls.iter().any(Call::is_open)
     }
 
     /// A call ended. One that is not named ends none that is kept.
@@ -253,8 +370,23 @@ impl CheckedCalls {
         }
     }
 
+    /// The calls of a Claude Code that is gone are over, and their dialogs with
+    /// it (finding L5 of the review of `0f95595d..bd596304`: one that the agent
+    /// started by its own shell, whose events are not the pane's). Only where
+    /// all that was said of a call came from that one process.
+    pub(super) fn makers_are_gone(&mut self, runs: impl Fn(ProcessId) -> bool) {
+        let before = self.calls.len();
+        self.calls.retain(|call| match call.maker {
+            Maker::One(process) => runs(process),
+            Maker::Unheard | Maker::Unknown => true,
+        });
+        if self.calls.len() < before {
+            self.none_is_awaited_without_a_call();
+        }
+    }
+
     fn none_is_awaited_without_a_call(&mut self) {
-        if self.calls.is_empty() {
+        if !self.calls.iter().any(Call::is_there) {
             self.unnamed.awaited = 0;
         }
     }
@@ -272,7 +404,7 @@ impl CheckedCalls {
         let fresh = self
             .calls
             .iter_mut()
-            .find(|call| may_be(call) && !call.told);
+            .find(|call| call.begun && may_be(call) && !call.told);
         match fresh {
             Some(call) => {
                 call.told = true;
@@ -290,14 +422,15 @@ impl CheckedCalls {
     pub(super) fn dialog_told(&mut self, agent: Option<&str>) {
         let is_unnamed = self.unnamed.any();
         let (mut has_any, mut has_open) = (false, false);
-        for call in self.calls.iter().filter(|call| call.may_be_of(agent)) {
+        let there = |call: &Call| call.is_there() && call.may_be_of(agent);
+        for call in self.calls.iter().filter(|call| there(call)) {
             has_any = true;
             has_open |= call.is_open();
         }
         if !has_any {
-            self.began(None, agent, true);
+            self.began(None, agent, true, None);
         } else if is_unnamed || !has_open {
-            let its = self.calls.iter_mut().filter(|call| call.may_be_of(agent));
+            let its = self.calls.iter_mut().filter(|call| there(call));
             its.for_each(|call| call.asked = true);
         }
     }
@@ -323,7 +456,7 @@ impl CheckedCalls {
             return None;
         }
         let is_unnamed = self.unnamed.any();
-        let may = |call: &&Call| call.is_open() || is_unnamed;
+        let may = |call: &&Call| call.is_open() || (is_unnamed && call.is_there());
         let open = self.calls.iter().filter(may);
         open.map(|call| call.id.as_deref()).collect()
     }
@@ -333,236 +466,15 @@ impl CheckedCalls {
     /// it did, or that was asked about, counts without that.
     pub(super) fn may_ask(&self, checks: bool) -> bool {
         let is_unnamed = self.unnamed.any();
-        let may =
-            |call: &Call| (call.is_open() || is_unnamed) && (checks || call.checked || call.asked);
+        let may = |call: &Call| {
+            (call.is_open() || (is_unnamed && call.is_there()))
+                && (checks || call.checked || call.asked)
+        };
         let more = self.more.is_some_and(|(_, checked)| checks || checked);
         more || self.calls.iter().any(may)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn open(calls: &[(&str, Option<&str>)]) -> CheckedCalls {
-        let mut open = CheckedCalls::default();
-        for (id, agent) in calls {
-            open.began(Some(id), *agent, true);
-        }
-        open
-    }
-
-    /// The production change this fails for: an end that names no call, or
-    /// another one, counting for the call that is open.
-    #[test]
-    fn a_call_is_over_by_its_own_end_alone() {
-        let mut calls = open(&[("t1", None)]);
-        calls.ended(None);
-        calls.ended(Some("t0"));
-        calls.agent_ended(None);
-        calls.agent_ended(Some("a1"));
-        assert!(calls.may_ask(true));
-        calls.ended(Some("t1"));
-        assert!(!calls.may_ask(true));
-        // One without an id: no end can name it.
-        calls.began(None, None, true);
-        calls.ended(None);
-        assert!(calls.may_ask(true));
-        calls.at_rest(Instant::now());
-        assert!(!calls.may_ask(true));
-    }
-
-    /// The production change this fails for: the word about one call counting
-    /// for another, or only where it comes after the beginning of its call.
-    #[test]
-    fn the_word_of_the_hook_is_about_one_call() {
-        let mut calls = open(&[("t1", None), ("t2", None)]);
-        calls.settled("t1");
-        assert!(calls.may_ask(true));
-        calls.settled("t2");
-        assert!(!calls.may_ask(true));
-        calls.settled("t3");
-        calls.began(Some("t3"), None, true);
-        assert!(!calls.may_ask(true));
-        calls.began(Some("t4"), None, true);
-        assert!(calls.may_ask(true));
-    }
-
-    /// The production change this fails for: a dialog taken for the agent's
-    /// own beside a call the hook said nothing of, a second time for one
-    /// word, or by the word about a call of another agent.
-    #[test]
-    fn a_dialog_is_the_agents_own_only_where_every_call_of_it_was_let_be() {
-        let mut calls = open(&[("t1", None), ("t2", Some("a1"))]);
-        let own = Some(None);
-        assert!(!calls.dialog_is_the_agents_own(own), "no word");
-        calls.settled("t2");
-        assert!(!calls.dialog_is_the_agents_own(own), "of another agent");
-        assert!(!calls.dialog_is_the_agents_own(None), "whose is not said");
-        calls.settled("t1");
-        assert!(calls.dialog_is_the_agents_own(own));
-        assert!(!calls.dialog_is_the_agents_own(own), "one word, one dialog");
-        assert!(calls.dialog_is_the_agents_own(None), "that of the subagent");
-        calls.began(Some("t3"), None, true);
-        assert!(!calls.dialog_is_the_agents_own(own));
-        assert!(!calls.dialog_is_the_agents_own(Some(Some("a2"))), "no call");
-    }
-
-    /// The production change this fails for: a dialog that was told ending its
-    /// call while it stands, or one of an agent without a call leaving nothing
-    /// that is open.
-    #[test]
-    fn a_dialog_that_was_told_ends_no_call() {
-        let mut calls = open(&[("t1", None)]);
-        calls.dialog_told(None);
-        assert!(calls.may_ask(true));
-        calls.ended(Some("t1"));
-        assert!(!calls.may_ask(true), "one call, one end");
-        calls.began(Some("t2"), None, true);
-        calls.dialog_told(Some("a1"));
-        calls.ended(Some("t2"));
-        assert!(calls.may_ask(true), "nobody told of its call");
-        calls.agent_ended(Some("a1"));
-        assert!(!calls.may_ask(true));
-    }
-
-    /// The production change this fails for: an agent at rest leaving a call
-    /// open from before the user's prompt, or ending one that is younger.
-    #[test]
-    fn rest_ends_what_is_older_than_the_prompt_alone() {
-        let mut calls = open(&[("t1", None), ("t2", Some("a1"))]);
-        let prompt = Instant::now();
-        calls.began(Some("t3"), Some("a1"), true);
-        calls.at_rest(prompt);
-        assert!(calls.may_ask(true));
-        calls.ended(Some("t3"));
-        assert!(!calls.may_ask(true));
-    }
-
-    /// The production change this fails for: a call beyond the bound being
-    /// forgotten in silence.
-    #[test]
-    fn more_calls_than_are_kept_leave_it_open() {
-        let mut calls = CheckedCalls::default();
-        for number in 0..=MOST {
-            calls.began(Some(&format!("t{number}")), None, true);
-        }
-        for number in 0..=MOST {
-            calls.ended(Some(&format!("t{number}")));
-        }
-        assert!(calls.may_ask(true));
-        let prompt = Instant::now();
-        calls.at_rest(prompt - std::time::Duration::from_secs(1));
-        assert!(calls.may_ask(true));
-        calls.at_rest(prompt);
-        assert!(!calls.may_ask(true));
-    }
-
-    /// The production change this fails for: the core pressing its key beside
-    /// a call that two hooks judged differently, or that a question without a
-    /// name may be about.
-    #[test]
-    fn a_key_counts_every_call_a_question_may_stand_for() {
-        let mut calls = open(&[("t1", None), ("t2", None)]);
-        calls.settled("t2");
-        assert_eq!(calls.unsettled_ids(), Some(vec!["t1"]));
-        // Another hook asks about the call the first one let be.
-        calls.asked(Some("t2"));
-        assert_eq!(calls.unsettled_ids(), Some(vec!["t1", "t2"]));
-        calls.ended(Some("t2"));
-        calls.began(Some("t3"), None, true);
-        calls.settled("t3");
-        calls.asked(None);
-        assert_eq!(calls.unsettled_ids(), Some(vec!["t1", "t3"]));
-        calls.began(None, None, true);
-        assert_eq!(calls.unsettled_ids(), None);
-    }
-
-    /// Finding M1 of the review of `9d07e04f..0f95595d`: two hooks judge one
-    /// call. The production change this fails for: the word of the one that
-    /// asks nothing counting against the one that asks, in any order.
-    #[test]
-    fn what_any_hook_asked_about_nothing_settles_but_its_end() {
-        for order in ["bsa", "bas", "sab", "asb", "sba", "abs"] {
-            let mut calls = CheckedCalls::default();
-            for step in order.chars() {
-                match step {
-                    'b' => calls.began(Some("t1"), Some("a1"), true),
-                    's' => calls.settled("t1"),
-                    _ => calls.asked(Some("t1")),
-                }
-            }
-            calls.settled("t1");
-            assert!(calls.may_ask(true), "{order}");
-            assert!(!calls.dialog_is_the_agents_own(Some(Some("a1"))), "{order}");
-            calls.agent_ended(Some("a2"));
-            assert!(calls.may_ask(true), "{order}: another agent");
-            calls.agent_ended(Some("a1"));
-            assert!(!calls.may_ask(true), "{order}: its agent ended");
-        }
-    }
-
-    /// The same where the question names no call. The production change this
-    /// fails for: a settled call passing for over beside it; the word that
-    /// names the call, which comes behind the judgement of the core, not
-    /// taking its place; or the question never ending.
-    #[test]
-    fn a_question_that_names_no_call_may_be_about_any() {
-        let mut calls = open(&[("t1", None)]);
-        calls.settled("t1");
-        calls.asked(None);
-        assert!(calls.may_ask(true));
-        assert!(!calls.dialog_is_the_agents_own(Some(None)));
-        calls.ended(Some("t1"));
-        assert!(!calls.may_ask(true), "no call is open");
-        assert!(calls.has_unnamed(), "and the next one may be it");
-        calls.question_is_over();
-        assert!(!calls.has_unnamed());
-
-        let mut calls = open(&[("t1", None), ("t2", None)]);
-        calls.settled("t2");
-        calls.judged_ask();
-        calls.asked(Some("t1"));
-        calls.ended(Some("t1"));
-        assert!(!calls.may_ask(true), "it was about the other one");
-        calls.judged_ask();
-        assert!(calls.may_ask(true) && calls.has_unnamed());
-        calls.at_rest(Instant::now());
-        assert!(!calls.may_ask(true) && !calls.has_unnamed());
-    }
-
-    /// A question stands, its dialog is told, and the agent has settled calls
-    /// alone. The production change this fails for: one of them counting for an
-    /// open call ("one is there").
-    #[test]
-    fn a_settled_call_is_none_that_a_known_dialog_may_be_about() {
-        let mut calls = open(&[("t1", None), ("t2", Some("a1"))]);
-        calls.settled("t1");
-        calls.settled("t2");
-        calls.dialog_told(None);
-        assert!(calls.may_ask(true));
-        calls.ended(Some("t1"));
-        assert!(!calls.may_ask(true), "not that of the subagent");
-    }
-
-    /// Finding L4. The production change this fails for: the settings of this
-    /// moment taking a call away that began under a checking hook; or a call
-    /// counting where none ever checked.
-    #[test]
-    fn a_call_that_began_under_a_checking_hook_counts_when_it_checks_no_more() {
-        for checked in [false, true] {
-            let mut calls = CheckedCalls::default();
-            calls.began(Some("t1"), None, checked);
-            assert_eq!(calls.may_ask(false), checked);
-            assert!(calls.may_ask(true));
-            let mut calls = CheckedCalls::default();
-            for number in 0..=MOST {
-                calls.began(Some(&format!("t{number}")), None, checked);
-            }
-            for number in 0..=MOST {
-                calls.ended(Some(&format!("t{number}")));
-            }
-            assert_eq!(calls.may_ask(false), checked, "beyond the bound");
-        }
-    }
-}
+#[path = "checked_calls_tests.rs"]
+mod tests;

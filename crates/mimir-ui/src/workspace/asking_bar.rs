@@ -12,7 +12,7 @@
 //!   says what is missing.
 //! - From then on it has to stand for [`ANSWER_REST`] in the active window.
 //!
-//! The bar takes [`QUESTION_SHARE`] of the window at most. Its text scrolls
+//! The bar takes [`question_room`] of the window at most. Its text scrolls
 //! in what the answers below it leave. These take the same room whether the
 //! yes is there or not: seen in the built program, the end of a text was in
 //! view for the one frame without the yes, and the yes that came with it
@@ -28,8 +28,9 @@ use gpui::{
 };
 use rust_i18n::t;
 
+use super::access::question_room;
 use super::access::Reach;
-use super::{Workspace, QUESTION_SHARE};
+use super::Workspace;
 use crate::answer_rest::{Standing, ANSWER_REST};
 use crate::theme;
 
@@ -103,8 +104,8 @@ impl Workspace {
     /// starts its time.
     pub(super) fn takes_yes_now(&self, looked: &Looked, cx: &mut Context<Self>) -> bool {
         // Not while a question of a client stands: one at a time, and that
-        // one first.
-        if !self.questions.is_empty() || !looked.end_seen() {
+        // one first. One the user has hidden asks nothing for now.
+        if self.question_asks() || !looked.end_seen() {
             return false;
         }
         let now = cx.background_executor().now();
@@ -143,7 +144,7 @@ impl Workspace {
             answer,
         } = asking;
         let now = cx.background_executor().now();
-        let free = self.questions.is_empty();
+        let free = !self.question_asks();
         let offered = free && looked.end_seen();
         if window.is_window_active() && offered && looked.stands(now) {
             self.draw_when_the_yes_counts(cx);
@@ -247,7 +248,7 @@ impl Workspace {
         div()
             .debug_selector(move || names.bar.into())
             .flex_shrink_0()
-            .max_h(window.viewport_size().height * QUESTION_SHARE - px(1.))
+            .max_h(question_room(window) - px(1.))
             .flex()
             .flex_col()
             .gap(theme::m(theme::PAD_SMALL))

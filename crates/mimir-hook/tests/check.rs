@@ -53,7 +53,7 @@ fn without_homes(sent: &mut Value) {
                 "{home}"
             );
         }
-        assert_eq!(sent["v"], 3);
+        assert_eq!(sent["v"], 4);
     }
 }
 
@@ -193,7 +193,7 @@ fn every_case_of_the_table_reaches_claude_code_as_mimir_judged_it() {
             // the agent, in a line of version 3.
             assert_eq!(
                 sent,
-                json!({"v": 3, "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields, "cwd": "/home/dev/project", "permission_mode": "default"}})
+                json!({"v": 4, "call": "toolu_01ABC", "mark": MARK, "check": {"tool_name": expected_tool, "tool_input": fields, "cwd": "/home/dev/project", "permission_mode": "default"}})
             );
             let _ = stream.write_all(answer.as_bytes());
         });

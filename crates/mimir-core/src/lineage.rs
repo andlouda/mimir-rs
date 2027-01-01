@@ -68,6 +68,12 @@ impl ProcessId {
         crate::vault_lock::boot_time()?.checked_sub(started)
     }
 
+    /// The process somebody else saw with this number, which started then
+    /// (clock ticks since the start of the machine).
+    pub(crate) fn seen(number: u32, started: u64) -> Self {
+        Self { number, started }
+    }
+
     /// A process of a made-up machine.
     #[cfg(test)]
     pub(crate) fn made(number: u32, started: u64) -> Self {

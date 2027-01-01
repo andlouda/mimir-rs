@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::RefusalCode;
-use mimir_proto::{PaneId, PermissionMode};
+use mimir_proto::{AgentKind, PaneId, PermissionMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -56,12 +56,13 @@ use crate::audit::{
     AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, CheckRecord, RefusedKey, HOOK,
     HOOK_CHECK, HOOK_CLIENT,
 };
-use crate::core::CoreLink;
+use crate::core::{About, CoreLink, Speaker};
 use crate::guard::{self, Call, CheckLine, CheckRate, Verdict};
 use crate::hooks;
 use crate::lineage::{self, seen_in_proc, ProcessId};
 use crate::pane_mark::PaneMark;
 use crate::record::{self, RecordLine, RecordSite};
+use crate::remote_hooks::AGENT;
 use crate::seal::{self, Seals};
 use crate::store::Store;
 
@@ -70,7 +71,7 @@ mod found;
 pub(crate) mod hold;
 mod reading;
 mod watch;
-pub(crate) use found::{Found, Loss, Losses};
+pub(crate) use found::{Found, Loss, Losses, Placed};
 pub(crate) use reading::STORE_PATIENCE;
 pub(crate) use watch::SocketWatch;
 
@@ -438,7 +439,7 @@ impl Checker {
     pub(crate) async fn check(
         &self,
         call: Call,
-        mode: Option<PermissionMode>,
+        said: (Option<PermissionMode>, About),
         pane: Option<PaneId>,
         profile: Option<&str>,
         log: &Arc<AuditLog>,
@@ -480,7 +481,7 @@ impl Checker {
         };
         let at_ms = now_ms();
         if let Some(pane) = pane {
-            link.checked(site.clone(), pane, verdict, mode, at_ms).await;
+            link.checked(site.clone(), pane, verdict, said, at_ms).await;
         }
         record_check(log, tool, &verdict, pane, profile).await;
         if let Some(pane) = pane {
@@ -584,7 +585,7 @@ pub(crate) async fn answer_check<F, P>(
 ) -> Option<Answered>
 where
     F: FnOnce(PaneMark) -> P,
-    P: std::future::Future<Output = Found>,
+    P: std::future::Future<Output = Placed>,
 {
     let answered = |verdict, lost| {
         Some(Answered {
@@ -595,16 +596,17 @@ where
     // The other last word: the hook asks nothing about this call. Only the
     // one of this machine says it; its check has an entry in the log already.
     if let Some(settled) = guard::read_settled_line(line).filter(|_| profile.is_none()) {
-        let found = match settled.mark {
+        let placed = match settled.mark {
             Some(mark) => find_pane(mark).await,
-            None => Found::Unknown,
+            None => Found::Unknown.into(),
         };
-        if let Found::Pane(pane) = found {
-            link.hook_settled(pane, settled.call).await;
+        if let Found::Pane(pane) = placed.found {
+            let by = placed.speaker().await;
+            link.hook_settled(pane, settled.call, by).await;
         }
         return Some(Answered {
             verdict: None,
-            lost: found.loss(),
+            lost: placed.found.loss(),
         });
     }
     // The last word of the hook on a call, where that is a question: the
@@ -613,13 +615,25 @@ where
     // of the review of `d5067bfd..52146341`). The core first, then the log.
     if let Some(asked) = guard::read_asked_line(line) {
         let verdict = Verdict::ask(asked.rule);
-        let found = match asked.mark {
+        let placed = match asked.mark {
             Some(mark) => find_pane(mark).await,
-            None => Found::Unknown,
+            None => Found::Unknown.into(),
         };
+        let found = placed.found;
         let pane = found.pane();
         let is_news = match pane {
-            Some(pane) => link.hook_asked(pane, verdict.rule, asked.call).await,
+            Some(pane) => {
+                // Nothing settles this call any more: how many entries there
+                // are does not matter, and the question is waited for.
+                let about = About {
+                    call: asked.call,
+                    by: Speaker {
+                        agent: placed.agent,
+                        entries: None,
+                    },
+                };
+                link.hook_asked(pane, verdict.rule, about).await
+            }
             None => true,
         };
         // Mimir's hook asked somewhere here: as long as nobody can say where,
@@ -641,16 +655,26 @@ where
             record_check(log, "", &verdict, None, profile).await;
             answered(verdict, Some(Loss::OfAny))
         }
-        CheckLine::Check { mark, call, mode } => {
+        CheckLine::Check {
+            mark,
+            call,
+            mode,
+            id,
+        } => {
             // Without a mark it is no pane's of this Mimir: the hook asks
             // every Mimir of the user, and tells its mark to one.
-            let found = match mark {
+            let placed = match mark {
                 Some(mark) => find_pane(mark).await,
-                None => Found::Nobody,
+                None => Found::Nobody.into(),
             };
-            let pane = found.pane();
-            let verdict = checker.check(call, mode, pane, profile, log, link).await;
-            answered(verdict, found.loss())
+            let pane = placed.found.pane();
+            let by = match (pane, profile) {
+                (Some(_), None) => placed.speaker().await,
+                _ => Speaker::default(),
+            };
+            let said = (mode, About { call: id, by });
+            let verdict = checker.check(call, said, pane, profile, log, link).await;
+            answered(verdict, placed.found.loss())
         }
     }
 }
@@ -810,7 +834,7 @@ async fn connection(
             }
             // A check is answered with its verdict instead of the one byte.
             let link = shared.link.clone();
-            let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };
+            let find_pane = |mark: PaneMark| async move { placed(sender, mark, &link).await };
             let checked = answer_check(
                 &line,
                 find_pane,
@@ -916,18 +940,53 @@ where
 /// The pane of this machine a line with this mark from this sender is
 /// for, proven by the processes, as for an event.
 async fn proven_pane(sender: Option<ProcessId>, mark: PaneMark, link: &CoreLink) -> Found {
+    placed(sender, mark, link).await.found
+}
+
+/// The same, with the Claude Code whose hook it is: the nearest one above the
+/// sender, within the pane.
+async fn placed(sender: Option<ProcessId>, mark: PaneMark, link: &CoreLink) -> Placed {
     let Some(sender) = sender else {
-        return Found::Unknown;
+        return Found::Unknown.into();
     };
     let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender, seen_in_proc))
         .await
         .ok()
         .flatten();
-    match chain {
-        Some(chain) => pane_and_first(&chain, mark, link).await.0,
-        // Gone by now, or nobody can read where it comes from.
-        None => Found::Unknown,
-    }
+    // Gone by now, or nobody can read where it comes from.
+    let Some(chain) = chain else {
+        return Found::Unknown.into();
+    };
+    let (found, first) = pane_and_first(&chain, mark, link).await;
+    let agent = match first {
+        Some(first) => nearest_agent(chain, first, AGENT).await.1,
+        None => None,
+    };
+    Placed { found, agent }
+}
+
+/// How a line of a hook of this agent stands to the agents above it within the
+/// pane whose first process is `first`, and the nearest of them.
+async fn nearest_agent(
+    chain: Vec<ProcessId>,
+    first: u32,
+    agent: AgentKind,
+) -> (hooks::bound::Above, Option<ProcessId>) {
+    let looked = move || {
+        let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
+        let command_of = hooks::bound::command_in_proc;
+        let nearest = hooks::bound::nearest(&numbers, first, agent, command_of);
+        (
+            hooks::bound::above(&numbers, first, agent, command_of),
+            chain
+                .iter()
+                .find(|process| Some(process.number) == nearest)
+                .copied(),
+        )
+    };
+    tokio::task::spawn_blocking(looked)
+        .await
+        .unwrap_or((hooks::bound::Above::One, None))
 }
 
 /// Reads up to the first line break, and never more than a line may have:
@@ -988,20 +1047,7 @@ async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) -> Option
     // this agent started itself, whose session is not the pane's
     // ([`hooks::bound`]).
     let (above, sender_agent) = match (chain, first) {
-        (Some(chain), Some(first)) => {
-            let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
-            let agent = event.agent;
-            let looked = move || {
-                let command_of = hooks::bound::command_in_proc;
-                (
-                    hooks::bound::above(&numbers, first, agent, command_of),
-                    hooks::bound::nearest(&numbers, first, agent, command_of),
-                )
-            };
-            tokio::task::spawn_blocking(looked)
-                .await
-                .unwrap_or((hooks::bound::Above::One, None))
-        }
+        (Some(chain), Some(first)) => nearest_agent(chain, first, event.agent).await,
         _ => (hooks::bound::Above::One, None),
     };
     let inner = above == hooks::bound::Above::Apart;

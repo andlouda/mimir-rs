@@ -897,6 +897,7 @@ fn only_the_user_isolates_a_pane_and_answers_a_client() {
         "workspace::ToggleIsolation",
         "workspace::AllowAi",
         "workspace::RefuseAi",
+        "workspace::ShowQuestions",
     ] {
         assert!(
             matches!(parity(id), Parity::Exception(_)),

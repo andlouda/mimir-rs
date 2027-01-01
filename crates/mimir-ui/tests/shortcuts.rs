@@ -72,6 +72,8 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             "ctrl-shift-h",
             "ctrl-shift-y",
             "ctrl-shift-n",
+            // Brings the hidden questions back (1 January 2027).
+            "ctrl-shift-alt-j",
             // Closes the message that is shown first (30 December 2026).
             "ctrl-shift-j",
             "ctrl-shift-s",

@@ -45,7 +45,7 @@ fn without_homes(sent: &mut Value) {
                 "{home}"
             );
         }
-        assert_eq!(sent["v"], 3);
+        assert_eq!(sent["v"], 4);
     }
 }
 
@@ -304,8 +304,9 @@ fn the_working_directory_goes_to_mimir_beside_the_input_of_the_tool() {
     assert_eq!(
         sent,
         json!({
-            "v": 3,
+            "v": 4,
             "mark": MARK,
+            "call": "toolu_01ABC",
             "check": {
                 "tool_name": "Bash",
                 "tool_input": {"command": "ls"},

@@ -47,7 +47,7 @@ const ACTIONS: [(&str, Way); 2] = [
 ];
 
 /// The clicks and gestures.
-const CLICKS: [(&str, Way); 59] = [
+const CLICKS: [(&str, Way); 61] = [
     ("pointer:click-pane", Action("workspace::FocusLeft")),
     ("click:agent-tab", Action("agent_tabs::NextAgent")),
     ("click:agent-tabs.more-waiting", Action("sidebar::Activate")),
@@ -95,6 +95,11 @@ const CLICKS: [(&str, Way); 59] = [
     ("pointer:drag-pane-header", Gap),
     // Once and no have keys; what lasts is the pointer's.
     ("click:question-bar.answer", OnPurpose),
+    ("click:question-bar.hide", Action("message::CloseMessage")),
+    (
+        "click:question-bar.show",
+        Action("workspace::ShowQuestions"),
+    ),
     ("click:tmux-offer", Gap),
     ("click:lift-bar.answer", OnPurpose),
     ("click:hooks-offer", Gap),

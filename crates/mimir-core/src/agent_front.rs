@@ -34,7 +34,7 @@ use tokio::time::timeout;
 
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
 use crate::host::{pts_number, stat_fields, terminal_modes, Host, StatFields, TerminalModes};
-use crate::lineage::{seen_in_proc, DELETED};
+use crate::lineage::{seen_in_proc, ProcessId, DELETED};
 
 pub(crate) mod on_host;
 
@@ -337,18 +337,28 @@ fn holds(number: u32, terminal: u32) -> Holds {
     Holds::No
 }
 
+/// The agent that is proven to be in front of a pane of this machine, by its
+/// process. `None` for every other answer.
+pub(crate) async fn process_in_front(host: &dyn Host, root: Root) -> Option<ProcessId> {
+    match front_of(host, root).await {
+        InFront::Agent(agent) => Some(ProcessId::seen(agent.process, agent.started)),
+        _ => None,
+    }
+}
+
 /// Answers [`mimir_proto::Request::AgentInFront`] for a pane whose first
 /// process is `root`. No first process, a host that fails, cannot say it or
 /// does not answer in time: unknown, and never anything else.
 pub(crate) async fn answer(host: &dyn Host, root: Root) -> Response {
+    let front = front_of(host, root).await;
+    Response::AgentInFront { front }
+}
+
+async fn front_of(host: &dyn Host, root: Root) -> InFront {
     let asked = async {
         let first = first_of(host, root).await.ok().flatten()?;
         host.agent_in_front(first).await.ok()
     };
-    let front = timeout(REMOTE_PATIENCE, asked)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    Response::AgentInFront { front }
+    let front = timeout(REMOTE_PATIENCE, asked).await;
+    front.ok().flatten().unwrap_or_default()
 }

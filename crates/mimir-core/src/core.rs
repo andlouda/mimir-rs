@@ -32,6 +32,7 @@ use crate::input_latch::{InputLatch, InputSource, Stamp};
 use crate::key_grant::KeyGrant;
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
+use crate::lineage::ProcessId;
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
@@ -570,7 +571,7 @@ enum Envelope {
         at_ms: u64,
         /// The Claude Code process nearest above the sender, if one was
         /// found ([`hooks::bound::nearest`]): whose hook it was.
-        sender: Option<u32>,
+        sender: Option<ProcessId>,
     },
     /// The socket of the hooks of a connection to the host of this profile
     /// asks which pane of that host has this mark.
@@ -595,8 +596,17 @@ enum Envelope {
         keys: mimir_agents::AnswerKeys,
         /// It is the user's own, or has their yes.
         is_the_users: bool,
-        /// It is an Enter of theirs that may have sent off a prompt.
-        enter: bool,
+        /// It is an Enter of theirs that may have sent off a prompt, by this
+        /// number.
+        enter: Option<u64>,
+    },
+    /// Which agent of this machine was in front of the pane when it took the
+    /// Enter of that number: the one that got it
+    /// ([`question_doubt`]). `None` where nobody can say.
+    FrontAtEnter {
+        pane: PaneId,
+        enter: u64,
+        agent: Option<ProcessId>,
     },
     /// No hook of this machine will tell of the Enter of the user's that the
     /// pane took at this moment (`hooks_here`). `heard`: whose hooks were
@@ -628,6 +638,7 @@ enum Envelope {
         pane: PaneId,
         verdict: Verdict,
         mode: Option<PermissionMode>,
+        about: About,
         at_ms: u64,
     },
     /// The checking hook of an agent in this pane said that its last word on
@@ -637,8 +648,8 @@ enum Envelope {
     HookAsked {
         pane: PaneId,
         rule: &'static str,
-        /// Which call, where the hook said so.
-        call: Option<String>,
+        /// Which call, where the hook said so, and whose hook it was.
+        about: About,
         /// Whether the core did not know of the question yet.
         reply: oneshot::Sender<bool>,
     },
@@ -647,7 +658,15 @@ enum Envelope {
     HookSettled {
         pane: PaneId,
         call: String,
+        by: Speaker,
         reply: oneshot::Sender<()>,
+    },
+    /// The checking hook of an agent in this pane has the question about this
+    /// call put in the window and waits: it asks nothing in the terminal
+    /// (`hook_server::hold`).
+    HookHolds {
+        pane: PaneId,
+        call: String,
     },
     /// A line of a hook of this machine was lost a moment ago: one of this
     /// pane, or one nobody can say whose it was (`None`): any pane here may
@@ -698,6 +717,10 @@ enum Envelope {
     /// pane on a host nobody can make up.
     #[cfg(test)]
     IsTheUsers(PaneId, oneshot::Sender<(bool, bool)>),
+    /// Whether everything is through that the core looks at behind an answer
+    /// a pane took (`agent_state`).
+    #[cfg(test)]
+    AllIsLookedAt(oneshot::Sender<bool>),
     /// A line of the record of the agents was proven for this pane and is
     /// in the log of hooks: the core keeps what its level lets it keep.
     Record {
@@ -767,7 +790,7 @@ impl CoreLink {
         mark: PaneMark,
         event: AgentEvent,
         at_ms: u64,
-        sender: Option<u32>,
+        sender: Option<ProcessId>,
     ) {
         if let Some(core) = self.0.upgrade() {
             let _ = core
@@ -819,7 +842,7 @@ impl CoreLink {
         site: RecordSite,
         pane: PaneId,
         verdict: Verdict,
-        mode: Option<PermissionMode>,
+        (mode, about): (Option<PermissionMode>, About),
         at_ms: u64,
     ) {
         if let Some(core) = self.0.upgrade() {
@@ -829,6 +852,7 @@ impl CoreLink {
                     pane,
                     verdict,
                     mode,
+                    about,
                     at_ms,
                 })
                 .await;
@@ -839,12 +863,7 @@ impl CoreLink {
     /// Claude Code ask its user, and by which rule. Back once the core has
     /// taken it in: whether it was news to it (`true` as well if the core has
     /// stopped).
-    pub(crate) async fn hook_asked(
-        &self,
-        pane: PaneId,
-        rule: &'static str,
-        call: Option<String>,
-    ) -> bool {
+    pub(crate) async fn hook_asked(&self, pane: PaneId, rule: &'static str, about: About) -> bool {
         let (reply, answer) = oneshot::channel();
         {
             let Some(core) = self.0.upgrade() else {
@@ -853,7 +872,7 @@ impl CoreLink {
             let told = Envelope::HookAsked {
                 pane,
                 rule,
-                call,
+                about,
                 reply,
             };
             if core.send(told).await.is_err() {
@@ -865,18 +884,31 @@ impl CoreLink {
 
     /// Tells the core that the checking hook of the agent of a pane asks
     /// nothing about this call. Back once the core has taken it in.
-    pub(crate) async fn hook_settled(&self, pane: PaneId, call: String) {
+    pub(crate) async fn hook_settled(&self, pane: PaneId, call: String, by: Speaker) {
         let (reply, answer) = oneshot::channel();
         {
             let Some(core) = self.0.upgrade() else {
                 return;
             };
-            let told = Envelope::HookSettled { pane, call, reply };
+            let told = Envelope::HookSettled {
+                pane,
+                call,
+                by,
+                reply,
+            };
             if core.send(told).await.is_err() {
                 return;
             }
         }
         let _ = answer.await;
+    }
+
+    /// Tells the core that the checking hook of the agent of a pane has this
+    /// call held, and asks nothing in the terminal.
+    pub(crate) async fn hook_holds(&self, pane: PaneId, call: String) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core.send(Envelope::HookHolds { pane, call }).await;
+        }
     }
 
     /// Tells the core that a line of a hook of this machine was lost: one of
@@ -999,6 +1031,7 @@ impl Core {
         mut options: CoreOptions,
         host: Arc<dyn Host>,
     ) -> (Self, mpsc::Receiver<Event>) {
+        hooks_here::note_the_clock();
         let (envelopes, receiver) = mpsc::channel(REQUEST_QUEUE);
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
         // The hooks of the agents in the panes reach the core from here on.
@@ -1342,6 +1375,7 @@ impl Core {
             runtimes,
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
+            held_seals: seals.clone(),
             held: held_calls::HeldCalls::default(),
             terminal,
             check_counts: HashMap::new(),
@@ -2094,6 +2128,9 @@ struct State {
     /// The calls of agents that the checking hook holds until somebody who
     /// may answer says yes or no ([`held_calls`]). In memory, for this run.
     held: held_calls::HeldCalls,
+    /// The seals of this core, for whether its vault waits to be opened: then
+    /// no call is held, and no key is pressed.
+    held_seals: crate::seal::Seals,
     /// The answers given in Mimir to questions that also stand in the
     /// terminal of a pane, for the one key the core presses there
     /// ([`terminal_key`]). In memory, for this run.
@@ -2521,10 +2558,13 @@ async fn serve(
                 is_the_users,
                 enter,
             }) => {
-                if enter {
-                    state.user_entered(pane);
+                if let Some(enter) = enter {
+                    state.user_entered(pane, enter);
                 }
                 state.answer_seen(pane, keys, is_the_users);
+            }
+            Some(Envelope::FrontAtEnter { pane, enter, agent }) => {
+                state.agent_got_the_enter(pane, enter, agent);
             }
             Some(Envelope::NoHookTells { pane, at, heard }) => {
                 state.user_entered_unheard(pane, at, &heard);
@@ -2554,10 +2594,11 @@ async fn serve(
                 pane,
                 verdict,
                 mode,
+                about,
                 at_ms,
             }) => {
                 // The record hears of a mode when it begins, once.
-                if let Some(mode) = state.checked(pane, verdict, mode) {
+                if let Some(mode) = state.checked(pane, verdict, mode, &about) {
                     // No time of the record goes back.
                     let at_ms = crate::record_clock::not_before(at_ms);
                     let level = state.record_level(&site);
@@ -2570,15 +2611,21 @@ async fn serve(
             Some(Envelope::HookAsked {
                 pane,
                 rule,
-                call,
+                about,
                 reply,
             }) => {
-                let _ = reply.send(state.hook_asked(pane, rule, call.as_deref()));
+                let _ = reply.send(state.hook_asked(pane, rule, &about));
             }
-            Some(Envelope::HookSettled { pane, call, reply }) => {
-                state.hook_settled(pane, &call);
+            Some(Envelope::HookSettled {
+                pane,
+                call,
+                by,
+                reply,
+            }) => {
+                state.hook_settled(pane, &call, by);
                 let _ = reply.send(());
             }
+            Some(Envelope::HookHolds { pane, call }) => state.hook_holds(pane, &call),
             Some(Envelope::LocalHooksLost(pane)) => state.local_lines_lost(pane),
             Some(Envelope::HoldCall { put, reply }) => {
                 let _ = reply.send(state.hold_call(*put));
@@ -2599,6 +2646,10 @@ async fn serve(
             Some(Envelope::IsTheUsers(pane, reply)) => {
                 let known = state.own_question_stands(pane);
                 let _ = reply.send((state.enter_is_the_users(pane), known));
+            }
+            #[cfg(test)]
+            Some(Envelope::AllIsLookedAt(reply)) => {
+                let _ = reply.send(Arc::strong_count(&state.agent_more.watched) == 1);
             }
             #[cfg(test)]
             Some(Envelope::CameBack(pane)) => state.came_back(pane, true),
@@ -5550,7 +5601,7 @@ impl State {
         mark: PaneMark,
         event: &AgentEvent,
         at_ms: u64,
-        sender: Option<u32>,
+        sender: Option<ProcessId>,
     ) {
         if !self.panes.contains_key(&pane) || self.pane_hosts.contains_key(&pane) {
             return;
@@ -5558,13 +5609,23 @@ impl State {
         if self.local_marks.get(&pane) != Some(&mark) {
             self.adopted_marks.insert(pane, mark);
         }
+        let was_open = self.permission_is_open(pane);
         let before = self.hook_states.remove(&pane);
         let was_kept = HookState::was_kept(before.as_ref(), event);
         let home = self.options.home.as_deref();
-        if let Some(kept) = hooks::apply_from(before, event, at_ms, home, sender) {
+        let number = sender.map(|sender| sender.number);
+        if let Some(kept) = hooks::apply_from(before, event, at_ms, home, number) {
             self.hook_states.insert(pane, kept);
         }
-        self.check_asked_over(pane, event, was_kept, sender);
+        self.check_asked_over(
+            pane,
+            event,
+            Before {
+                was_kept,
+                was_open,
+                sender,
+            },
+        );
     }
 
     /// The level of the record for panes of this site: the setting of this
@@ -5958,6 +6019,7 @@ impl State {
         pane: PaneId,
         verdict: Verdict,
         mode: Option<PermissionMode>,
+        about: &About,
     ) -> Option<PermissionMode> {
         if !self.panes.contains_key(&pane) {
             return None;
@@ -5965,7 +6027,7 @@ impl State {
         // For the dialog that may follow: whose question it is
         // ([`State::own_question_heard`]).
         self.check_heard(pane);
-        self.last_word_is_awaited(pane, verdict.decision == Decision::Ask);
+        self.last_word_is_awaited(pane, verdict.decision == Decision::Ask, about);
         let counts = self
             .check_counts
             .entry(pane)
@@ -5992,14 +6054,8 @@ impl State {
 
     /// What an event of a pane says of the question the checking hook made
     /// Claude Code ask.
-    fn check_asked_over(
-        &mut self,
-        pane: PaneId,
-        event: &AgentEvent,
-        was_kept: bool,
-        sender: Option<u32>,
-    ) {
-        self.own_question_heard(pane, event, was_kept, sender);
+    fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent, before: Before) {
+        self.own_question_heard(pane, event, before);
         // What was heard may end a question that also stands in the window,
         // or show that its dialog stands now (`terminal_key`).
         self.terminal_questions_heard(pane);
@@ -6113,13 +6169,22 @@ impl State {
         if !self.on_host_with(pane, profile, mark) {
             return;
         }
+        let was_open = self.permission_is_open(pane);
         let before = self.hook_states.remove(&pane).filter(HookState::is_remote);
         let was_kept = HookState::was_kept(before.as_ref(), event);
         if let Some(kept) = hooks::apply_remote(before, event, at_ms) {
             self.hook_states.insert(pane, kept);
         }
         self.lost_lines_healed(pane, event);
-        self.check_asked_over(pane, event, was_kept, None);
+        self.check_asked_over(
+            pane,
+            event,
+            Before {
+                was_kept,
+                was_open,
+                sender: None,
+            },
+        );
     }
 
     /// A pane on a host entered a session that was there already, and the
@@ -9904,9 +9969,14 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod agent_state;
+mod answer_watched;
 mod boxed_panes;
 mod by_key;
 mod checked_calls;
+mod checking_entries;
+use agent_state::Before;
+pub(crate) use checked_calls::{About, Speaker};
+pub(crate) use checking_entries::count_for;
 mod closed;
 mod entered;
 mod hands;

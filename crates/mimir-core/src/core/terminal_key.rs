@@ -56,7 +56,7 @@ use mimir_proto::{PaneId, Request, WaitsFor};
 use tokio::sync::oneshot;
 
 use super::checked_calls::CheckedCalls;
-use super::held_calls::{self, Unanswered};
+use super::held_calls::Unanswered;
 use super::{CoreLink, Envelope, State};
 use crate::audit::AuditLog;
 use crate::input_latch::Stamp;
@@ -246,9 +246,7 @@ impl State {
     /// answer: the pane is gone, a vault waits, its hooks are not heard, it
     /// is in doubt, or one of its open calls has no id.
     fn waiting_for_a_key(&self, pane: PaneId) -> Option<Vec<&str>> {
-        if !self.panes.contains_key(&pane)
-            || held_calls::vault_waits(crate::seal::for_process().state())
-        {
+        if !self.panes.contains_key(&pane) || self.held_vault_waits() {
             return None;
         }
         let unheard = match self.pane_hosts.get(&pane) {
@@ -258,8 +256,10 @@ impl State {
         if unheard || self.doubted_since(pane).is_some() {
             return None;
         }
-        let open = self.agent_more.calls.get(&pane)?;
-        let mut ids = CheckedCalls::unsettled_ids(open)?;
+        // No book is one without a call: the hook may tell of its call before
+        // anybody told that one began.
+        let open = self.agent_more.calls.get(&pane);
+        let mut ids = open.map_or_else(|| Some(Vec::new()), CheckedCalls::unsettled_ids)?;
         // A call of which two hooks said something else is open: what
         // stands in the terminal is not what anybody answered here.
         if ids.iter().any(|id| self.terminal.is_distrusted(pane, id)) {

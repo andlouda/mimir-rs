@@ -543,9 +543,9 @@ impl CoreLink {
 }
 
 impl State {
-    /// Whether a vault waits to be opened, as the seals of this process say.
-    fn held_vault_waits() -> bool {
-        vault_waits(crate::seal::for_process().state())
+    /// Whether the vault of this core waits to be opened, as its seals say.
+    pub(super) fn held_vault_waits(&self) -> bool {
+        vault_waits(self.held_seals.state())
     }
 
     /// Whether a pane can have a question put for it: it is there, and it is
@@ -616,7 +616,7 @@ impl State {
                 return Err("busy");
             }
         }
-        if Self::held_vault_waits() {
+        if self.held_vault_waits() {
             return Err("vault_locked");
         }
         let now = Instant::now();
@@ -682,7 +682,7 @@ impl State {
         if source != Source::User && self.typed_into.is_isolated(pane) {
             return (HeldOutcome::PaneClosed, None);
         }
-        if Self::held_vault_waits() {
+        if self.held_vault_waits() {
             for question in self.held.all() {
                 self.held_over(question, Unanswered::Vault);
             }

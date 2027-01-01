@@ -1083,8 +1083,9 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     // 48 since the tools for arranging the window (21 December 2026), 49
     // since what a client may do in each pane (23 December 2026), 51 since
     // the earlier sessions of an agent (24 December 2026), 52 since a client
-    // may end auto mode of a pane (30 December 2026).
-    assert_eq!(value.as_array().unwrap().len(), 52);
+    // may end auto mode of a pane (30 December 2026), 53 since one may
+    // answer a held call of another agent (1 January 2027).
+    assert_eq!(value.as_array().unwrap().len(), 53);
 }
 
 /// With a host the user allowed for good: every tool there is, in a call

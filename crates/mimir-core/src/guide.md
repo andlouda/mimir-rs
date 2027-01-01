@@ -42,11 +42,9 @@ each on its own: a higher level does not include a lower one.
   call the same line again after the user's yes. Enter always asks at a shell;
   text to a coding agent there goes unasked, and so does one carriage return at
   its end; your own shell tool still asks for rm and ssh (Mimir's hook).
-- Mimir's hook holds such a call of an agent until the user says yes in Mimir's
-  window. `held_call` lists the held calls of a pane; with `question` and
-  `allow` (level 4) you answer one for another agent while the user lets AI
-  clients work: never your own, and a yes only where the list does not say
-  that only the user may. Otherwise tell the user that a call waits.
+- Mimir's hook holds such a call until somebody says yes in Mimir's window.
+  `held_call` lists a pane's held calls and, with `question` and `allow` (level
+  4), answers one of another agent, never your own; some only the user allows.
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
   `purpose` is `server` is the user's own: every tool for it is refused.

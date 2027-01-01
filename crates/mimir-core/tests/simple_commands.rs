@@ -872,8 +872,9 @@ fn the_guide_tells_clients_of_the_switch_and_that_it_is_not_theirs() {
     // (64), the tools for arranging the window two more and the sessions
     // of this machine one (21 December 2026); the tools for the earlier
     // sessions of an agent two (24 December 2026); auto mode of a pane, with
-    // what always asks, five (30 December 2026).
-    assert!(Gate::guide().lines().count() <= 73);
+    // what always asks, five (30 December 2026); held calls four (1 January
+    // 2027).
+    assert!(Gate::guide().lines().count() <= 77);
 }
 
 /// Runs `work` on a thread of its own; `None` if it is not done in time.

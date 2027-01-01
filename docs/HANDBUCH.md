@@ -58,7 +58,8 @@ Ein Pane ist ein Terminal.
 | Sidebar zeigen oder verbergen | Strg+Umschalt+B |
 | Agent-Panel zeigen oder verbergen | Strg+Umschalt+P |
 | Im Verlauf suchen | Strg+Umschalt+F |
-| Die oberste Meldung schließen | Strg+Umschalt+J |
+| Die oberste Meldung schließen, eine Rückfrage ausblenden | Strg+Umschalt+J |
+| Ausgeblendete Rückfragen wieder zeigen | Strg+Umschalt+Alt+J |
 
 Jede Meldung hat einen Knopf **Schließen**. Schließen ändert nichts an dem, was sie sagt. Geschlossene Meldungen stehen bis zum Ende von Mimir auf der Seite **Einstellungen**.
 
@@ -277,7 +278,7 @@ Der Zugang wird nicht gespeichert: Nach jedem Start ist er aus. Eine Stufe, die 
 
 Die Stufen 1 und 2 gelten, sobald der Zugang an ist, außer du hast sie ausgeschaltet. Hast du einen Tresor, gilt nach dem Start höchstens Stufe 1, bis du ihn öffnest. Auf der Seite KI steht jedes Werkzeug unter seiner Stufe. Du kannst für ein einzelnes Pane eine niedrigere höchste Stufe setzen.
 
-Die Stufen schaltest du nicht einzeln. **"KI darf arbeiten"** (Strg+Umschalt+T, Menü eines Panes, oben auf der Seite KI) fragt einmal, nennt alles, was dafür aus ist (den Zugang und jede Stufe), und schaltet es nach deinem Ja zusammen ein: alles oder nichts. Passt die Frage nicht ganz ins Fenster, blättere mit dem Mausrad bis zum Ende; erst dann erscheint das Ja. Dann ist jedes Pane offen, das du nicht geschlossen hast, auch eines, das ein KI-Client öffnet, und gefragt wirst du dort nur noch bei der festen Liste. Fragt ein Agent im Pane selbst etwas, kann eine KI mit Enter antworten; nur Fragen, die Mimirs prüfender Hook ausgelöst hat, beantwortest allein du. Ausschalten nimmt alles zurück, was dieses Ja eingeschaltet hat, auch den Zugang. Soll eine KI **nur lesen**, lass den Schalter aus, wähle auf der Seite Einstellungen die Vorlage "Nur zusehen" und schalte unter "Details" den Zugang ein. Unter "Details zeigen" steht, welche Stufe an ist, seit wann und warum. "Alle Stufen ausschalten" steht auch dort und gilt sofort und ohne Frage, für alle vier Stufen, auch für Stufe 1, und in jedem Fenster von Mimir. Sie bleiben aus, auch nach einem Neustart, bis du sie wieder einschaltest. Nach jedem Start von Mimir sind "KI darf arbeiten" und die Stufen 3 und 4 aus.
+Die Stufen schaltest du nicht einzeln. **"KI darf arbeiten"** (Strg+Umschalt+T, Menü eines Panes, oben auf der Seite KI) fragt einmal, nennt alles, was dafür aus ist (den Zugang und jede Stufe), und schaltet es nach deinem Ja zusammen ein: alles oder nichts. Passt die Frage nicht ganz ins Fenster, blättere mit dem Mausrad bis zum Ende; erst dann erscheint das Ja. Dann ist jedes Pane offen, das du nicht geschlossen hast, auch eines, das ein KI-Client öffnet, und gefragt wirst du dort nur noch bei der festen Liste. Fragt ein Agent im Pane selbst etwas, kann eine KI mit Enter antworten; hält Mimirs prüfender Hook den Aufruf eines Agenten an, steht die Frage unten im Fenster, und auch eine KI aus einem anderen Pane darf dort antworten, nie für sich selbst und nie mit Ja zu dem, was dir vorbehalten ist (`/` oder `~` löschen, SSH-Schlüssel, der Tresor). Ausschalten nimmt alles zurück, was dieses Ja eingeschaltet hat, auch den Zugang. Soll eine KI **nur lesen**, lass den Schalter aus, wähle auf der Seite Einstellungen die Vorlage "Nur zusehen" und schalte unter "Details" den Zugang ein. Unter "Details zeigen" steht, welche Stufe an ist, seit wann und warum. "Alle Stufen ausschalten" steht auch dort und gilt sofort und ohne Frage, für alle vier Stufen, auch für Stufe 1, und in jedem Fenster von Mimir. Sie bleiben aus, auch nach einem Neustart, bis du sie wieder einschaltest. Nach jedem Start von Mimir sind "KI darf arbeiten" und die Stufen 3 und 4 aus.
 
 Hast du einen Tresor, muss er offen sein, damit du eine Stufe wieder einschalten kannst, die du ausgeschaltet hast, auch Stufe 1. Hast du ihn seit dem Start noch nicht geöffnet, gilt das für jede Stufe über 1.
 
@@ -289,6 +290,8 @@ Bei Aufrufen der Stufe 4 fragt Mimir unten im Fenster: wer, was, in welchem Pane
 - Je nach Werkzeug auch für dieses Pane oder immer erlauben.
 - Ohne Antwort gilt nach 120 Sekunden Nein.
 - Das Ja geht erst, wenn du den ganzen Text gesehen hast.
+- **Ausblenden** (Strg+Umschalt+J) beantwortet nichts. Die Zeit läuft weiter; Strg+Umschalt+Alt+J holt die Frage zurück.
+- Keine Frage nimmt dir die Tastatur: Du kannst in jedem Pane weiterschreiben.
 - Der Client heißt so, wie du ihn genannt hast.
 
 Für Befehle (`run_command`) gilt:
@@ -338,7 +341,7 @@ Hooks sind Befehle, die Claude Code bei Ereignissen aufruft. Mit Mimirs Hooks si
 Drei Dinge lassen sich getrennt schalten:
 
 - **Melden:** was der Agent tut. Ohne Texte aus der Sitzung.
-- **Prüfen:** vor einem Werkzeugaufruf. Aufrufe, die SSH-Schlüssel oder Mimirs Verzeichnisse nennen, werden abgelehnt; bei `rm`, `ssh` und den gefährlichen Mustern, die Mimir kennt, wird gefragt. Der Hook erlaubt nie etwas.
+- **Prüfen:** vor einem Werkzeugaufruf. Aufrufe, die SSH-Schlüssel oder Mimirs Verzeichnisse nennen, werden abgelehnt; bei `rm`, `ssh` und den gefährlichen Mustern, die Mimir kennt, wird gefragt. Mimir hält den Aufruf dafür an und fragt unten in seinem Fenster; der Agent wartet bis zu fünf Minuten auf deine Antwort, danach ist es ein Nein. In Panes mit tmux und auf SSH-Hosts steht dieselbe Frage auch im Terminal: Antwortest du im Fenster, drückt Mimir dort die Taste für dich. Der Hook erlaubt nur, wozu du (oder eine zugelassene KI in einem anderen Pane) Ja gesagt hast. Richte ihn nach dem Update einmal neu ein, hier und auf jedem SSH-Host: Ein alter Eintrag fragt nur im Terminal.
 - **Aufzeichnen:** was der Agent getan hat.
 
 **Wichtig:** Ob ein Ablehnen oder Fragen des prüfenden Hooks in einem echten Claude Code so wirkt wie beschrieben, ist noch nicht erprobt. Verlass dich nur so weit darauf, wie du es selbst gesehen hast.

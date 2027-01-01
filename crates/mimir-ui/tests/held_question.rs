@@ -2,8 +2,6 @@
 //! (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt fragen",
 //! "Was das Fenster zeigt, und was ein Ja deckt"): what the review of the
 //! branch `w-ask` found there (M2, M3, M7).
-//!
-//! Written without having been run (`W-ASK-NOTES.txt`).
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -385,4 +383,58 @@ fn the_question_says_everything_a_yes_covers(cx: &mut TestAppContext) {
     assert!(question.contains("/home/dev/project"), "{question}");
     assert!(question.contains("dangerouslyDisableSandbox"), "{question}");
     assert!(question.contains("run_in_background"), "{question}");
+}
+
+/// The production change this fails for: hiding a question and bringing it back
+/// needing a pointer, or one of the two keys answering it.
+#[gpui::test]
+fn the_keys_hide_a_question_and_bring_it_back(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    for question in [1, 2] {
+        setup.hold(held(question, "rm -rf build"));
+    }
+    setup.pass(ANSWER_REST);
+    for hidden in [1, 2, 2] {
+        setup.cx.simulate_keystrokes(mimir_ui::closing::CLOSE_KEYS);
+        setup.cx.run_until_parked();
+        assert_eq!(setup.hidden(), hidden);
+    }
+    // Only hidden ones are left: no key answers anything.
+    setup.pass(ANSWER_REST);
+    setup.yes_key();
+    setup.cx.simulate_keystrokes("ctrl-shift-n");
+    setup.cx.run_until_parked();
+    let keys = workspace::SHOW_QUESTIONS_KEYS;
+    setup.cx.simulate_keystrokes(keys);
+    setup.cx.run_until_parked();
+    assert_eq!(setup.hidden(), 0);
+    assert!(setup.core.answers().is_empty());
+    setup.pass(ANSWER_REST);
+    setup.yes_key();
+    assert_eq!(setup.core.answers(), [(1, true)]);
+}
+
+/// The production change this fails for: a long command taking the room of the
+/// panes, or its end not being in reach any more for that.
+#[gpui::test]
+fn a_long_call_leaves_the_panes_half_of_the_window(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let long = format!("rm -rf {}", "build/part ".repeat(1200));
+    setup.hold(held(1, &long));
+    for (width, height) in [(640., 480.), (1200., 800.), (2560., 1400.)] {
+        setup.cx.simulate_resize(size(px(width), px(height)));
+        setup.cx.run_until_parked();
+        let bar = setup.cx.debug_bounds("ai-question").expect("the bar");
+        let most = workspace::question_most(height, 1.);
+        assert!(f32::from(bar.size.height) <= most + 1., "{bar:?}");
+        assert!(most <= (height / 2.).max(260.), "{height}: {most}");
+    }
+    setup.pass(ANSWER_REST);
+    setup.yes_key();
+    assert!(setup.core.answers().is_empty(), "the end was not in view");
+    for _ in 0..40 {
+        setup.pass(ANSWER_REST);
+        setup.yes_key();
+    }
+    assert_eq!(setup.core.answers(), [(1, true)], "the key reads on");
 }

@@ -737,7 +737,8 @@ fn no_yes_to_levels_before_the_end_of_the_bar_was_seen(cx: &mut TestAppContext) 
     let events = told(&mut setup);
     let_the_bar_rest(&mut setup);
     let bar = setup.cx.debug_bounds("lift").expect("the bar");
-    assert!(bar.size.height <= px(320. * mimir_ui::workspace::QUESTION_SHARE));
+    let most = mimir_ui::workspace::question_most(320., 20. / mimir_ui::theme::REM);
+    assert!(bar.size.height <= px(most));
     assert!(setup.cx.debug_bounds("lift-confirm").is_none());
     let offered = |setup: &mut Setup| {
         setup

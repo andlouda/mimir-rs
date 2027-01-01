@@ -32,10 +32,17 @@
 //! any dialog stands. It counts for what is older than the last prompt of the
 //! user's ([`State::users_prompt`]): a program in the pane can forge the
 //! event, and not the Enter of the user. On this machine the process that says
-//! it must be the one that took that prompt: a second one that goes on with the
-//! same session in another window names the same session
-//! (`claude -p --resume <id>`, seen on 1 January 2027). And it ends nothing
-//! while a question for a permission is known to be open.
+//! it must be the one that took that prompt, and the one that was in front of
+//! the pane when it took that Enter ([`State::agent_got_the_enter`]): a second
+//! one that goes on with the same session in another window names the same
+//! session (`claude -p --resume <id>`, seen on 1 January 2027), and one that is
+//! started again and again says "prompt" within any five seconds (finding L2 of
+//! the review of `0f95595d..bd596304`). A process is its number and its start;
+//! one nobody can name is not that one. And it ends nothing while a question
+//! for a permission was known to be open when it came.
+//!
+//! **The Claude Code of a call is gone.** Its dialog went with it
+//! ([`super::checked_calls`]).
 //!
 //! **No prompt and no Enter ends anything.** What is typed while a dialog
 //! stands goes into the input line of the agent, its Enter sends it, and the
@@ -59,6 +66,7 @@ use mimir_proto::{AgentEvent, AgentEventKind, AgentProgram, PaneId, WaitsFor};
 
 use super::agent_state::is_checked_tool;
 use super::State;
+use crate::lineage::ProcessId;
 
 /// The core hears of lost lines at most once a second
 /// (`hook_server::Losses`, `remote_hooks::limits`): after a loss it was told
@@ -91,6 +99,17 @@ pub(super) struct Doubt {
     /// What a prompt has to be younger than to count against it. After a loss
     /// more may be lost for a while, untold.
     since: Instant,
+}
+
+/// The last prompt of the user's, as far as it is known to be theirs.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Prompted {
+    /// When the pane took the Enter that sent it off.
+    at: Instant,
+    /// The number of that Enter.
+    enter: u64,
+    /// The Claude Code that said it took a prompt.
+    took_it: Option<ProcessId>,
 }
 
 /// Whether Mimir's checking hook can run in this agent at all.
@@ -137,9 +156,13 @@ impl State {
     /// (finding L4 of the review of `9d07e04f..0f95595d`): it may be taken out
     /// of the settings, or be heard again, while a dialog stands of which
     /// nobody told. Asked with every event of the pane, every round and before
-    /// every look at who is in front.
+    /// every look at who is in front. Here it is the calls of a Claude
+    /// Code that is gone that are looked at.
     pub(super) fn keep_what_checks(&mut self, pane: PaneId) {
         let Some(host) = self.pane_hosts.get(&pane).map(std::sync::Arc::clone) else {
+            if let Some(calls) = self.agent_more.calls.get_mut(&pane) {
+                calls.makers_are_gone(ProcessId::still_runs);
+            }
             return;
         };
         if host.checks_unheard() {
@@ -195,11 +218,17 @@ impl State {
 
     /// An event of an agent in a pane, whoever's it is: a call of a checked
     /// tool that began leaves the pane in doubt.
-    pub(super) fn call_began(&mut self, pane: PaneId, event: &AgentEvent) {
+    pub(super) fn call_began(
+        &mut self,
+        pane: PaneId,
+        event: &AgentEvent,
+        maker: Option<ProcessId>,
+    ) {
         if event.kind == AgentEventKind::CallBegan && is_checked_tool(event) {
             let checked = self.may_check(pane);
             let calls = self.agent_more.calls.entry(pane).or_default();
-            calls.began(event.call.as_deref(), event.subagent.as_deref(), checked);
+            let subagent = event.subagent.as_deref();
+            calls.began(event.call.as_deref(), subagent, checked, maker);
         }
     }
 
@@ -294,11 +323,28 @@ impl State {
         self.agent_more.doubt.insert(pane, doubt);
     }
 
-    /// The pane took an Enter that the user pressed or said yes to.
-    pub(super) fn user_entered(&mut self, pane: PaneId) {
+    /// The pane took an Enter that the user pressed or said yes to. `enter`:
+    /// its number.
+    pub(super) fn user_entered(&mut self, pane: PaneId, enter: u64) {
         let now = Instant::now();
-        self.agent_more.entered.insert(pane, now);
+        self.agent_more.entered.insert(pane, (now, enter));
         self.agent_more.last_enter.insert(pane, now);
+    }
+
+    /// This Claude Code was in front of the pane when it took the user's Enter
+    /// of this number. Heard once the system has said it, which may be after
+    /// the prompt.
+    pub(super) fn agent_got_the_enter(
+        &mut self,
+        pane: PaneId,
+        enter: u64,
+        agent: Option<ProcessId>,
+    ) {
+        let known = self.agent_more.front_at_enter.get(&pane);
+        let is_older = known.is_some_and(|(known, _)| *known > enter);
+        if self.panes.contains_key(&pane) && !is_older {
+            self.agent_more.front_at_enter.insert(pane, (enter, agent));
+        }
     }
 
     /// No hook of this machine will ever tell of the Enter of the user's that
@@ -331,27 +377,53 @@ impl State {
     /// The kept session took a prompt. If it is the one the user's last Enter
     /// sent off, what is older than that Enter may end when the agent is at
     /// rest. One Enter is one prompt. `sender`: the process that took it.
-    pub(super) fn users_prompt(&mut self, pane: PaneId, event: &AgentEvent, sender: Option<u32>) {
+    pub(super) fn users_prompt(
+        &mut self,
+        pane: PaneId,
+        event: &AgentEvent,
+        sender: Option<ProcessId>,
+    ) {
         if event.self_made {
             return;
         }
         let entered = self.agent_more.entered.remove(&pane);
-        if let Some(at) = entered.filter(|at| at.elapsed() <= PROMPT_FOLLOWS) {
-            self.agent_more.prompted.insert(pane, (at, sender));
+        if let Some((at, enter)) = entered.filter(|(at, _)| at.elapsed() <= PROMPT_FOLLOWS) {
+            let prompted = Prompted {
+                at,
+                enter,
+                took_it: sender,
+            };
+            self.agent_more.prompted.insert(pane, prompted);
         }
+    }
+
+    /// Whether this process is the one the user's prompt went to: it said that
+    /// it took one, and it was in front of the pane at that Enter. On a host
+    /// nobody names a process.
+    fn took_the_prompt(&self, pane: PaneId, prompt: &Prompted, sender: Option<ProcessId>) -> bool {
+        if self.pane_hosts.contains_key(&pane) {
+            return true;
+        }
+        let front = self.agent_more.front_at_enter.get(&pane);
+        sender.is_some()
+            && prompt.took_it == sender
+            && front.is_some_and(|front| *front == (prompt.enter, sender))
     }
 
     /// The kept session says that nothing of it runs that could ask. Only the
     /// process counts that took the prompt of the user's, and only where no
-    /// question for a permission is known to be open (findings L5 and L2 of the
-    /// review of `9d07e04f..0f95595d`).
-    pub(super) fn agent_rests(&mut self, pane: PaneId, sender: Option<u32>) {
-        let Some((prompt, took_it)) = self.agent_more.prompted.get(&pane).copied() else {
+    /// question for a permission was known to be open when it said so: the
+    /// caller has looked, before the event was taken in and cleared it
+    /// (findings L5 and L2 of the review of `9d07e04f..0f95595d`, L6 of that of
+    /// `0f95595d..bd596304`).
+    pub(super) fn agent_rests(&mut self, pane: PaneId, sender: Option<ProcessId>) {
+        let Some(prompted) = self.agent_more.prompted.get(&pane).copied() else {
             return;
         };
-        if took_it != sender || self.permission_is_open(pane) {
+        if !self.took_the_prompt(pane, &prompted, sender) {
             return;
         }
+        let prompt = prompted.at;
         if let Some(calls) = self.agent_more.calls.get_mut(&pane) {
             calls.at_rest(prompt);
         }

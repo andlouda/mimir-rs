@@ -46,13 +46,8 @@ async fn the_enter_alone_ends_a_doubt_only_where_the_settings_hold_no_reporting_
                 .await;
             assert!(setup.is_the_users().await, "{here:?}: a client's command");
             setup.input(stamp, b"\r").await;
-            // The places of the hooks are looked at behind the Enter.
-            for _ in 0..200 {
-                if !is_over || !setup.is_the_users().await {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            // The places of the hooks were looked at behind the Enter: in both
+            // cases the look is over here.
             assert_eq!(setup.is_the_users().await, !is_over, "{here:?}");
         }
     }
@@ -292,10 +287,12 @@ async fn another_agent_found_in_the_pane_does_not_end_an_open_call() {
     let setup = Setup::new().await;
     setup.works().await;
     setup.verdict(Verdict::NONE).await;
-    setup.round_finds(50).await;
+    setup
+        .round_finds(agent().expect("this process").number)
+        .await;
     assert!(!setup.is_the_users().await);
     setup.hook(E::PreToolUse, Some("t1")).await;
-    setup.round_finds(51).await;
+    setup.round_finds(u32::MAX).await;
     assert!(setup.is_the_users().await);
     setup.user_has_an_answer().await;
     assert!(!setup.is_the_users().await);
@@ -323,7 +320,7 @@ async fn rest_ends_no_question_that_is_younger_than_the_prompt() {
         pane: setup.pane,
         keys: mimir_agents::AnswerKeys::default(),
         is_the_users: true,
-        enter: true,
+        enter: Some(u64::MAX),
     };
     assert!(setup.core.envelopes.send(told).await.is_ok());
     let told = Envelope::NoHookTells {
@@ -384,3 +381,7 @@ mod rest;
 #[cfg(test)]
 #[path = "question_two_hooks_tests.rs"]
 mod two_hooks;
+
+#[cfg(test)]
+#[path = "question_silent_tests.rs"]
+mod silent;

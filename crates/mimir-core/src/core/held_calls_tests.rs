@@ -190,7 +190,9 @@ fn every_ending_has_its_word_for_the_log_and_for_the_hook() {
             (Ended::Yes(_), _) | (_, Held::Yes) => panic!("{ended:?}"),
             (_, Held::No(why)) => {
                 assert!(HELD_WHYS.contains(&why), "{ended:?}");
-                assert!(ended.word().contains("_no_"), "{ended:?}");
+                // Answered in the terminal: nobody here knows how.
+                let is_known = ended != Ended::Without(Unanswered::ByHand);
+                assert_eq!(ended.word().contains("_no_"), is_known, "{ended:?}");
             }
         }
     }

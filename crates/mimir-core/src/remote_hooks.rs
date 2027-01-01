@@ -2189,7 +2189,7 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, slot: OwnedSema
             // byte; its pane is the pane of this host with exactly the
             // mark it names, as for an event.
             let of_this_host = Arc::clone(&shared);
-            let find_pane = |mark: PaneMark| async move { of_this_host.find(mark).await };
+            let find_pane = |mark: PaneMark| async move { of_this_host.find(mark).await.into() };
             let checked = hook_server::answer_check(
                 &line,
                 find_pane,

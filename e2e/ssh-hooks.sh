@@ -227,6 +227,18 @@ check_call() { # <name> <tool> <command> <deny|ask|none> <rule or ->
   fi
 }
 
+# Waits until the log of the hooks has an entry with this word: what the core
+# did with the question of a call, never the call itself.
+until_hook_entry() { # <name> <word>
+  local log="$W/home/.local/state/mimir-rs/audit/hooks/audit.log" began=$SECONDS
+  while [ $((SECONDS - began)) -lt 15 ]; do
+    grep -qs "\"tool\":\"$2\"" "$log" && { record PASS "$LABEL$1" "$2 (after $((SECONDS - began)) s)"; return 0; }
+    sleep 0.5
+  done
+  record FAIL "$LABEL$1" "no entry $2 in the log of the hooks"
+  return 1
+}
+
 # What the window must say of the pane of the agent, in the sidebar and in
 # the overview alike, and what the agent panel says.
 agrees() { # <name> <state> <waits_for or None> <subagents> <panel state>
@@ -585,6 +597,9 @@ print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
   fi
   check_call "a key: denied" Bash 'cat ~/.ssh/id_ed25519' deny ssh_files
   check_call "rm: asked" Bash 'rm -rf x' ask rm
+  # The hook of a host never allows: it tells the core of its call, and the same
+  # question stands in Mimir's window (docs/SPEC.md, "Wer am Socket antwortet").
+  until_hook_entry "the question of the host is in the window" hook_held
   check_call "ls: no decision" Bash 'ls' none -
   # The harmless call beside it does not end the question of the hook (docs/
   # SPEC.md, "Der Agent fragt gerade selbst etwas"): only the end of the call
@@ -594,6 +609,8 @@ print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
   agrees "the dialog of the hook: waiting" waiting "'permission'" 0 waiting
   trigger "PostToolUse Bash $(printf '%s' 'rm -rf x' | od -An -tx1 | tr -d ' \n')"
   until_look "${LABEL}the sidebar counts the denial" "panes[$AGENT_PANE]['check']" "denied 1 ssh_files" 15
+  # Its call is over, and nobody answered in the window: it was the terminal.
+  until_hook_entry "answered by hand, the question leaves the window" hook_held_by_hand
   check_call "rm again: asked" Bash 'rm -rf y' ask rm
   until_look "${LABEL}the sidebar says Mimir asks" "panes[$AGENT_PANE]['check']" "asking rm" 15
   pictures checking

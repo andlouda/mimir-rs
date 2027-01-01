@@ -362,14 +362,6 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
         (
             Tool::HeldCall {
                 pane: 3,
-                question: None,
-                allow: None,
-            },
-            r#"{"type":"held_call","pane":3}"#,
-        ),
-        (
-            Tool::HeldCall {
-                pane: 3,
                 question: Some(7),
                 allow: Some(false),
             },
@@ -407,6 +399,14 @@ fn every_tool_on_the_wire() {
 
 #[test]
 fn the_other_forms_of_the_tools() {
+    pinned(
+        &Tool::HeldCall {
+            pane: 3,
+            question: None,
+            allow: None,
+        },
+        r#"{"type":"held_call","pane":3}"#,
+    );
     pinned(
         &Tool::ReadPane {
             pane: 0,

@@ -365,6 +365,8 @@ fn each_level_names_the_tools_it_covers() {
             "current_access",
             // The same for each pane (23 December 2026).
             "list_pane_rights",
+            // Which calls of an agent are held (1 January 2027).
+            "held_call",
             "list_folders",
             "list_profiles",
             "list_host_sessions",
@@ -419,6 +421,8 @@ fn each_level_names_the_tools_it_covers() {
     assert_eq!(
         names(Level::Run),
         [
+            // An answer to a held call of another agent (1 January 2027).
+            "held_call",
             "send_enter",
             "close_pane",
             "connect_profile",

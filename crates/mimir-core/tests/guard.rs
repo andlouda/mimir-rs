@@ -177,8 +177,9 @@ fn a_line_the_hook_sends_is_read_back_as_the_same_call() {
                 mark,
                 call: read,
                 mode,
+                id,
             } => {
-                assert_eq!(mode, None);
+                assert_eq!((mode, id), (None, None));
                 assert_eq!(
                     mark.map(|mark| mark.as_str().to_owned()).as_deref(),
                     Some(MARK)
@@ -504,5 +505,53 @@ fn a_permission_mode_is_one_of_a_closed_list_and_only_in_its_version() {
             }
             other => panic!("{line}: {other:?}"),
         }
+    }
+}
+
+/// Finding L1 of the review of `0f95595d..bd596304`. The production change this
+/// fails for: the id of the call being lost on its way, taken in another form
+/// or in an older line, or a line that has to name its call doing without.
+#[test]
+fn a_line_names_its_call_in_its_version_alone() {
+    let call = Call::from_tool_input("Bash", &json!({"command": "ls"})).unwrap();
+    let call = call.in_directory(Some("/home/dev/project"));
+    for mode in [None, Some("plan")] {
+        let line = call.named_check_line(Some(MARK), mode, "toolu_01");
+        match guard::read_check_line(line.strip_suffix(b"\n").unwrap()) {
+            CheckLine::Check {
+                mark,
+                call: read,
+                mode: said,
+                id,
+            } => {
+                assert!(mark.is_some());
+                assert_eq!(read, call, "no rule sees the id");
+                assert_eq!(said.map(mimir_proto::PermissionMode::word), mode);
+                assert_eq!(id.as_deref(), Some("toolu_01"));
+            }
+            other => panic!("{mode:?}: {other:?}"),
+        }
+    }
+    for (version, about) in [
+        ("4", r#""call":"a b","#),
+        ("4", r#""call":7,"#),
+        ("4", ""),
+        ("3", r#""call":"toolu_01","#),
+        ("1", r#""call":"toolu_01","#),
+    ] {
+        let line = format!(
+            r#"{{"v":{version},{about}"check":{{"tool_name":"Bash","tool_input":{{"command":"ls"}},"permission_mode":"plan"}}}}"#
+        );
+        match guard::read_check_line(line.as_bytes()) {
+            CheckLine::Unreadable(verdict) => {
+                assert_eq!(verdict, Verdict::ask("unreadable"), "{line}");
+            }
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    let newer = r#"{"v":5,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#;
+    match guard::read_check_line(newer.as_bytes()) {
+        CheckLine::Unreadable(verdict) => assert_eq!(verdict, Verdict::ask(guard::NEWER)),
+        other => panic!("{other:?}"),
     }
 }

@@ -196,7 +196,7 @@ const READ_AFTER_A_CONNECT: [(&str, &str); 4] = [
 /// not count as swept unseen (finding TH-3 of the review). The other
 /// calls are made so that the window can carry each out. Whoever adds one
 /// says why the call cannot be made to pass instead.
-const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 3] = [
+const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 4] = [
     (
         "open_reference",
         RefusalCode::Invalid,
@@ -211,6 +211,11 @@ const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 3] = [
         "resume_agent_session",
         RefusalCode::Barred,
         "held back at the gate, and the window carries it out for nobody",
+    ),
+    (
+        "held_call",
+        RefusalCode::Invalid,
+        "the gate asks the core itself (`access::held`); the window has no part in it",
     ),
 ];
 

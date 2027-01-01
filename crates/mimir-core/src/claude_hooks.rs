@@ -113,7 +113,7 @@ pub const RECOMMENDED_TIMEOUT: u64 = 5;
 pub const HANDLER_TYPES: [&str; 4] = ["command", "http", "prompt", "agent"];
 
 /// The member of a settings file that holds the hooks.
-const HOOKS: &str = "hooks";
+pub(crate) const HOOKS: &str = "hooks";
 /// The fields of a handler Mimir knows. Others are kept and marked.
 const KNOWN_HANDLER_FIELDS: [&str; 12] = [
     "type",

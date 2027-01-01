@@ -2868,6 +2868,8 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "call the same line again after the user's yes. Enter always asks at a shell",
         "text to a coding agent there goes unasked, and so does one carriage return at its end",
         "your own shell tool still asks for rm and ssh",
+        // Who answers a held call.
+        "answers one of another agent, never your own; some only the user allows.",
         // Pane numbers outlive a restart of Mimir as numbers of no pane.
         "A number is never given twice: one from before Mimir restarted names no pane.",
     ] {
@@ -2886,8 +2888,9 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // one (21 December 2026). The two tools for the earlier sessions of an
     // agent two more (24 December 2026): what each does, a line each. Auto
     // mode five (30 December 2026): an agent that does not know what asks
-    // there writes commands that ask.
-    assert!(Gate::guide().lines().count() <= 73);
+    // there writes commands that ask. Held calls four (1 January 2027): whose
+    // an agent may answer, and that its own waits for somebody else.
+    assert!(Gate::guide().lines().count() <= 77);
     assert!(Gate::guide().is_ascii());
 }
 

@@ -18,19 +18,27 @@
 //! Claude Code follows its settings while it runs (seen with 2.1.358 on
 //! 1 January 2027): an entry that is taken out reports no more, from that moment
 //! on. The dialog it asked before stands on, and nobody will tell of its end. So
-//! a file Mimir sets its hooks up in that changed since the agent started
-//! counts as one with hooks, and an agent whose hook was heard in this run is one
+//! every one of these files counts as one with hooks if it changed since the
+//! agent started: written anew, put in its place, a link that was pointed
+//! elsewhere, or something put into or taken out of the directory it lies in
+//! (finding L4 of the review of `0f95595d..bd596304`; a file that was deleted
+//! leaves no other trace). And an agent whose hook was heard in this run is one
 //! that reports.
+//!
+//! The times of files are those of the clock of the machine, and the age of a
+//! process is not. By as much as that clock was set since Mimir started, a
+//! change may be younger than it looks ([`note_the_clock`]).
 
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use mimir_proto::AgentKind;
 use serde_json::Value;
 
+use super::checking_entries::Entries;
 use crate::agent::{first_of, Root};
 use crate::claude_hooks::{self, FileState};
 use crate::core::CoreOptions;
@@ -115,39 +123,96 @@ impl Look {
     /// Whether nothing was found that could report. Not on the thread of the
     /// core: it reads files and processes.
     pub(super) async fn finds_none(self) -> bool {
-        let in_tmux = matches!(self.root, Root::Session(_));
-        let Ok(Some(first)) = first_of(self.host.as_ref(), self.root).await else {
-            return false;
-        };
-        let look = move || {
-            // The other panes of a session hang below its server as well.
-            let top = match in_tmux {
-                true => lineage::seen_in_proc(first)?.parent,
-                false => first,
-            };
-            let agents = agents_below(top)?;
-            Some(!may_report(&self.set_up, &agents, &self.heard))
-        };
-        // A path that a program named may lead to a file that never answers.
-        let look = move || lineage::bounded(look);
-        let found = tokio::task::spawn_blocking(look).await;
-        found.ok().flatten().unwrap_or(false)
+        let (set_up, heard) = (self.set_up, self.heard);
+        let found = with_agents_of(self.host.as_ref(), self.root, move |agents| {
+            !may_report(&set_up, agents, &heard)
+        });
+        found.await.unwrap_or(false)
     }
+}
+
+/// Whether a Claude Code of this pane has a checking entry of Mimir's that may
+/// have it ask without a word to anybody: its program is not there
+/// ([`super::checking_entries`]). `true` as well where nobody can say.
+pub(super) async fn may_ask_in_silence(host: &dyn Host, root: Root) -> bool {
+    let silent = |agents: &[Agent]| {
+        let mut entries = agents.iter().map(Entries::of);
+        entries.any(|entries| entries.may_ask_in_silence())
+    };
+    with_agents_of(host, root, silent).await.unwrap_or(true)
+}
+
+/// Asks `look` about every Claude Code of a pane, away from the runtime. `None`
+/// where one of them cannot be looked at, or not in time.
+async fn with_agents_of<T: Send + 'static>(
+    host: &dyn Host,
+    root: Root,
+    look: impl FnOnce(&[Agent]) -> T + Send + 'static,
+) -> Option<T> {
+    let in_tmux = matches!(root, Root::Session(_));
+    let first = first_of(host, root).await.ok().flatten()?;
+    let look = move || {
+        // The other panes of a session hang below its server as well.
+        let top = match in_tmux {
+            true => lineage::seen_in_proc(first)?.parent,
+            false => first,
+        };
+        Some(look(&agents_below(top)?))
+    };
+    // A path that a program named may lead to a file that never answers.
+    let look = move || lineage::bounded(look);
+    tokio::task::spawn_blocking(look).await.ok().flatten()
+}
+
+/// By how much the clock of the machine was ahead of the time since its start
+/// when Mimir began.
+static CLOCK_WAS: OnceLock<Duration> = OnceLock::new();
+
+fn clock_is_ahead() -> Option<Duration> {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    now.ok()?.checked_sub(crate::vault_lock::boot_time()?)
+}
+
+/// Keeps how the clock of the machine stands, once: a machine without a battery
+/// for it gets the time from the network some time after its start.
+pub(super) fn note_the_clock() {
+    if let Some(ahead) = clock_is_ahead() {
+        let _ = CLOCK_WAS.set(ahead);
+    }
+}
+
+/// By how much the clock was set since then. `None` where nobody can say.
+fn clock_was_set_by() -> Option<Duration> {
+    Some(CLOCK_WAS.get()?.abs_diff(clock_is_ahead()?))
 }
 
 /// A Claude Code that runs, and the places it takes its settings from.
 #[derive(Debug)]
-struct Agent {
+pub(super) struct Agent {
     #[cfg(test)]
     process: u32,
     /// For how long it runs; `None` where nobody can say.
     runs_for: Option<Duration>,
     /// The file of the user as this agent finds it.
-    user: PathBuf,
+    pub(super) user: PathBuf,
     /// Those of its project, and what its command line names.
-    others: Vec<PathBuf>,
+    pub(super) others: Vec<PathBuf>,
     /// Settings written out in its command line.
-    written_out: bool,
+    pub(super) written_out: Vec<String>,
+}
+
+#[cfg(test)]
+impl Agent {
+    /// One that reads these files, and has this in its command line.
+    pub(super) fn made(user: PathBuf, others: Vec<PathBuf>, written_out: Vec<String>) -> Self {
+        Self {
+            process: 0,
+            runs_for: None,
+            user,
+            others,
+            written_out,
+        }
+    }
 }
 
 /// Every Claude Code of this machine at or below this process. `None` where
@@ -205,7 +270,7 @@ fn words_in_proc(process: ProcessId, file: &str) -> Option<Vec<std::ffi::OsStrin
     )
 }
 
-fn agent_of(process: ProcessId) -> Option<Agent> {
+pub(super) fn agent_of(process: ProcessId) -> Option<Agent> {
     let directory = std::fs::read_link(format!("/proc/{}/cwd", process.number)).ok()?;
     let environment = words_in_proc(process, "environ")?;
     let words = words_in_proc(process, "cmdline")?;
@@ -239,9 +304,9 @@ fn agent_of(process: ProcessId) -> Option<Agent> {
 }
 
 /// What a command line gives as settings (`--settings <file or JSON>`): the
-/// files, and whether the name of the hook stands in what is written out there.
-fn settings_named(words: &[std::ffi::OsString], directory: &Path) -> (Vec<PathBuf>, bool) {
-    let (mut files, mut written_out) = (Vec::new(), false);
+/// files, and what is written out there.
+fn settings_named(words: &[std::ffi::OsString], directory: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut files, mut written_out) = (Vec::new(), Vec::new());
     let mut words = words.iter().map(|word| word.to_string_lossy());
     while let Some(word) = words.next() {
         let named = match word.strip_prefix("--settings") {
@@ -251,7 +316,7 @@ fn settings_named(words: &[std::ffi::OsString], directory: &Path) -> (Vec<PathBu
         };
         match named {
             Some(text) if text.trim_start().starts_with('{') => {
-                written_out |= text.contains(claude_hooks::HOOK_PROGRAM);
+                written_out.push(text);
             }
             Some(file) => files.push(directory.join(file)),
             None => {}
@@ -263,31 +328,54 @@ fn settings_named(words: &[std::ffi::OsString], directory: &Path) -> (Vec<PathBu
 /// Whether a hook of Mimir's may report the end of a turn or a prompt by one of
 /// the places these agents take their hooks from.
 fn may_report(set_up: &[PathBuf], agents: &[Agent], heard: &Heard) -> bool {
-    let has_changed = |agent: &Agent| {
-        let files = set_up.iter().chain(std::iter::once(&agent.user));
-        agent.runs_for.is_none_or(|runs_for| {
-            files
-                .into_iter()
-                .any(|file| has_changed_within(file, runs_for))
-        })
+    let Some(managed) = managed() else {
+        return true;
     };
+    let has_changed = |agent: &Agent| {
+        let Some((runs_for, set_by)) = agent.runs_for.zip(clock_was_set_by()) else {
+            return true;
+        };
+        let within = runs_for + set_by;
+        let its = std::iter::once(&agent.user).chain(&agent.others);
+        its.chain(set_up)
+            .chain(&managed)
+            .any(|file| has_changed_within(file, within) || was_moved_within(file, within))
+    };
+    let names_it = |text: &String| text.contains(claude_hooks::HOOK_PROGRAM);
     let own = agents
         .iter()
         .flat_map(|agent| std::iter::once(&agent.user).chain(&agent.others));
     heard.may_still_speak()
-        || agents.iter().any(|agent| agent.written_out)
+        || agents
+            .iter()
+            .any(|agent| agent.written_out.iter().any(names_it))
         || set_up
             .iter()
             .chain(own)
             .any(|file| holds_a_reporting_hook(file))
-        || managed().is_none_or(|files| files.iter().any(|file| holds_a_reporting_hook(file)))
+        || managed.iter().any(|file| holds_a_reporting_hook(file))
         || agents.iter().any(has_changed)
 }
 
-/// Whether this file was written or put in its place within this time. `true`
-/// where nobody can say; a file that is not there was not.
+/// Whether the directory of this file had something put into it, taken out of
+/// it or renamed within this time, or was put in its place itself: the file may
+/// have been another one, or there at all.
+fn was_moved_within(file: &Path, time: Duration) -> bool {
+    file.parent()
+        .is_some_and(|directory| has_changed_within(directory, time))
+}
+
+/// Whether this file was written or put in its place within this time, or the
+/// link of this name. `true` where nobody can say; a file that is not there was
+/// not.
 fn has_changed_within(file: &Path, time: Duration) -> bool {
-    let about = match std::fs::metadata(file) {
+    [std::fs::symlink_metadata(file), std::fs::metadata(file)]
+        .into_iter()
+        .any(|about| is_younger_than(about, time))
+}
+
+fn is_younger_than(about: std::io::Result<std::fs::Metadata>, time: Duration) -> bool {
+    let about = match about {
         Ok(about) => about,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };
@@ -303,7 +391,7 @@ fn has_changed_within(file: &Path, time: Duration) -> bool {
 }
 
 /// The managed settings of this machine. `None` where nobody can say.
-fn managed() -> Option<Vec<PathBuf>> {
+pub(super) fn managed() -> Option<Vec<PathBuf>> {
     let mut files = vec![PathBuf::from(MANAGED)];
     match std::fs::read_dir(MANAGED_MORE) {
         Ok(more) => {
@@ -343,195 +431,5 @@ fn names_the_hook(value: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(event: &str, command: &str) -> String {
-        format!(
-            r#"{{"hooks":{{"{event}":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#
-        )
-    }
-
-    /// The production change this fails for: a file nobody can read passing
-    /// for one without hooks, a checking hook alone for one that reports, or
-    /// an entry in the second file not counting.
-    #[test]
-    fn hooks_are_expected_unless_the_files_say_that_there_are_none() {
-        let place = tempfile::tempdir().unwrap();
-        let (user, own) = (place.path().join("user"), place.path().join("own"));
-        let files = [user.clone(), own.clone()];
-        let may_report = |files: &[PathBuf]| may_report(files, &[], &Heard::default());
-        assert!(!may_report(&files), "no file");
-        for (text, reports) in [
-            (entry("PreToolUse", "/opt/mimir-hook check"), false),
-            (entry("Stop", "/opt/another"), false),
-            (entry("Stop", "/opt/mimir-hook"), true),
-            (entry("UserPromptSubmit", "/opt/mimir-hook"), true),
-            ("no settings".to_owned(), true),
-        ] {
-            for file in [&user, &own] {
-                std::fs::write(file, &text).unwrap();
-                assert_eq!(may_report(&files), reports, "{text}");
-                std::fs::remove_file(file).unwrap();
-            }
-        }
-    }
-
-    /// A program called `claude` that does nothing, and its end with the test.
-    struct Running(std::process::Child);
-
-    impl Running {
-        fn start(place: &Path, project: &Path, configured: Option<&Path>) -> Self {
-            let program = place.join("claude");
-            if !program.exists() {
-                std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
-            }
-            let mut command = std::process::Command::new("/bin/sh");
-            // A shell that stays above it, as in a pane.
-            command.args(["-c", r#""$1" 300; :"#, "sh"]).arg(program);
-            command.env("HOME", place.join("home")).current_dir(project);
-            if let Some(configured) = configured {
-                command.env("CLAUDE_CONFIG_DIR", configured);
-            }
-            let running = Self(command.spawn().unwrap());
-            for _ in 0..500 {
-                if agents_below(running.0.id()).is_some_and(|agents| !agents.is_empty()) {
-                    return running;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("the agent was never found");
-        }
-
-        /// Whether a hook may report in its pane, if this was heard before.
-        fn reports(&self, set_up: &[PathBuf], heard: &[Option<u32>]) -> bool {
-            let mut all = Heard::default();
-            heard.iter().for_each(|sender| all.note(*sender));
-            let agents = agents_below(self.0.id()).expect("they can be looked at");
-            assert_eq!(agents.len(), 1, "{agents:?}");
-            may_report(set_up, &agents, &all)
-        }
-
-        fn agent(&self) -> u32 {
-            agents_below(self.0.id()).expect("looked at")[0].process
-        }
-    }
-
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let agent = agents_below(self.0.id()).unwrap_or_default();
-            for one in agent {
-                if let Some(process) = rustix::process::Pid::from_raw(one.process.cast_signed()) {
-                    let _ = rustix::process::kill_process(process, rustix::process::Signal::KILL);
-                }
-            }
-            let _ = self.0.wait();
-        }
-    }
-
-    fn write(file: &Path, text: &str) {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-
-    /// Finding L1. The production change this fails for: one of the places a
-    /// running Claude Code takes its hooks from not being looked at.
-    #[test]
-    fn each_place_the_running_agent_reads_is_looked_at() {
-        let reporting = entry("Stop", "/opt/mimir-hook");
-        for at in [
-            "home/.claude/settings.json",
-            "configured/settings.json",
-            "work/project/.claude/settings.json",
-            "work/project/.claude/settings.local.json",
-            "work/.claude/settings.json",
-        ] {
-            for holds in [false, true] {
-                let place = tempfile::tempdir().unwrap();
-                let place = place.path().canonicalize().unwrap();
-                let project = place.join("work/project");
-                std::fs::create_dir_all(&project).unwrap();
-                write(&place.join(at), if holds { &reporting } else { "{}" });
-                let configured = place.join("configured");
-                let is_configured = at.starts_with("configured");
-                // What was written before it started is no change.
-                std::thread::sleep(Duration::from_millis(50));
-                let configured = is_configured.then_some(configured.as_path());
-                let running = Running::start(&place, &project, configured);
-                assert_eq!(running.reports(&[], &[]), holds, "{at}");
-            }
-        }
-    }
-
-    /// Claude Code follows its settings while it runs: an entry that was taken
-    /// out asked before, and tells nothing any more. The production change this
-    /// fails for: the file of this moment being all that counts; or an agent
-    /// whose hook was heard passing for one that never reports.
-    #[test]
-    fn a_file_that_changed_under_the_agent_and_a_hook_that_was_heard_count() {
-        let place = tempfile::tempdir().unwrap();
-        let place = place.path().canonicalize().unwrap();
-        let (own, user) = (
-            place.join("own.json"),
-            place.join("home/.claude/settings.json"),
-        );
-        write(&own, "{}");
-        write(&user, "{}");
-        std::thread::sleep(Duration::from_millis(50));
-        let running = Running::start(&place, &place, None);
-        let set_up = [own.clone()];
-        assert!(!running.reports(&set_up, &[]));
-        let mut gone = std::process::Command::new("/bin/true").spawn().unwrap();
-        gone.wait().unwrap();
-        assert!(running.reports(&set_up, &[None]), "by whom is not known");
-        assert!(running.reports(&set_up, &[Some(running.agent()), Some(gone.id())]));
-        assert!(!running.reports(&set_up, &[Some(gone.id())]), "it is gone");
-        for file in [own, user] {
-            std::thread::sleep(Duration::from_millis(20));
-            write(&file, "{}");
-            assert!(running.reports(&set_up, &[]), "{}", file.display());
-            let past = std::process::Command::new("touch")
-                .args(["-d", "2020-01-01"])
-                .arg(&file)
-                .status();
-            assert!(past.unwrap().success());
-            assert!(running.reports(&set_up, &[]), "a time anybody can set");
-            // As it was before it began, for the other file.
-            std::fs::remove_file(&file).unwrap();
-        }
-    }
-
-    /// The production change this fails for: a form of the option not being
-    /// read, or the settings in the command line itself.
-    #[test]
-    fn the_settings_of_the_command_line_are_read_in_each_form() {
-        let here = Path::new("/work");
-        let named = |words: &[&str]| {
-            let words: Vec<_> = words.iter().map(std::ffi::OsString::from).collect();
-            settings_named(&words, here)
-        };
-        let file = |file: &str| (vec![PathBuf::from(file)], false);
-        assert_eq!(
-            named(&["claude", "--settings", "a.json"]),
-            file("/work/a.json")
-        );
-        assert_eq!(named(&["claude", "--settings=/b.json"]), file("/b.json"));
-        assert_eq!(named(&["claude", "--settings-x", "c"]), (Vec::new(), false));
-        let hook = entry("Stop", "/opt/mimir-hook");
-        assert_eq!(named(&["claude", "--settings", &hook]), (Vec::new(), true));
-        assert_eq!(named(&["claude", "--settings={}"]), (Vec::new(), false));
-    }
-
-    /// The production change this fails for: more processes than are kept being
-    /// forgotten in silence.
-    #[test]
-    fn more_processes_than_are_kept_may_still_speak() {
-        let mut heard = Heard::default();
-        // No process has such a number.
-        for number in 0..=MOST_HEARD as u32 {
-            assert!(!heard.may_still_speak());
-            heard.note(Some(u32::MAX - number));
-        }
-        assert!(heard.may_still_speak());
-    }
-}
+#[path = "hooks_here_tests.rs"]
+mod tests;

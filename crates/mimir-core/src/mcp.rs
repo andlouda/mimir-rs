@@ -2259,8 +2259,8 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         // What is off stays off.
         Tool::EndAutoMode { .. } => (false, false, true),
         // It reads, or it answers a question that is gone after it: a
-        // second answer finds none.
-        Tool::HeldCall { .. } => (false, false, false),
+        // second answer finds none. A yes runs the call, an `rm` too.
+        Tool::HeldCall { .. } => (false, true, false),
         // Each call opens another pane, zooms the other way, or writes the
         // text once more.
         Tool::OpenPane { .. } | Tool::ZoomPane { .. } | Tool::WriteText { .. } => {

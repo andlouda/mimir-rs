@@ -104,7 +104,7 @@ async fn a_dialog_mimirs_hook_cannot_have_caused_stays_the_agents_own() {
         mark: PaneMark::parse("0123456789abcdef0123456789abcdef").expect("a mark"),
         event: notice.neutral(),
         at_ms: 1,
-        sender: None,
+        sender: agent(),
     };
     assert!(setup.core.envelopes.send(told).await.is_ok());
     assert_eq!(
@@ -152,7 +152,7 @@ async fn a_notice_that_is_the_first_word_of_a_dialog_counts_like_it() {
         mark: mark(),
         event: notice.neutral(),
         at_ms: 1,
-        sender: None,
+        sender: agent(),
     };
     assert!(setup.core.envelopes.send(told).await.is_ok());
     setup.enter_is_the_users("the notice alone").await;
