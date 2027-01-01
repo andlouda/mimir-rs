@@ -351,7 +351,11 @@ fn the_bar_says_what_it_allows_what_it_keeps_and_how_it_ends() {
                 "box",
                 "vault",
                 "log",
-                "only you answer",
+                // The owner, 1 January 2027: a client may answer a held call of
+                // another agent, but for the fixed core.
+                "an AI client in another pane may answer",
+                "never for itself",
+                "kept for you",
                 "opens is open as well",
             ],
         ),
@@ -364,7 +368,9 @@ fn the_bar_says_what_it_allows_what_it_keeps_and_how_it_ends() {
                 "Box",
                 "Tresor",
                 "Protokoll",
-                "beantwortest nur du",
+                "ein KI-Client aus einem anderen Pane antworten",
+                "nie für sich selbst",
+                "dir vorbehalten",
                 "öffnet, ist ebenfalls offen",
             ],
         ),

@@ -162,8 +162,8 @@ fn a_client_of_an_older_revision_is_served_too() {
     // 48 since the tools for arranging the window (21 December 2026), 49
     // since what a client may do in each pane (23 December 2026), 51 since the
     // earlier sessions of an agent (24 December 2026), 52 since `end_auto_mode`
-    // (30 December 2026).
-    assert_eq!(tools.len(), 52);
+    // (30 December 2026), 53 since `held_call` (1 January 2027).
+    assert_eq!(tools.len(), 53);
 }
 
 /// Finding Q14 of the sixth review: a name in the environment that is none

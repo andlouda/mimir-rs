@@ -3140,7 +3140,11 @@ fn an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and
             );
         }
     }
-    // Isolation ended: the tag goes.
+    // Isolation ended: the tag goes. In a window in which the
+    // bar that asks fits whole: in the last one it has to be read to its end
+    // first (`workspace_confirm_lift.rs`).
+    set_text_size_of(&mut setup, 14);
+    setup.cx.simulate_resize(size(px(1200.), px(700.)));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
     confirm_lift(&mut setup);

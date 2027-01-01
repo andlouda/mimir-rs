@@ -97,7 +97,7 @@ fn the_core_reads_the_homes_of_a_check_and_names_a_version_it_does_not_read() {
         }
     }
     for line in [
-        r#"{"v":4,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
+        r#"{"v":5,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#,
         r#"{"v":9,"check":{"tool_name":"Bash","tool_input":{"command":"ls"},"where":{"x":1}}}"#,
     ] {
         match read_check_line(line.as_bytes()) {
