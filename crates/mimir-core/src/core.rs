@@ -702,6 +702,13 @@ enum Envelope {
         call: String,
         yes: bool,
     },
+    /// This agent is in front of a pane whose dialog waits for a key of the
+    /// core's ([`terminal_key`]).
+    FrontForKey {
+        pane: PaneId,
+        call: String,
+        agent: mimir_proto::AgentInFront,
+    },
     /// A word of a hook on a call that stands in a terminal was not taken:
     /// the core presses no key for that call ([`terminal_key`]).
     TerminalDoubt {
@@ -2642,11 +2649,14 @@ async fn serve(
                 let _ = reply.send(state.hold_call(*put));
             }
             Some(Envelope::HeldOver { question, why }) => state.held_over(question, why),
+            Some(Envelope::FrontForKey { pane, call, agent }) => {
+                state.front_for_a_key(pane, &call, &agent);
+            }
             Some(Envelope::TerminalAnswer { pane, call, yes }) => {
                 state.terminal_answered(pane, call, yes);
             }
             Some(Envelope::TerminalDoubt { pane, call }) => {
-                state.terminal_distrusted(pane, call);
+                state.terminal_distrusted(pane, &call);
             }
             #[cfg(test)]
             Some(Envelope::OnHost(pane, host, mark)) => {

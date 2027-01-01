@@ -37,6 +37,16 @@ use std::time::Instant;
 
 use crate::lineage::ProcessId;
 
+/// The rules by which a hook asks that could not tell of its call: too large for
+/// a line, or not to be read. A text somebody showed of that call is not its.
+const COULD_NOT_TELL: [&str; 5] = [
+    "too_long",
+    "unreadable",
+    "check_failed",
+    "checker_failed",
+    "newer",
+];
+
 /// The most calls that are kept of a pane.
 const MOST: usize = 64;
 
@@ -69,6 +79,15 @@ enum Maker {
     Unknown,
 }
 
+/// What a hook showed of a call that it asks about in the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    /// The text and everything beside it, as one number.
+    print: u64,
+    /// The rule the hook asks by.
+    rule: &'static str,
+}
+
 #[derive(Debug)]
 struct Call {
     /// `None` where the line named none: nothing can name its end.
@@ -99,6 +118,15 @@ struct Call {
     held: bool,
     /// A dialog that may be about it was told.
     told: bool,
+    /// Since when a dialog of its agent is known, any of which may be its.
+    dialog: Option<Instant>,
+    /// What the first word of a hook showed of it ([`CheckedCalls::shown`]).
+    shown: Option<Shown>,
+    /// A hook said that it asks about it, in a line without its text.
+    worded: bool,
+    /// What was said of it does not fit together: nobody's answer to what the
+    /// window showed is one to what stands in the terminal.
+    distrusted: bool,
     /// When the core heard of it.
     since: Instant,
 }
@@ -118,7 +146,22 @@ impl Call {
             asked: false,
             held: false,
             told: false,
+            dialog: None,
+            shown: None,
+            worded: false,
+            distrusted: false,
             since: Instant::now(),
+        }
+    }
+
+    /// Whether its end, told now, fits what is known: a question of Mimir's
+    /// hook ends by a key, and so does any dialog. `key`: when the pane last
+    /// took one. Whoever can write to the socket of the hooks can say that a
+    /// call ended whose dialog stands.
+    fn may_have_ended(&self, key: Option<Instant>) -> bool {
+        match self.dialog {
+            Some(since) => key.is_some_and(|key| key >= since),
+            None => !self.asked && self.shown.is_none(),
         }
     }
 
@@ -166,6 +209,9 @@ pub(super) struct CheckedCalls {
     more: Option<(Instant, bool)>,
     /// Questions of the hook that named no call.
     unnamed: Unnamed,
+    /// Since when nothing that is known of this pane says which dialog is in
+    /// front: until the agent was at rest.
+    no_key: Option<Instant>,
 }
 
 /// What hooks of before did, whose check names no call: questions of Mimir's
@@ -300,6 +346,7 @@ impl CheckedCalls {
         if let Some(call) = self.entry(id, true) {
             call.word_came(by);
             call.asked = true;
+            call.worded = true;
             was_named = call.judged > 0;
         }
         if !was_named {
@@ -351,6 +398,105 @@ impl CheckedCalls {
             && self.more.is_none()
             && !self.unnamed.any()
             && !self.calls.iter().any(Call::is_open)
+    }
+
+    /// A hook tells of this call, which it asks about in the terminal, with
+    /// its text. Whether that fits everything that was said of it: the first
+    /// such word, or the same once more, and no word without a text before it.
+    /// Whoever can write to the socket of the hooks can tell of a call with a
+    /// text of its choice; the hook of the call tells of it too, and the two
+    /// then differ.
+    pub(super) fn shown(&mut self, id: &str, print: u64, rule: &'static str) -> bool {
+        let shown = Shown { print, rule };
+        let Some(call) = self.entry(Some(id), true) else {
+            return false;
+        };
+        let fits = match call.shown {
+            Some(first) => first == shown,
+            None => !call.worded,
+        };
+        call.shown.get_or_insert(shown);
+        call.distrusted |= !fits;
+        !call.distrusted
+    }
+
+    /// The last word of a hook on this call is that it asks by this rule.
+    /// Whether that fits what was shown of the call.
+    pub(super) fn word_fits(&mut self, id: &str, rule: &str) -> bool {
+        let Some(call) = self.named(id) else {
+            return false;
+        };
+        let fits =
+            !COULD_NOT_TELL.contains(&rule) && call.shown.is_none_or(|shown| shown.rule == rule);
+        call.distrusted |= !fits;
+        fits
+    }
+
+    fn named(&mut self, id: &str) -> Option<&mut Call> {
+        self.calls
+            .iter_mut()
+            .find(|call| call.id.as_deref() == Some(id))
+    }
+
+    /// What was said of this call was not read, or does not fit.
+    pub(super) fn distrust(&mut self, id: &str) {
+        if let Some(call) = self.entry(Some(id), true) {
+            call.distrusted = true;
+        }
+    }
+
+    /// From here on nothing says which dialog is in front.
+    pub(super) fn no_key_until_rest(&mut self) {
+        self.no_key = Some(Instant::now());
+    }
+
+    /// The one call a question of the hook may stand for in the terminal, where
+    /// everything that was said of it fits; and whether that holds for no call
+    /// at all. `Err`: nobody can say.
+    pub(super) fn the_one_question(&self) -> Result<Option<&str>, ()> {
+        if self.no_key.is_some() || self.unnamed.any() {
+            return Err(());
+        }
+        let ids = self.unsettled_ids().ok_or(())?;
+        match ids[..] {
+            [] => Ok(None),
+            [id] => {
+                let call = self
+                    .calls
+                    .iter()
+                    .find(|call| call.id.as_deref() == Some(id));
+                let fits = call.is_some_and(|call| call.shown.is_some() && !call.distrusted);
+                fits.then_some(Some(id)).ok_or(())
+            }
+            _ => Err(()),
+        }
+    }
+
+    /// Looks at the end of calls that is told now, before they are taken out:
+    /// where one cannot have ended yet, somebody else said so. `key`: when the
+    /// pane last took a key.
+    pub(super) fn end_is_told(
+        &mut self,
+        id: Option<&str>,
+        agent: Option<&str>,
+        key: Option<Instant>,
+    ) {
+        let is_it = |call: &Call| match (id, agent) {
+            (Some(id), _) => call.id.as_deref() == Some(id),
+            (None, Some(agent)) => call.begun && call.agent.as_deref() == Some(agent),
+            (None, None) => false,
+        };
+        let fits = |call: &Call| call.may_have_ended(key);
+        if self.calls.iter().any(|call| is_it(call) && !fits(call)) {
+            self.no_key_until_rest();
+        }
+    }
+
+    /// A dialog of this agent was told by the agent itself.
+    pub(super) fn dialog_stands(&mut self, agent: Option<&str>) {
+        for call in self.calls.iter_mut().filter(|call| call.may_be_of(agent)) {
+            call.dialog.get_or_insert_with(Instant::now);
+        }
     }
 
     /// A call ended. One that is not named ends none that is kept.
@@ -440,6 +586,7 @@ impl CheckedCalls {
     pub(super) fn at_rest(&mut self, before: Instant) {
         self.calls.retain(|call| call.since >= before);
         self.more = self.more.filter(|(since, _)| *since >= before);
+        self.no_key = self.no_key.filter(|since| *since >= before);
         if self.unnamed.since.is_some_and(|since| since < before) {
             self.unnamed = Unnamed::default();
         }

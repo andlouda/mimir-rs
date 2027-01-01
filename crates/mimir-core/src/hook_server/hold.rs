@@ -151,11 +151,9 @@ where
         refuse(stream, log, None, profile, code, "no_pane").await;
         return true;
     };
-    // Whatever comes of it, this hook asks nothing in the terminal: a no is a
-    // denial.
-    if let (false, None, Some(call)) = (hold.asks, profile, hold.id.clone()) {
-        core.holds(pane, call).await;
-    }
+    // The call of a hook that holds: what it is told of in the core once its
+    // question ended there.
+    let held_call = hold.id.clone().filter(|_| !hold.asks && profile.is_none());
     // A held call is judged like a check, and counts like one.
     if !checker.takes_one(Some(pane)) {
         // A word on a call that is not even read: whatever else was said of
@@ -224,7 +222,9 @@ where
     // the line of the hook.
     // Nor to a call the window cannot show whole: its text cut, or fields
     // beside it that nobody sees ([`Put::of`], [`Put::with_more`]).
-    let put = Put::of(&hold.call, pane, rule, kept, patience).with_more(hold.more);
+    let put = Put::of(&hold.call, pane, rule, kept, patience)
+        .with_more(hold.more)
+        .asked_by(hold.rule);
     let put = match &terminal {
         Some(call) => put.in_terminal(call.clone()),
         None => put,
@@ -273,6 +273,13 @@ where
     // (finding L2 of the review of `w-ask`). For an end without an answer
     // nobody listens.
     let _ = written.send(logged);
+    // This hook asks nothing in the terminal, and its question is over: by an
+    // answer, or after all of its time. Not where its connection ended, which
+    // whoever made it can do at once.
+    let is_over = !matches!(ended, Ended::Without(why) if why != Unanswered::Time);
+    if let Some(call) = held_call.filter(|_| is_over) {
+        core.holds(pane, call).await;
+    }
     match terminal {
         None => say(stream, held).await,
         // No hook waits. An answer whose entry is in the log may press its

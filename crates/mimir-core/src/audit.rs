@@ -326,8 +326,9 @@ pub const HOOK_EVENTS: [&str; 15] = [
 /// stood in a terminal (`crate::core::terminal_key`): it was answered there
 /// by hand before anybody answered in Mimir; and the core pressed the key
 /// there for an answer given in Mimir, whose own entry stands before it.
-pub const HELD_EVENTS: [&str; 12] = [
+pub const HELD_EVENTS: [&str; 13] = [
     "hook_held_by_hand",
+    "hook_held_conflict",
     "hook_key_sent",
     "hook_held",
     "hook_held_yes_user",

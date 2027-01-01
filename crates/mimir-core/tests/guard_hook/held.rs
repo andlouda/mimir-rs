@@ -49,3 +49,53 @@ fn on_a_host_nothing_the_socket_says_allows_a_call() {
         }
     }
 }
+
+/// The lines [`keeps_the_line`] was told.
+static TOLD: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+fn keeps_the_line(stream: UnixStream) {
+    let line = read_line(&stream);
+    if let Ok(line) = serde_json::from_slice(&line) {
+        TOLD.lock().unwrap().push(line);
+    }
+    let mut stream = stream;
+    let _ = stream.write_all(b"ask rm\n");
+}
+
+/// Finding M3 of the review of `bd596304..f0f1eb83`. The production change this
+/// fails for: a script that asks about a call it cannot show saying nothing of
+/// it, so that a text somebody else shows for that call stands alone.
+#[test]
+fn a_script_says_of_every_call_it_asks_about_that_it_does() {
+    let long = format!("rm -rf {}", "x".repeat(70_000));
+    for checker in checkers() {
+        for (what, command, cwd, shows) in [
+            ("as usual", "rm -rf build", "/home/dev/project", true),
+            ("too large", long.as_str(), "/home/dev/project", false),
+            ("a directory that is none", "rm -rf build", "project", false),
+        ] {
+            let input = event("Bash", &json!({"command": command}));
+            let mut input: Value = serde_json::from_slice(&input).unwrap();
+            input["cwd"] = json!(cwd);
+            let input = serde_json::to_vec(&input).unwrap();
+            let (_place, socket) = fake_mimir(keeps_the_line);
+            TOLD.lock().unwrap().clear();
+            let (output, _) = run_hook(&checker, Some(&socket), &input);
+            assert_eq!(told(&output).expect("a decision").0, "ask", "{what}");
+            let lines = TOLD.lock().unwrap().clone();
+            let last = lines
+                .last()
+                .unwrap_or_else(|| panic!("{checker:?}, {what}: no word"));
+            if shows {
+                assert_eq!(last["hold"]["asks"], true, "{what}: {last}");
+                assert_eq!(last["hold"]["id"], "toolu_01ABC");
+            } else {
+                assert_eq!(last["asked"], "too_long", "{checker:?}, {what}: {last}");
+                assert_eq!(last["call"], "toolu_01ABC");
+                assert!(last.get("mark").is_some());
+                let read = mimir_core::guard::read_asked_line(last.to_string().as_bytes());
+                assert!(read.is_some(), "the core reads it: {last}");
+            }
+        }
+    }
+}

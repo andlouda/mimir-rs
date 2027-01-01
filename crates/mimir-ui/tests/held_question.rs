@@ -305,7 +305,11 @@ fn a_question_takes_the_keyboard_from_nobody(cx: &mut TestAppContext) {
         setup
             .workspace
             .update_in(setup.cx, |workspace, window, cx| {
-                workspace.handle_event(Event::HeldCallOver { question }, window, cx)
+                let over = Event::HeldCallOver {
+                    question,
+                    conflict: false,
+                };
+                workspace.handle_event(over, window, cx)
             });
         setup.cx.run_until_parked();
     }
@@ -463,4 +467,28 @@ fn what_an_answer_does_in_the_terminal_is_said_as_it_is_now(cx: &mut TestAppCont
     setup.pass(ANSWER_REST);
     setup.yes_key();
     assert_eq!(setup.core.answers(), [(1, true), (2, true)]);
+}
+
+/// The production change this fails for: a question leaving the window because
+/// two reports of its call do not fit together, without a word to the user.
+#[gpui::test]
+fn a_conflict_is_said_and_answers_nothing(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.hold(held(1, "rm -rf build"));
+    let over = Event::HeldCallOver {
+        question: 1,
+        conflict: true,
+    };
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_event(over, window, cx)
+        });
+    setup.cx.run_until_parked();
+    let (asks, notice) = setup.workspace.read_with(setup.cx, |workspace, _| {
+        (workspace.question(), workspace.notice().map(str::to_owned))
+    });
+    assert_eq!(asks, None);
+    assert_eq!(notice, Some(mimir_ui::text("notice.held_conflict", "en")));
+    assert!(setup.core.answers().is_empty());
 }

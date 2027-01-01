@@ -3715,6 +3715,10 @@ pub enum Event {
     /// window takes its question away. Goes to the window only.
     HeldCallOver {
         question: u64,
+        /// What hooks said of its call does not fit together: the text of the
+        /// question may not have been that of the call.
+        #[serde(default)]
+        conflict: bool,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was

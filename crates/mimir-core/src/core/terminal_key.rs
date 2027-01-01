@@ -18,57 +18,56 @@
 //!
 //! Once the entry of an answer is in the log ([`State::terminal_answered`]),
 //! the core presses the key the adapter of the agent names for it
-//! (`mimir_agents::Adapter::permission_keys`), and only if all of this
-//! holds at that moment ([`State::key_to_press`], **the one place that says
-//! it**):
+//! (`mimir_agents::Adapter::permission_keys`), and only where **everything that
+//! is known leaves one dialog that can stand there, that of the answered call**
+//! ([`State::key_to_press`], the one place that says it):
 //!
-//! - the pane is there, and no vault waits to be opened;
-//! - its hooks are heard and it is not in doubt ([`super::question_doubt`]):
-//!   no line was lost, it did not come back to an older session;
-//! - the agent told that a dialog for a permission stands;
-//! - of the calls of the pane that are open and that the hook did not say
-//!   it asks nothing about, every one has an id, and **exactly one** has
-//!   not had a key yet: which of two dialogs is in front nobody here can
-//!   say, so with two no key is pressed;
-//! - that one call has its own answer here, not older than
-//!   [`ANSWER_HOLDS`].
+//! - the pane is there, no vault waits, its hooks are heard, and it is not in
+//!   doubt ([`super::question_doubt`]);
+//! - the agent told of one dialog, no other question of any kind is open, and
+//!   **no other call of any tool is open in the pane**: Claude Code tells of a
+//!   dialog without naming its call, and of a call before its dialog;
+//! - of that call a hook told with its text, and nothing that was said of it
+//!   does not fit ([`super::checked_calls::CheckedCalls::shown`]);
+//! - nothing was typed into the pane since the last prompt the agent took
+//!   ([`super::typed_into`]);
+//! - the agent that told of the dialog is in front of the terminal
+//!   ([`crate::agent_front`]), looked at right before;
+//! - the call has its own answer here, not older than [`ANSWER_HOLDS`].
 //!
 //! Anything else: no key. The answer stays in the log, the question in the
-//! terminal stands, and the window said with the question that it may have
-//! to be answered by hand. What is heard of the pane later is looked at
-//! again ([`State::terminal_questions_heard`]): a dialog that is told after
-//! the answer still gets its key, within that time.
+//! terminal stands, and the window says with the question that it has to be
+//! answered by hand, as soon as that is so. What is heard of the pane later is
+//! looked at again ([`State::terminal_questions_heard`]).
 //!
 //! # What a forged line gains
 //!
-//! Nothing. A line that says `asks` puts a question into the window that
-//! shows the call as the core judged it. A key is pressed only for a call
-//! the hooks of the agent of that pane told the core to be open, by its id,
-//! and only on an answer the core logged itself. Whoever answers the hook at
-//! its socket on a host gets what the hook always did there: the question
-//! in the terminal.
+//! Whoever can write to the socket of the hooks (a process of the pane, on a host
+//! every process of that user that reads the mark) can show a text that is not
+//! that of the call. The hook of the call tells of it as well, or says that it
+//! could not; the two then differ, and no key goes. An end of a call that no key
+//! can have brought about stops every key until the agent was at rest. What is
+//! left: a process that ends the real hook before it speaks, and one that forges
+//! every line of the agent's reporting hook too (`docs/SPEC.md`, "Wer am Socket
+//! antwortet", point 4).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mimir_proto::{PaneId, Request, WaitsFor};
+use mimir_proto::control::RefusalCode;
+use mimir_proto::{AgentInFront, InFront, PaneId, Request, Response};
 use tokio::sync::oneshot;
 
-use super::checked_calls::CheckedCalls;
 use super::held_calls::Unanswered;
 use super::{CoreLink, Envelope, State};
+use crate::agent_front;
 use crate::audit::AuditLog;
 use crate::input_latch::Stamp;
 
 /// The word of the entry in the log of hooks for a key the core pressed
 /// (`crate::audit::HELD_EVENTS`).
 pub(crate) const KEY_WORD: &str = "hook_key_sent";
-/// Whether the core presses a key at all. Off since the review of
-/// `bd596304..f0f1eb83` (finding H1, seen in the built program on 1 January
-/// 2027: a yes to `rm` confirmed the agent's own dialog that stood in front),
-/// until the core can say whose dialog that is.
-const MAY_PRESS: bool = false;
 /// For how long an answer that is in the log can still press its key.
 pub(crate) const ANSWER_HOLDS: Duration = Duration::from_secs(30);
 /// The most answers that are kept of one pane.
@@ -91,11 +90,6 @@ struct Answer {
 pub(crate) struct TerminalAnswers {
     log: Option<Arc<AuditLog>>,
     of: HashMap<PaneId, Vec<Answer>>,
-    /// The calls of which two words of a hook said something else
-    /// ([`TerminalAnswers::distrust`]).
-    distrusted: HashMap<PaneId, Vec<String>>,
-    /// What the first word of a hook showed of each call, as one number.
-    shown: HashMap<PaneId, Vec<(String, u64)>>,
 }
 
 impl TerminalAnswers {
@@ -104,14 +98,12 @@ impl TerminalAnswers {
         Self {
             log,
             of: HashMap::new(),
-            distrusted: HashMap::new(),
-            shown: HashMap::new(),
         }
     }
 
     /// An answer whose entry is in the log. A second one to the same call
     /// changes nothing: the first stands.
-    fn take(&mut self, pane: PaneId, call: String, yes: bool, now: Instant) {
+    pub(super) fn take(&mut self, pane: PaneId, call: String, yes: bool, now: Instant) {
         let answers = self.of.entry(pane).or_default();
         if answers.iter().any(|answer| answer.call == call) {
             return;
@@ -127,17 +119,8 @@ impl TerminalAnswers {
         });
     }
 
-    fn was_keyed(&self, pane: PaneId, call: &str) -> bool {
-        let answers = self.of.get(&pane);
-        answers.is_some_and(|answers| {
-            answers
-                .iter()
-                .any(|answer| answer.call == call && answer.keyed)
-        })
-    }
-
     /// The answer to this call that can still press its key.
-    fn fresh(&self, pane: PaneId, call: &str, now: Instant) -> Option<bool> {
+    pub(super) fn fresh(&self, pane: PaneId, call: &str, now: Instant) -> Option<bool> {
         let answer = self
             .of
             .get(&pane)?
@@ -146,7 +129,7 @@ impl TerminalAnswers {
         (now.saturating_duration_since(answer.at) < ANSWER_HOLDS).then_some(answer.yes)
     }
 
-    fn keyed(&mut self, pane: PaneId, call: &str) {
+    pub(super) fn keyed(&mut self, pane: PaneId, call: &str) {
         for answer in self.of.entry(pane).or_default() {
             if answer.call == call {
                 answer.keyed = true;
@@ -167,43 +150,9 @@ impl TerminalAnswers {
         }
     }
 
-    /// Two words of a hook said something else of this call: no key is
-    /// pressed in the pane while it is open.
-    pub(super) fn distrust(&mut self, pane: PaneId, call: String) {
-        let calls = self.distrusted.entry(pane).or_default();
-        if calls.len() >= MOST {
-            calls.remove(0);
-        }
-        calls.push(call);
-    }
-
-    /// Whether this is the first word of a hook on this call, or shows the
-    /// same of it as the first one did (`print`,
-    /// `super::held_calls::Put::print`). Whoever can write to the socket of
-    /// the hooks can tell of a call with a text of its choice; the hook of
-    /// the call tells of it too, and the two then differ.
-    pub(super) fn is_as_first_shown(&mut self, pane: PaneId, call: &str, print: u64) -> bool {
-        let shown = self.shown.entry(pane).or_default();
-        if let Some((_, first)) = shown.iter().find(|(known, _)| known == call) {
-            return *first == print;
-        }
-        if shown.len() >= MOST {
-            shown.remove(0);
-        }
-        shown.push((call.to_owned(), print));
-        true
-    }
-
-    pub(super) fn is_distrusted(&self, pane: PaneId, call: &str) -> bool {
-        let calls = self.distrusted.get(&pane);
-        calls.is_some_and(|calls| calls.iter().any(|known| known == call))
-    }
-
     /// The pane is gone.
     pub(super) fn forget(&mut self, pane: PaneId) {
         self.of.remove(&pane);
-        self.distrusted.remove(&pane);
-        self.shown.remove(&pane);
     }
 }
 
@@ -230,48 +179,62 @@ impl CoreLink {
 }
 
 impl State {
-    /// `Envelope::TerminalDoubt`: no key for this call, and its question
-    /// leaves the window: the terminal is answered by hand.
-    pub(super) fn terminal_distrusted(&mut self, pane: PaneId, call: String) {
-        let standing: Vec<u64> = self
-            .held
-            .in_terminal_mut(pane)
+    /// `Envelope::TerminalDoubt`: a word of a hook on this call was not read. No
+    /// key for it, and its question leaves the window.
+    pub(super) fn terminal_distrusted(&mut self, pane: PaneId, call: &str) {
+        if self.panes.contains_key(&pane) {
+            let calls = self.agent_more.calls.entry(pane).or_default();
+            calls.distrust(call);
+            self.terminal_conflict(pane, call);
+        }
+    }
+
+    /// What was said of this call does not fit together: its question leaves the
+    /// window, which says so, and the terminal is answered by hand.
+    pub(super) fn terminal_conflict(&mut self, pane: PaneId, call: &str) {
+        let here = self.held.in_terminal_mut(pane);
+        let standing: Vec<u64> = here
             .filter(|(_, there)| there.call == call)
             .map(|(question, _)| question)
             .collect();
         for question in standing {
-            self.held_over(question, Unanswered::ByHand);
+            self.held_over(question, Unanswered::Conflict);
         }
-        self.terminal.distrust(pane, call);
     }
 
-    /// The calls of a pane a question of the hook may stand for and that
-    /// have not had a key of the core's yet, by their ids; `None` where the
-    /// core cannot say that a key it presses would answer what it means to
-    /// answer: the pane is gone, a vault waits, its hooks are not heard, it
-    /// is in doubt, or one of its open calls has no id.
-    fn waiting_for_a_key(&self, pane: PaneId) -> Option<Vec<&str>> {
-        if !self.panes.contains_key(&pane) || self.held_vault_waits() {
-            return None;
-        }
+    /// Whether a key that goes into this pane now would reach a dialog, or the
+    /// place where one comes, and nothing else: the pane is there, no vault
+    /// waits, its hooks are heard, it is in no doubt, and nothing was typed
+    /// into it that an Enter would send off or choose.
+    fn takes_a_key(&self, pane: PaneId) -> bool {
         let unheard = match self.pane_hosts.get(&pane) {
             Some(host) => host.checks_unheard(),
             None => self.hook_socket.is_none(),
         };
-        if unheard || self.doubted_since(pane).is_some() {
-            return None;
-        }
-        // No book is one without a call: the hook may tell of its call before
-        // anybody told that one began.
-        let open = self.agent_more.calls.get(&pane);
-        let mut ids = open.map_or_else(|| Some(Vec::new()), CheckedCalls::unsettled_ids)?;
-        // A call of which two hooks said something else is open: what
-        // stands in the terminal is not what anybody answered here.
-        if ids.iter().any(|id| self.terminal.is_distrusted(pane, id)) {
-            return None;
-        }
-        ids.retain(|id| !self.terminal.was_keyed(pane, id));
-        Some(ids)
+        self.panes.contains_key(&pane)
+            && !self.held_vault_waits()
+            && !unheard
+            && self.doubted_since(pane).is_none()
+            && !self.typed_into.holds_a_line(pane)
+    }
+
+    /// Whether the only dialog that can stand in this pane is that of this call
+    /// (finding H1 of the review of `bd596304..f0f1eb83`): by the book of the
+    /// calls Mimir's hook checks, which holds the question against what was
+    /// shown of it, and by the book of all calls of the agent, in which nothing
+    /// else may be open. `asked`: the agent told of the dialog.
+    fn is_the_only_one(&self, pane: PaneId, call: &str, asked: bool) -> bool {
+        let question = match self.agent_more.calls.get(&pane) {
+            Some(calls) => calls.the_one_question(),
+            None => Ok(None),
+        };
+        let fits = match question {
+            Ok(Some(one)) => one == call,
+            Ok(None) => !asked,
+            Err(()) => false,
+        };
+        let kept = self.hook_states.get(&pane);
+        fits && kept.map_or(!asked, |kept| kept.calls.is_alone(call, asked))
     }
 
     /// Whether a key of the core's could answer the question about this
@@ -284,37 +247,72 @@ impl State {
                 .permission_keys()
                 .is_some()
         });
-        MAY_PRESS
-            && has_keys
-            && self
-                .waiting_for_a_key(pane)
-                .is_some_and(|ids| ids.iter().all(|id| *id == call))
+        let told = self.permission_is_open(pane);
+        has_keys && self.takes_a_key(pane) && self.is_the_only_one(pane, call, told)
     }
 
     /// The key to press in this pane right now, and the call it answers;
     /// `None` wherever anything is not as the top of this file says.
     fn key_to_press(&self, pane: PaneId) -> Option<(String, &'static [u8])> {
-        if !MAY_PRESS {
-            return None;
-        }
         let kept = self.hook_states.get(&pane)?;
-        // The dialog stands: the agent said so.
-        if kept.calls.asking() != Some(WaitsFor::Permission) {
+        let keys = mimir_agents::adapter(kept.agent).permission_keys()?;
+        let calls = self.agent_more.calls.get(&pane)?;
+        let call = calls.the_one_question().ok()??;
+        // The dialog stands, the agent said so, and it is the only one.
+        if !self.takes_a_key(pane) || !self.is_the_only_one(pane, call, true) {
             return None;
         }
-        let keys = mimir_agents::adapter(kept.agent).permission_keys()?;
-        // Exactly one call waits for a key, and it is the one answered.
-        let [call] = self.waiting_for_a_key(pane)?[..] else {
-            return None;
-        };
         let yes = self.terminal.fresh(pane, call, Instant::now())?;
         Some((call.to_owned(), if yes { keys.yes } else { keys.no }))
     }
 
     /// Presses the key for an answer that waits for it, if it may be
     /// pressed now, and has it written that it was.
+    ///
+    /// A pane in a session of tmux shows one window of it, and the agent may sit
+    /// in another: who is in front of the terminal is asked first, and then
+    /// everything once more ([`State::front_for_a_key`]).
     fn press_terminal_key(&mut self, pane: PaneId) {
-        let Some((call, key)) = self.key_to_press(pane) else {
+        let Some((call, _)) = self.key_to_press(pane) else {
+            return;
+        };
+        let Some((host, root)) = self.agent_root(pane) else {
+            return;
+        };
+        let on_a_host = self.pane_hosts.contains_key(&pane);
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            let front = match on_a_host {
+                true => agent_front::on_host::answer(host.as_ref(), root).await,
+                false => agent_front::answer(host.as_ref(), root).await,
+            };
+            let Response::AgentInFront {
+                front: InFront::Agent(agent),
+            } = front
+            else {
+                return;
+            };
+            if let Some(back) = back.upgrade() {
+                let told = Envelope::FrontForKey { pane, call, agent };
+                let _ = back.send(told).await;
+            }
+        });
+    }
+
+    /// `Envelope::FrontForKey`: this agent is in front of the pane just now. The
+    /// key goes if it is the one whose dialog stands and nothing changed
+    /// meanwhile. On a host nobody names the process of a hook: there it has to
+    /// be an agent of that kind.
+    pub(super) fn front_for_a_key(&mut self, pane: PaneId, call: &str, agent: &AgentInFront) {
+        let Some(kept) = self.hook_states.get(&pane) else {
+            return;
+        };
+        let is_its = mimir_agents::adapter(kept.agent).program() == agent.program
+            && (self.pane_hosts.contains_key(&pane) || kept.sender == Some(agent.process));
+        let Some((call, key)) = self
+            .key_to_press(pane)
+            .filter(|(now, _)| is_its && now == call)
+        else {
             return;
         };
         self.terminal.keyed(pane, &call);
@@ -324,11 +322,16 @@ impl State {
         };
         // On the word of whoever answered, which is in the log: it answers
         // the dialog as the user's own key would.
-        let (reply, _answer) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
         self.handle(typed, Stamp::agreed(), reply);
+        // What happened is written once it is known (finding L4). A key the pane
+        // did not take is not tried again: what stands there by then nobody has
+        // looked at, and the dialog is answered by hand.
         if let Some(log) = self.terminal.log.clone() {
             tokio::spawn(async move {
-                crate::hook_server::record(&log, KEY_WORD, Some(pane), None, None).await;
+                let taken = matches!(answer.await, Ok(response) if !matches!(response, Response::Error { .. }));
+                let refused = (!taken).then_some(RefusalCode::Busy);
+                crate::hook_server::record(&log, KEY_WORD, Some(pane), refused, None).await;
             });
         }
     }

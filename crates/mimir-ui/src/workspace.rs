@@ -3450,7 +3450,12 @@ impl Workspace {
             // Mimir's checking hook holds a call of an agent: the question
             // stands in the bar until it is answered or over (`held_calls`).
             Event::CallHeld { call } => self.call_held(call, window, cx),
-            Event::HeldCallOver { question } => self.held_call_over(question, window, cx),
+            Event::HeldCallOver { question, conflict } => {
+                self.held_call_over(question, window, cx);
+                if conflict {
+                    self.show_notice(t!("notice.held_conflict").into_owned(), cx);
+                }
+            }
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des

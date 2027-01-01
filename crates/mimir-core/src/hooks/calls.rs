@@ -106,6 +106,31 @@ impl Calls {
         self.asks.len()
     }
 
+    /// Whether no call but this one is open and no question but one about it: then
+    /// a dialog that stands is that of this call. Every call is told before its
+    /// dialog, for Claude Code waits for the hooks first; a question names no
+    /// call (seen with 2.1.358), so that with a second call open it may be the
+    /// other's. `asked`: its question was told.
+    pub(crate) fn is_alone(&self, id: &str, asked: bool) -> bool {
+        let of_it = |ask: &Ask| {
+            ask.what == WaitsFor::Permission
+                && !ask.from_notice
+                && matches!(&ask.by, By::Calls(calls) if matches!(&calls[..], [call] if call == id))
+        };
+        let questions = match &self.asks[..] {
+            [] => !asked,
+            [ask] => of_it(ask),
+            _ => false,
+        };
+        // Its beginning may come behind the word of the hook.
+        let calls = match &self.open[..] {
+            [] => !asked,
+            [open] => open.id == id,
+            _ => false,
+        };
+        self.are_all_known() && self.counted == 0 && calls && questions
+    }
+
     /// Takes an event: which calls are open after it and which questions.
     /// `counting` for events that carry no ids (an SSH host).
     /// `subagents_run` says whether subagents of the agent still run, for

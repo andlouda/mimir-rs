@@ -79,6 +79,10 @@ pub(crate) enum Unanswered {
     /// The question also stood in the terminal of its pane, and its call is
     /// over there: it was answered by hand (`super::terminal_key`).
     ByHand,
+    /// What hooks said of its call does not fit together: somebody showed a
+    /// text that is not that of the call. It stands in the terminal, where the
+    /// call itself is read.
+    Conflict,
     /// The core let go of the question: it ended.
     CoreGone,
 }
@@ -109,6 +113,7 @@ impl Ended {
             Ended::Without(Unanswered::Vault) => "hook_held_no_vault",
             Ended::Without(Unanswered::Pane) => "hook_held_no_pane",
             Ended::Without(Unanswered::ByHand) => "hook_held_by_hand",
+            Ended::Without(Unanswered::Conflict) => "hook_held_conflict",
         }
     }
 
@@ -124,7 +129,7 @@ impl Ended {
             Ended::Without(Unanswered::Vault) => Held::No("vault_locked"),
             Ended::Without(Unanswered::Pane) => Held::No("no_pane"),
             // No hook waits for the answer to such a question.
-            Ended::Without(Unanswered::ByHand) => Held::No("gone"),
+            Ended::Without(Unanswered::ByHand | Unanswered::Conflict) => Held::No("gone"),
         }
     }
 }
@@ -186,6 +191,8 @@ pub(crate) struct Put {
     /// terminal as well, and this is what it calls the call
     /// ([`Put::in_terminal`]).
     pub(crate) terminal: Option<String>,
+    /// The rule that hook asks by, as it says.
+    pub(crate) asked_by: &'static str,
 }
 
 impl Put {
@@ -222,6 +229,7 @@ impl Put {
             directory: call.directory().map(str::to_owned),
             more: Vec::new(),
             terminal: None,
+            asked_by: rule,
         }
     }
 
@@ -233,6 +241,12 @@ impl Put {
     /// (`super::terminal_key`).
     pub(crate) fn in_terminal(mut self, call: String) -> Self {
         self.terminal = Some(call);
+        self
+    }
+
+    /// The same question, of a hook that asks by this rule.
+    pub(crate) fn asked_by(mut self, rule: &'static str) -> Self {
+        self.asked_by = rule;
         self
     }
 
@@ -596,23 +610,16 @@ impl State {
         let print = put.print();
         if let Some(call) = &terminal {
             let pane = put.pane;
-            let standing: Vec<u64> = self
-                .held
-                .in_terminal_mut(pane)
-                .filter(|(_, there)| there.call == *call)
-                .map(|(question, _)| question)
-                .collect();
             // Held against the first word on this call, also where its
             // question was answered already.
-            if !self.terminal.is_as_first_shown(pane, call, print) {
-                self.terminal.distrust(pane, call.clone());
-                for question in standing {
-                    self.held_over(question, Unanswered::ByHand);
-                }
+            let calls = self.agent_more.calls.entry(pane).or_default();
+            if !calls.shown(call, print, put.asked_by) {
+                self.terminal_conflict(pane, call);
                 return Err("busy");
             }
             // One question for one call.
-            if !standing.is_empty() || self.terminal.is_distrusted(pane, call) {
+            let mut standing = self.held.in_terminal_mut(pane);
+            if standing.any(|(_, there)| there.call == *call) {
                 return Err("busy");
             }
         }
@@ -681,7 +688,8 @@ impl State {
     /// `Envelope::HeldOver`: a held call ended without an answer.
     pub(super) fn held_over(&mut self, question: u64, why: Unanswered) {
         if self.held.end(question, Ended::Without(why)) {
-            self.tell_held(Event::HeldCallOver { question });
+            let conflict = why == Unanswered::Conflict;
+            self.tell_held(Event::HeldCallOver { question, conflict });
         }
     }
 
@@ -730,7 +738,10 @@ impl State {
         }
         let (outcome, written) = answered_heard(&mut self.held, question, named, yes, source);
         if outcome == HeldOutcome::Answered {
-            self.tell_held(Event::HeldCallOver { question });
+            self.tell_held(Event::HeldCallOver {
+                question,
+                conflict: false,
+            });
         }
         (outcome, written)
     }

@@ -180,7 +180,10 @@ static WANTED: OnceLock<(Call, Option<&'static str>, Vec<String>)> = OnceLock::n
 /// The process that listened at the socket of the pane when the check was
 /// asked there, as the kernel named it: only that one can be proven to be
 /// the Mimir of the pane ([`super::answerer::proven_above`]).
-static NAMED_LISTENER: OnceLock<u32> = OnceLock::new();
+static NAMED_LISTENER: OnceLock<super::answerer::Process> = OnceLock::new();
+/// The Mimir of the pane could not be shown the call this program asks about:
+/// it is too large for a line ([`super::hold`]).
+pub(super) static UNTOLD: OnceLock<()> = OnceLock::new();
 /// The strictest of what was heard so far, from whoever was asked: it
 /// counts where the run comes to its deadline before everybody answered.
 static SO_FAR: Mutex<Option<Verdict>> = Mutex::new(None);
@@ -336,7 +339,13 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
         }
     }
     // The last word: the Mimir of the pane hears it first (`super::asked`).
-    super::asked::tell(&verdict, CALL_ID.get().map(String::as_str));
+    // A question of which that Mimir could not be shown the call says so by its
+    // rule: whatever text somebody showed of the call was not this program's.
+    let last = match UNTOLD.get() {
+        Some(()) if verdict.decision == Decision::Ask => Verdict::ask("too_long"),
+        _ => verdict,
+    };
+    super::asked::tell(&last, CALL_ID.get().map(String::as_str));
     // Exactly one line, also for no decision: the shell around the hook
     // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
     let line = word
@@ -644,7 +653,7 @@ impl Waiting {
 enum Answer {
     /// The Mimir of the pane, or what its silence comes to, and the process
     /// that listens there, as the kernel says it.
-    Named(Verdict, Option<u32>),
+    Named(Verdict, Option<super::answerer::Process>),
     /// Another listener in the place of Mimir's sockets answered, or
     /// what its silence comes to.
     Other(Verdict),

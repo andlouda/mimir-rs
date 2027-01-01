@@ -105,10 +105,15 @@ impl Asked<'_> {
     /// it did before there was holding. A call that was never read whole,
     /// or is too large for a line, cannot be put to anybody: held, that is
     /// a no.
-    pub(super) fn held_or_noted(&self, proven: Option<u32>, times: &Times) -> Option<Held> {
+    pub(super) fn held_or_noted(
+        &self,
+        proven: Option<super::answerer::Process>,
+        times: &Times,
+    ) -> Option<Held> {
         let Some(proven) = proven else {
-            if let Ok(line) = self.line(true) {
-                note(self.named, &line);
+            match self.line(true) {
+                Ok(line) => note(self.named, &line),
+                Err(_) => drop(super::check::UNTOLD.set(())),
             }
             return None;
         };
@@ -211,7 +216,12 @@ fn is_abandoned() -> bool {
 /// was proven to be the Mimir above this program
 /// ([`super::answerer::proven_above`]); a yes counts only from that very
 /// process, as the kernel names it for the connection the answer comes over.
-pub(super) fn put(named: &Path, line: &[u8], proven: u32, times: &Times) -> Held {
+pub(super) fn put(
+    named: &Path,
+    line: &[u8],
+    proven: super::answerer::Process,
+    times: &Times,
+) -> Held {
     let end = Instant::now() + times.patience;
     let mut tries_until = (Instant::now() + times.unreached).min(end);
     loop {

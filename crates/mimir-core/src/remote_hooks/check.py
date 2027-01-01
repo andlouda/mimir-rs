@@ -28,19 +28,30 @@ def none():
 HL_ = None
 def asks_(r):
     try:
-        u = e.get("tool_use_id")
-        if HL_ is None or type(u) is not str or not re.match(r"[A-Za-z0-9_-]{1,64}\Z", u) or not re.match(r"[0-9a-f]{32}\Z", M):
+        g = globals()
+        m = os.environ.get("MIMIR_PANE_MARK", "")
+        q = os.environ.get("MIMIR_HOOK_SOCKET", "")
+        if q == "" or not re.match(r"[0-9a-f]{32}\Z", m):
             return
-        h = {"rule": r, "id": u, "asks": True}
-        w = sorted(set((k if re.match(r"[A-Za-z0-9_]{1,64}\Z", k) and not k == "other" else "other") for k in i if k not in ("description", "timeout") and not (k in F[t] and type(i[k]) is str)))[:16]
-        if w:
-            h["more"] = w
-        z = (json.dumps({"v": HL_[0], "mark": M, "check": HL_[1], "hold": h}) + "\n").encode()
-        if len(z) > 65537:
-            return
+        b = g.get("e")
+        u = b.get("tool_use_id") if type(b) is dict else None
+        if type(u) is not str or not re.match(r"[A-Za-z0-9_-]{1,64}\Z", u):
+            u = None
+        z = b""
+        if HL_ is not None and u is not None:
+            h = {"rule": r, "id": u, "asks": True}
+            w = sorted(set((k if re.match(r"[A-Za-z0-9_]{1,64}\Z", k) and not k == "other" else "other") for k in i if k not in ("description", "timeout") and not (k in F[t] and type(i[k]) is str)))[:16]
+            if w:
+                h["more"] = w
+            z = (json.dumps({"v": HL_[0], "mark": m, "check": HL_[1], "hold": h}) + "\n").encode()
+        if z == b"" or len(z) > 65537:
+            h = {"v": 1, "asked": "too_long", "mark": m}
+            if u is not None:
+                h["call"] = u
+            z = (json.dumps(h) + "\n").encode()
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(0.4)
-        if s.connect_ex(p) == 0:
+        if s.connect_ex(q) == 0:
             s.sendall(z)
             s.recv(64)
         s.close()

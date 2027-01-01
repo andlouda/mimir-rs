@@ -23,10 +23,12 @@ sub asks_ {
     eval {
         my $m = $ENV{MIMIR_PANE_MARK} // q{};
         my $q = $ENV{MIMIR_HOOK_SOCKET} // q{};
-        return unless $HL and $EV and length $q and $m =~ /\A[0-9a-f]{32}\z/;
-        my ($e, $i, $f) = @{$EV};
+        return unless length $q and $m =~ /\A[0-9a-f]{32}\z/;
+        my ($e, $i, $f) = $EV ? @{$EV} : ({}, {}, []);
         my $u = $e->{tool_use_id};
-        return unless defined $u and not ref $u and $u =~ /\A[A-Za-z0-9_-]{1,64}\z/;
+        $u = undef unless defined $u and not ref $u and $u =~ /\A[A-Za-z0-9_-]{1,64}\z/;
+        my $z = q{};
+        if ($HL and defined $u) {
         my %h = (rule => $r, id => qq{$u}, asks => JSON::PP::true);
         my %j = map { $_ => 1 } @{$f};
         my %w;
@@ -38,8 +40,13 @@ sub asks_ {
         my @w = sort keys %w;
         splice(@w, 16) if @w > 16;
         $h{more} = \@w if @w;
-        my $z = JSON::PP->new->ascii->canonical->encode({v => $HL->[0], mark => $m, check => $HL->[1], hold => \%h}) . qq{\n};
-        return if length($z) > 65537;
+        $z = JSON::PP->new->ascii->canonical->encode({v => $HL->[0], mark => $m, check => $HL->[1], hold => \%h}) . qq{\n};
+        }
+        if (length($z) == 0 or length($z) > 65537) {
+            my %h = (v => 1, asked => q{too_long}, mark => $m);
+            $h{call} = qq{$u} if defined $u;
+            $z = JSON::PP->new->ascii->canonical->encode(\%h) . qq{\n};
+        }
         my $s = IO::Socket::UNIX->new(Peer => $q, Timeout => 1) or return;
         print {$s} $z;
         $s->flush;

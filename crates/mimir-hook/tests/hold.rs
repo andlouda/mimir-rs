@@ -636,3 +636,37 @@ fn an_entry_that_does_not_hold_and_a_run_outside_a_pane_ask_as_before() {
     assert_eq!(said, "ask");
     assert!(held.lock().unwrap().is_empty());
 }
+
+/// Finding M3 of the review of `bd596304..f0f1eb83`. The production change this
+/// fails for: a call too large to be shown being asked about without a word that
+/// says so, so that a text somebody else shows for it stands alone.
+#[test]
+fn a_call_that_cannot_be_shown_is_told_as_one() {
+    let place = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = place.path().join("hook.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (sender, told) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = Vec::new();
+            let _ = BufReader::new(&stream).read_until(b'\n', &mut line);
+            let _ = sender.send(serde_json::from_slice(&line).unwrap_or(Value::Null));
+            let _ = stream.write_all(b"none\n");
+        }
+    });
+    let command = format!("rm -rf {}", "x".repeat(70_000));
+    let run = Run {
+        runtime: place.path(),
+        socket: Some(&socket),
+        holds: true,
+        command: &command,
+    };
+    assert_eq!(decided(&run).0, "ask");
+    let lines: Vec<Value> = told.try_iter().collect();
+    assert!(lines.iter().all(|line| line.get("hold").is_none()));
+    let last = lines.last().expect("a word");
+    assert_eq!(last["asked"], "too_long", "{last}");
+    assert_eq!(last["call"], "toolu_01ABC");
+}

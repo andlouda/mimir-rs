@@ -239,11 +239,10 @@ pub fn kept_for_the_user(call: &Call, own: &[Vec<String>], verdict: &Verdict) ->
             | HardLimit::Unfinished
             | HardLimit::Unread => true,
             HardLimit::Danger(danger) => KEPT_RULES.contains(&danger.word()),
-            // OWNER'S DECISION PENDING (finding M4 of the review of `w-ask`,
-            // `docs/BLOCKED.md`): the other limits, and code nobody can
-            // read (`sudo`, `curl … | sh`), are an AI client's to allow
-            // although they can reach the fixed core. Left as it is until
-            // he says.
+            // The other limits, and code nobody can read (`sudo`, `curl … | sh`),
+            // are an AI client's to allow although they can reach the fixed core:
+            // the owner's word of 1 January 2027 as `docs/BLOCKED.md` records it
+            // ("das ist auch OK so"): no class of their own.
             _ => false,
         })
 }

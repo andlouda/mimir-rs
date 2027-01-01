@@ -70,8 +70,28 @@ pub(super) fn is_whole(tool: &Tool) -> bool {
     }
 }
 
-/// The held calls of a pane as a client reads them: data, each in its own
-/// lines, the text of the call last and in a frame no text can close.
+/// What an agent wrote, under Mimir's word for it: every line of it begins with a
+/// bar, so that none can pass for a line of Mimir's, whatever it says (finding L1
+/// of the review of `bd596304..f0f1eb83`). Everything that ends a line anywhere
+/// ends one here.
+fn as_data(what: &str, text: &str) -> String {
+    let mut data = format!("{what}:\n");
+    let ends = |letter: char| {
+        matches!(
+            letter,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    for line in text.split(ends) {
+        data.push_str("| ");
+        data.push_str(line);
+        data.push('\n');
+    }
+    data
+}
+
+/// The held calls of a pane as a client reads them: everything a yes covers,
+/// what an agent wrote as data ([`as_data`]).
 fn listed(pane: u64, calls: &[HeldCall]) -> String {
     if calls.is_empty() {
         return format!("No call is held in pane {pane}.");
@@ -104,12 +124,19 @@ fn listed(pane: u64, calls: &[HeldCall]) -> String {
             );
         }
         text.push_str(&format!(
-            "\nquestion {}: tool {}, rule {}, {who}, {left} s left{cut}\n<<<held-call\n{}\nheld-call>>>\n",
+            "\nquestion {}: tool {}, rule {}, {who}, {left} s left{cut}\n{}{}{}",
             call.question,
             call.tool,
             call.rule,
-            // The frame cannot be closed from inside it.
-            call.what.as_str().replace("held-call>>>", "held-call>>"),
+            as_data("call", call.what.as_str()),
+            call.directory.as_ref().map_or_else(
+                || "the hook did not say in which directory it runs\n".to_owned(),
+                |directory| as_data("in the directory", directory.as_str()),
+            ),
+            match call.more.is_empty() {
+                true => String::new(),
+                false => as_data("fields nobody sees here", &call.more.join(", ")),
+            },
         ));
     }
     text

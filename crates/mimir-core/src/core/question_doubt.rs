@@ -242,14 +242,22 @@ impl State {
             let calls = self.agent_more.calls.entry(pane).or_default();
             calls.dialog_told(event.subagent.as_deref());
         }
+        let key = self.typed_into.last_key(pane);
         let Some(calls) = self.agent_more.calls.get_mut(&pane) else {
             return;
         };
         match event.kind {
+            AgentEventKind::AsksPermission if !event.by_notice => {
+                calls.dialog_stands(event.subagent.as_deref());
+            }
             AgentEventKind::CallEnded | AgentEventKind::CallFailed => {
+                calls.end_is_told(event.call.as_deref(), None, key);
                 calls.ended(event.call.as_deref());
             }
-            AgentEventKind::SubagentEnded => calls.agent_ended(event.subagent.as_deref()),
+            AgentEventKind::SubagentEnded => {
+                calls.end_is_told(None, event.subagent.as_deref(), key);
+                calls.agent_ended(event.subagent.as_deref());
+            }
             _ => {}
         }
     }

@@ -253,6 +253,9 @@ impl State {
             return;
         }
         if event.kind == AgentEventKind::Prompt {
+            if !event.self_made {
+                self.typed_into.prompt_was_taken(pane);
+            }
             self.users_prompt(pane, event, sender);
         }
         self.calls_heard(pane, event);
@@ -358,8 +361,10 @@ impl State {
         calls.judged(asks, about.call.as_deref(), about.by);
     }
 
-    /// The checking hook of the agent of a pane has the question about this
-    /// call put in the window of Mimir and waits for the answer.
+    /// The checking hook of the agent of a pane had the question about this
+    /// call put in the window of Mimir, and it ended there: by an answer, or
+    /// with its time. Only then does the word of that hook end the mark the
+    /// core set itself (finding L3 of the review of `bd596304..f0f1eb83`).
     pub(super) fn hook_holds(&mut self, pane: PaneId, call: &str) {
         if self.panes.contains_key(&pane) && !self.pane_hosts.contains_key(&pane) {
             self.agent_more.calls.entry(pane).or_default().held(call);
@@ -403,6 +408,14 @@ impl State {
         if about.call.is_some() || !self.pane_hosts.contains_key(&pane) {
             let calls = self.agent_more.calls.entry(pane).or_default();
             calls.asked(about.call.as_deref(), about.by);
+        }
+        // Against what was shown of that call: a hook that could not tell of it,
+        // or asks by another rule, is not the one that showed it.
+        let calls = self.agent_more.calls.entry(pane).or_default();
+        match about.call.as_deref() {
+            Some(call) if calls.word_fits(call, rule) => {}
+            Some(call) => self.terminal_conflict(pane, call),
+            None => calls.no_key_until_rest(),
         }
         let counts = self
             .check_counts

@@ -3,8 +3,6 @@
 //! finding M1 of the review of `w-ask`: "Du wirst gefragt, KI nie"): the
 //! question stands for the user, and no AI client answers it. Through a
 //! real core, with the panes of `talk_to_tests.rs`.
-//!
-//! Written without having been run (`W-ASK-NOTES.txt`).
 
 use mimir_proto::{HeldCall, HeldOutcome};
 

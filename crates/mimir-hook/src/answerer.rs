@@ -46,22 +46,45 @@ const MAX_STAT: u64 = 4096;
 /// For a process outside of a box the kernel says 0, and `rustix` has a type
 /// here that has no 0 (`docs/BLOCKED.md`): to be looked at again before
 /// the owner switches this on together with the box.
-pub(super) fn listener_of(stream: &UnixStream) -> Option<u32> {
+pub(super) fn listener_of(stream: &UnixStream) -> Option<Process> {
     let peer = rustix::net::sockopt::socket_peercred(stream).ok()?;
     let is_mine = peer.uid == rustix::process::getuid();
     let number = u32::try_from(peer.pid.as_raw_pid()).ok()?;
-    (is_mine && number > 0).then_some(number)
+    let started = started_at(number)?;
+    (is_mine && number > 0).then_some(Process { number, started })
 }
 
-/// The parent of a process, from its line in `/proc`: the second field
-/// behind the name, which stands in brackets and can hold anything.
-fn parent_of(process: u32) -> Option<u32> {
+/// A process: its number, and when it started (clock ticks since the start of
+/// the machine). A number alone is given again once its process ended: while a
+/// call is held, whoever ends Mimir and gets its number would pass for it
+/// (finding L6 of the review of `bd596304..f0f1eb83`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Process {
+    number: u32,
+    started: u64,
+}
+
+/// What stands behind the name in the line of a process in `/proc`.
+fn behind_the_name(process: u32) -> Option<String> {
     use std::io::Read;
     let file = std::fs::File::open(format!("/proc/{process}/stat")).ok()?;
     let mut line = Vec::new();
     file.take(MAX_STAT).read_to_end(&mut line).ok()?;
     let line = String::from_utf8_lossy(&line);
     let (_, behind) = line.rsplit_once(')')?;
+    Some(behind.to_owned())
+}
+
+/// The start of a process: the field 22 of its line, the 20th behind the name.
+fn started_at(process: u32) -> Option<u64> {
+    let behind = behind_the_name(process)?;
+    behind.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The parent of a process, from its line in `/proc`: the second field
+/// behind the name, which stands in brackets and can hold anything.
+fn parent_of(process: u32) -> Option<u32> {
+    let behind = behind_the_name(process)?;
     behind.split_whitespace().nth(1)?.parse().ok()
 }
 
@@ -108,17 +131,17 @@ fn lies_where_mimirs_do(socket: &Path, places: &[PathBuf]) -> bool {
 /// asked who listens there and nothing else.
 pub(super) fn is_of_the_pane(
     known: &(Option<PathBuf>, Vec<PathBuf>),
-    listener: Option<u32>,
+    listener: Option<Process>,
     places: &[PathBuf],
 ) -> bool {
     let (named, others) = known;
     let beside: Vec<u32> = others
         .iter()
-        .filter_map(|socket| listener_of(&super::check::reach_at_once(socket)?))
+        .filter_map(|socket| Some(listener_of(&super::check::reach_at_once(socket)?)?.number))
         .collect();
-    named
-        .as_deref()
-        .is_some_and(|named| can_be_the_panes_mimir(named, listener, places, &beside))
+    named.as_deref().is_some_and(|named| {
+        can_be_the_panes_mimir(named, listener.map(|it| it.number), places, &beside)
+    })
 }
 
 /// Whether the listener that answered the check at the socket of the pane is
@@ -154,10 +177,10 @@ pub(super) fn is_of_the_pane(
 /// The agent cannot put one there afterwards.
 pub(super) fn proven_above(
     named: &Path,
-    listener: Option<u32>,
+    listener: Option<Process>,
     places: &[PathBuf],
     others: &[PathBuf],
-) -> Option<u32> {
+) -> Option<Process> {
     let listener = listener?;
     let mut beside = Vec::with_capacity(others.len());
     for socket in others {
@@ -168,7 +191,7 @@ pub(super) fn proven_above(
             Listens::Unknown => return None,
         }
     }
-    can_lift(named, Some(listener), places, &beside, &parents()).then_some(listener)
+    can_lift(named, Some(listener.number), places, &beside, &parents()).then_some(listener)
 }
 
 /// Who listens at another socket in Mimir's places.
@@ -199,7 +222,8 @@ fn who_listens(socket: &Path) -> Listens {
         return Listens::Unknown;
     };
     match connect(&end, &address) {
-        Ok(()) => listener_of(&UnixStream::from(end)).map_or(Listens::Unknown, Listens::Process),
+        Ok(()) => listener_of(&UnixStream::from(end))
+            .map_or(Listens::Unknown, |process| Listens::Process(process.number)),
         // A socket file nobody listens at any more, or one that went away
         // in this moment.
         Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT) => Listens::Nobody,
@@ -256,6 +280,30 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    fn of(number: u32) -> Process {
+        let started = started_at(number).expect("it runs");
+        Process { number, started }
+    }
+
+    /// Finding L6 of the review of `bd596304..f0f1eb83`. The production change
+    /// this fails for: a number that was given again passing for the process
+    /// that had it, or another field being read for the start.
+    #[test]
+    fn a_process_is_its_number_and_its_start() {
+        let mut later = std::process::Command::new("/bin/sleep");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut later = later.arg("30").spawn().expect("a process");
+        let (own, its) = (of(std::process::id()), of(later.id()));
+        let _ = later.kill();
+        let _ = later.wait();
+        assert!(own.started < its.started, "{own:?} {its:?}");
+        let again = Process {
+            number: own.number,
+            ..its
+        };
+        assert_ne!(own, again);
+    }
 
     /// The production change this fails for: any of the three conditions not
     /// being asked for.
@@ -356,20 +404,20 @@ mod tests {
         let places = [place.path().to_owned()];
         let parent = *parents().first().expect("a parent");
         assert_eq!(
-            proven_above(&named, Some(parent), &places, &[]),
-            Some(parent)
+            proven_above(&named, Some(of(parent)), &places, &[]),
+            Some(of(parent))
         );
         // One beside it that is no parent changes nothing.
         let beside = place.path().join("b.sock");
         let _other = UnixListener::bind(&beside).unwrap();
         assert_eq!(
-            proven_above(&named, Some(parent), &places, &[file, beside]),
-            Some(parent)
+            proven_above(&named, Some(of(parent)), &places, &[file, beside]),
+            Some(of(parent))
         );
         assert_eq!(proven_above(&named, None, &places, &[]), None);
         // This program listens nowhere above itself.
         let own = std::process::id();
-        assert_eq!(proven_above(&named, Some(own), &places, &[]), None);
+        assert_eq!(proven_above(&named, Some(of(own)), &places, &[]), None);
     }
 
     /// The production change this fails for: another process than the one
@@ -380,7 +428,7 @@ mod tests {
         let socket = place.path().join("hook.sock");
         let _listener = UnixListener::bind(&socket).unwrap();
         let stream = UnixStream::connect(&socket).unwrap();
-        assert_eq!(listener_of(&stream), Some(std::process::id()));
+        assert_eq!(listener_of(&stream), Some(of(std::process::id())));
         assert_eq!(parent_of(std::process::id()), parents().first().copied());
     }
 }

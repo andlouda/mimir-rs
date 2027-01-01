@@ -94,7 +94,7 @@ impl Setup {
     }
 
     /// The notice of this kind, of the kept session.
-    async fn notice(&self, kind: &str) {
+    pub(super) async fn notice(&self, kind: &str) {
         let notice = HookEvent {
             session_id: Some(SESSION.to_owned()),
             notification_type: Some(kind.to_owned()),
@@ -103,7 +103,7 @@ impl Setup {
         self.event(notice).await;
     }
 
-    async fn of_a_subagent(&self, agent: &str, name: E, call: Option<&str>) {
+    pub(super) async fn of_a_subagent(&self, agent: &str, name: E, call: Option<&str>) {
         let event = HookEvent {
             session_id: Some(SESSION.to_owned()),
             tool_name: call.map(|_| "Bash".to_owned()),

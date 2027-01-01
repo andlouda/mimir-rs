@@ -29,10 +29,14 @@
 //! whoever asks for the line, a window with a mistake in it or the test
 //! interface, cannot start such a session in a pane clients read.
 //!
-//! Nothing of what was typed is kept, only that something was.
+//! Nothing of what was typed is kept, only that something was, and when: the
+//! core presses no key into a line that somebody has begun
+//! ([`TypedInto::holds_a_line`]; finding M1 of the review of
+//! `bd596304..f0f1eb83`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use mimir_proto::{ErrorCode, PaneId, Request, Response};
 
@@ -184,8 +188,21 @@ fn kind_of(request: &Request) -> Kind {
     }
 }
 
+/// What somebody put into the input of a pane.
+#[derive(Debug, Clone, Copy, Default)]
+struct Line {
+    /// When anything last went in but a bare Enter or Escape: text, an arrow
+    /// that moves the mark of a dialog, a digit.
+    begun: Option<Instant>,
+    /// When an Enter last went in.
+    entered: Option<Instant>,
+    /// When any key last went in.
+    key: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Noted {
+    lines: HashMap<PaneId, Line>,
     /// The panes that have taken text, or whose session was there before
     /// them.
     typed: HashSet<PaneId>,
@@ -196,6 +213,24 @@ struct Noted {
 /// Shared with the work that left the core to ask a host.
 #[derive(Clone, Default)]
 pub(super) struct TypedInto(Arc<Mutex<Noted>>);
+
+impl Line {
+    fn takes(&mut self, request: &Request) {
+        let now = Instant::now();
+        self.key = Some(now);
+        let bytes: &[u8] = match request {
+            Request::Input { bytes, .. } => bytes,
+            // Pasted, or to be typed by the core behind this.
+            _ => &[],
+        };
+        if !matches!(bytes, b"\r" | b"\x1b") {
+            self.begun = Some(now);
+        }
+        if bytes.ends_with(b"\r") {
+            self.entered = Some(now);
+        }
+    }
+}
 
 impl TypedInto {
     fn noted(&self) -> MutexGuard<'_, Noted> {
@@ -213,13 +248,42 @@ impl TypedInto {
         self.noted().isolated.contains(&pane)
     }
 
+    /// Whether a line may stand begun in the input of this pane, or the mark of
+    /// a dialog may have moved: an Enter would send off or choose what nobody
+    /// answered for. Only a prompt that the agent took says that it is gone.
+    pub(super) fn holds_a_line(&self, pane: PaneId) -> bool {
+        let noted = self.noted();
+        noted
+            .lines
+            .get(&pane)
+            .is_some_and(|line| line.begun.is_some())
+    }
+
+    /// When a key last went into this pane.
+    pub(super) fn last_key(&self, pane: PaneId) -> Option<Instant> {
+        self.noted().lines.get(&pane)?.key
+    }
+
+    /// The agent of the pane took a prompt: what went in before the Enter that
+    /// sent it off is gone with it. What came after that Enter stands.
+    pub(super) fn prompt_was_taken(&self, pane: PaneId) {
+        if let Some(line) = self.noted().lines.get_mut(&pane) {
+            let entered = line.entered;
+            line.begun = line
+                .begun
+                .filter(|begun| entered.is_none_or(|entered| *begun > entered));
+        }
+    }
+
     /// Notes for a pane that was just opened whether its session was there
     /// before it: a session that is taken up again may hold half a line
     /// of an earlier pane, of another Mimir or of a `tmux attach`, and
     /// counts as having taken text.
     pub(super) fn existed_before(&self, pane: PaneId, existed: bool) {
         if existed {
-            self.noted().typed.insert(pane);
+            let mut noted = self.noted();
+            noted.typed.insert(pane);
+            noted.lines.entry(pane).or_default().begun = Some(Instant::now());
         }
     }
 
@@ -259,6 +323,7 @@ impl TypedInto {
         if !stamp.leaves_text() {
             return None;
         }
+        noted.lines.entry(pane).or_default().takes(request);
         // Noted also where the line is refused: whatever comes next into
         // this pane is not the first text there.
         let fresh = noted.typed.insert(pane);
@@ -273,6 +338,7 @@ impl TypedInto {
     pub(super) fn forget(&self, pane: PaneId) {
         let mut noted = self.noted();
         noted.typed.remove(&pane);
+        noted.lines.remove(&pane);
         noted.isolated.remove(&pane);
     }
 }

@@ -198,7 +198,8 @@ async fn a_yes_reaches_the_hook_with_both_entries_in_the_log() {
     assert_eq!(puts[0].0, PaneId(3));
     assert_eq!(puts[0].1, "rm");
     assert_eq!(puts[0].3, "rm -rf build");
-    // The core knows that this hook asks nothing in the terminal.
+    // The core knows that this hook asks nothing in the terminal: once its
+    // question ended by an answer.
     let holding = core.holding.lock().unwrap().clone();
     assert_eq!(holding, [(PaneId(3), "toolu_01ABC".to_owned())]);
     // Nothing of the call is in the log.
@@ -726,4 +727,7 @@ async fn a_hook_that_is_gone_ends_its_question() {
         }
     }
     assert_eq!(*core.overs.lock().unwrap(), [(7, Unanswered::HookGone)]);
+    // Whoever made that connection can end it at once: nothing is taken from it
+    // (finding L3 of the review of `bd596304..f0f1eb83`).
+    assert!(core.holding.lock().unwrap().is_empty());
 }
