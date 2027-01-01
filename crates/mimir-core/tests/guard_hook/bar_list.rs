@@ -12,8 +12,9 @@ fn run_hook_with_bar(
     input: &[u8],
 ) -> Output {
     let bar = mimir_judge::bar::destructive();
-    let command = remote_hooks::check_command_with(checker, agents, NO_DIRECTORY, Some(&bar))
-        .expect("a command for the checker");
+    let command =
+        remote_hooks::asking_check_command_with(checker, agents, NO_DIRECTORY, Some(&bar))
+            .expect("a command for the checker");
     run_command("/bin/sh", &command, &[], socket, input).0
 }
 

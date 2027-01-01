@@ -2,9 +2,11 @@
 //! (`docs/SPEC.md`, "Automodus eines Panes", "Hooks"; finding M1 of the
 //! second review of auto mode, 30 December 2026).
 //!
-//! **Asked only while the hooks follow auto mode**
-//! ([`mimir_judge::call::HOOKS_FOLLOW_AUTO_MODE`], off): only then does a
-//! word from there lift anything.
+//! **Asked where a word from there lifts something:** while the hooks follow
+//! auto mode ([`mimir_judge::call::HOOKS_FOLLOW_AUTO_MODE`], off), and for
+//! a held call ([`proven_above`]; `docs/SPEC.md`, "Mimir fragt im eigenen
+//! Fenster: halten statt fragen"): nothing is held, and so no yes is taken,
+//! where the three things below do not hold.
 //!
 //! The socket is named by a variable, and an agent can start another agent
 //! with a variable of its choice. Nothing the kernel says about a process of
@@ -119,6 +121,117 @@ pub(super) fn is_of_the_pane(
         .is_some_and(|named| can_be_the_panes_mimir(named, listener, places, &beside))
 }
 
+/// Whether the listener that answered the check at the socket of the pane is
+/// the Mimir above this program, so that a call may be held for it and its
+/// yes counts (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt
+/// fragen", "Wer am Socket antwortet"; [`super::hold`]). `named`: that
+/// socket.
+///
+/// **The one place that decides whether a call is held at all** (finding H1
+/// of the review of `w-ask`; the owner's decision about the rest is open,
+/// `docs/BLOCKED.md`). `listener`: the process the kernel named at the other
+/// end of the connection to `named` (SO_PEERCRED) over which the check was
+/// answered; `others`: the other sockets in the places. Gives the process a
+/// yes counts from, or nothing.
+///
+/// Held against the listener:
+///
+/// 1. Its socket lies where Mimir's do, in a directory of Mimir's name.
+/// 2. It is among the parents of this program: the Mimir that opened the
+///    pane started its shell. No process can become a parent of one that
+///    runs already, so whoever replaces the socket file, or binds it while
+///    Mimir is away, does not pass.
+/// 3. No other listener of the places is further up in that line.
+///
+/// Where this does not hold, nothing is held: the hook asks in the terminal
+/// as it did before there was holding, and no yes of anybody becomes
+/// "allow". That is so in a session of tmux (its server did not start under
+/// Mimir), for a Mimir started inside a pane of another one, and where the
+/// Mimir of the pane did not answer the check.
+///
+/// It is still no proof of which program the listener runs (finding K1): a
+/// program that is a parent of the agent and listens in Mimir's place passes.
+/// The agent cannot put one there afterwards.
+pub(super) fn proven_above(
+    named: &Path,
+    listener: Option<u32>,
+    places: &[PathBuf],
+    others: &[PathBuf],
+) -> Option<u32> {
+    let listener = listener?;
+    let mut beside = Vec::with_capacity(others.len());
+    for socket in others {
+        match who_listens(socket) {
+            Listens::Nobody => {}
+            Listens::Process(process) => beside.push(process),
+            // One that cannot be told may be the one further up.
+            Listens::Unknown => return None,
+        }
+    }
+    can_lift(named, Some(listener), places, &beside, &parents()).then_some(listener)
+}
+
+/// Who listens at another socket in Mimir's places.
+enum Listens {
+    /// Certainly nobody: no such file, or a socket that refuses.
+    Nobody,
+    Process(u32),
+    /// Somebody may, and the kernel did not say who.
+    Unknown,
+}
+
+/// Asks the kernel who listens at `socket`, without waiting and without
+/// sending anything: a connection that is made and let go.
+fn who_listens(socket: &Path) -> Listens {
+    use rustix::net::{
+        connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+    match std::fs::symlink_metadata(socket) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Listens::Nobody,
+        Err(_) => return Listens::Unknown,
+        Ok(_) => {}
+    }
+    let Ok(address) = SocketAddrUnix::new(socket) else {
+        return Listens::Unknown;
+    };
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    let Ok(end) = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None) else {
+        return Listens::Unknown;
+    };
+    match connect(&end, &address) {
+        Ok(()) => listener_of(&UnixStream::from(end)).map_or(Listens::Unknown, Listens::Process),
+        // A socket file nobody listens at any more, or one that went away
+        // in this moment.
+        Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT) => Listens::Nobody,
+        Err(_) => Listens::Unknown,
+    }
+}
+
+/// The same with the line of the parents of this program.
+fn can_lift(
+    socket: &Path,
+    listener: Option<u32>,
+    places: &[PathBuf],
+    others: &[u32],
+    line: &[u32],
+) -> bool {
+    let Some(listener) = listener else {
+        return false;
+    };
+    if !lies_where_mimirs_do(socket, places) {
+        return false;
+    }
+    let place_of = |process: u32| line.iter().position(|parent| *parent == process);
+    // Above this program, and nobody who listens there further up. One that
+    // is not above it is nobody's Mimir here, whoever else listens.
+    place_of(listener).is_some_and(|own| {
+        !others
+            .iter()
+            .filter_map(|other| place_of(*other))
+            .any(|other| other > own)
+    })
+}
+
 /// The same with the listeners of the others (see the top of this file).
 fn can_be_the_panes_mimir(
     socket: &Path,
@@ -172,6 +285,91 @@ mod tests {
             assert!(can(&socket, Some(*above), &[parent]));
         }
         assert!(can(&socket, Some(parent), &[u32::MAX]));
+    }
+
+    /// The production change this fails for: a yes for a held call counting
+    /// from a socket that lies nowhere a Mimir makes one, from nobody, from a
+    /// listener with another one above it, or from one that is not above
+    /// this program while another one is.
+    #[test]
+    fn a_yes_counts_from_the_outermost_listener_in_mimirs_place() {
+        let place = tempfile::tempdir().unwrap();
+        let directory = place.path().join("mimir-rs");
+        std::fs::create_dir(&directory).unwrap();
+        let socket = directory.join("hook.sock");
+        let places = [place.path().to_owned()];
+        // A line of parents that is made up: 10 started this program, 20
+        // started 10, 30 started 20.
+        let line = [10, 20, 30];
+        let can = |socket: &Path, listener, others: &[u32]| {
+            can_lift(socket, listener, &places, others, &line)
+        };
+        // Above, and the outermost of those that listen.
+        assert!(can(&socket, Some(20), &[]));
+        assert!(can(&socket, Some(20), &[10]));
+        assert!(!can(&socket, Some(20), &[30]));
+        assert!(can(&socket, Some(30), &[10, 20]));
+        // One that is not in the line changes nothing for one that is.
+        assert!(can(&socket, Some(20), &[99]));
+        // Not above (a session of tmux, or whoever took the socket's
+        // place): never, whoever else listens (finding H1).
+        assert!(!can(&socket, Some(99), &[]));
+        assert!(!can(&socket, Some(99), &[98]));
+        assert!(!can(&socket, Some(99), &[10]));
+        // Nobody the kernel names.
+        assert!(!can(&socket, None, &[]));
+        // Elsewhere, or under another name.
+        assert!(!can(&place.path().join("hook.sock"), Some(20), &[]));
+        assert!(!can(&directory.join("other.sock"), Some(20), &[]));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let forged = elsewhere.path().join("mimir-rs");
+        std::fs::create_dir(&forged).unwrap();
+        assert!(!can(&forged.join("hook.sock"), Some(20), &[]));
+    }
+
+    /// The production change this fails for: a socket somebody may listen at
+    /// counting as "nobody there" for the look at who is further up, or a
+    /// directory of a Mimir that is not running keeping every call from
+    /// being held.
+    #[test]
+    fn who_listens_beside_is_told_or_not_known() {
+        let place = tempfile::tempdir().unwrap();
+        // No such file: certainly nobody.
+        assert!(matches!(
+            who_listens(&place.path().join("hook.sock")),
+            Listens::Nobody
+        ));
+        // A socket somebody listens at: that process.
+        let socket = place.path().join("a.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        assert!(matches!(who_listens(&socket), Listens::Process(own) if own == std::process::id()));
+        // The file of a listener that is gone refuses: nobody.
+        drop(listener);
+        assert!(matches!(who_listens(&socket), Listens::Nobody));
+        // At a file that is no socket nobody listens either: it refuses.
+        let file = place.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(matches!(who_listens(&file), Listens::Nobody));
+        let directory = place.path().join("mimir-rs");
+        std::fs::create_dir(&directory).unwrap();
+        let named = directory.join("hook.sock");
+        let places = [place.path().to_owned()];
+        let parent = *parents().first().expect("a parent");
+        assert_eq!(
+            proven_above(&named, Some(parent), &places, &[]),
+            Some(parent)
+        );
+        // One beside it that is no parent changes nothing.
+        let beside = place.path().join("b.sock");
+        let _other = UnixListener::bind(&beside).unwrap();
+        assert_eq!(
+            proven_above(&named, Some(parent), &places, &[file, beside]),
+            Some(parent)
+        );
+        assert_eq!(proven_above(&named, None, &places, &[]), None);
+        // This program listens nowhere above itself.
+        let own = std::process::id();
+        assert_eq!(proven_above(&named, Some(own), &places, &[]), None);
     }
 
     /// The production change this fails for: another process than the one

@@ -432,12 +432,46 @@ fn check_name() -> String {
     crate::instance::current().hook_word("mimir-check")
 }
 
-/// What every command of Mimir's checking hook on a host starts with: by
-/// it the checking entry is told from everything else in the file, and
-/// from Mimir's reporting entries ([`command_prefix`]).
+/// What a command of Mimir's checking hook on a host starts with behind the
+/// shell that asks ([`crate::guard::CHECK_SHELL`]): the entry of a setup
+/// until 1 January 2027, whose question stands in the terminal of the pane.
+/// Such an entry is still Mimir's (a removal takes it, the page says it is
+/// old); a setup writes the one of [`todays_check_prefix`].
 pub fn check_prefix() -> String {
     crate::guard::check_prefix(&check_name())
 }
+
+/// What every command of Mimir's checking hook on a host starts with today:
+/// the shell of an entry that holds ([`crate::guard::hold_check_shell`];
+/// `docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt fragen"),
+/// under the same name. By it the checking entry is told from everything
+/// else in the file, and from Mimir's reporting entries ([`command_prefix`]).
+///
+/// Where that shell cannot be made from the one that asks, it is the one
+/// that asks: never one that holds with the deadline of one that asks.
+pub fn todays_check_prefix() -> String {
+    if !HOSTS_HOLD {
+        return check_prefix();
+    }
+    crate::guard::hold_check_prefix(&check_name()).unwrap_or_else(check_prefix)
+}
+
+/// **The owner's decision, open** (`docs/SPEC.md`, "Wer am Socket antwortet",
+/// point 4; `docs/BLOCKED.md`; finding H2 of the review of `w-ask`): whether
+/// the checking hooks on SSH hosts hold their questions.
+///
+/// `false`: the entry of a host is, word for word, the one of before there
+/// was holding. Its hook asks in the terminal, under the Enter rule, and no
+/// host has to be set up anew. On a host nothing proves to the checker that
+/// the process at the forwarded socket is the way to Mimir: any process of
+/// that user can put its own socket there, and a yes from it would become
+/// "allow". The scripts hold nothing either: they tell the core of the call
+/// they ask about (a line that says `asks`), the same question stands in
+/// Mimir's window, and the core presses the key in the terminal on an
+/// answer it logged itself (`crate::core::terminal_key`).
+///
+/// This is the one place that says it.
+pub const HOSTS_HOLD: bool = false;
 
 /// What the checking hook on a host started with until 22 December 2026:
 /// the checker straight behind `exec`, so that a checker that did not start
@@ -495,6 +529,44 @@ pub fn check_command_with(
 
 /// [`check_command_with`] without a bar list.
 pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) -> Option<String> {
+    check_command_behind(&todays_check_prefix(), checker, agents, directory)
+}
+
+/// The command of the checking hook on a host as a setup wrote it until 1
+/// January 2027, behind the shell that asks ([`check_prefix`]): the same
+/// checker with the same words, and Claude Code asks in the terminal. It is
+/// what an entry of before says, and what every entry does outside of a
+/// pane of Mimir; a setup writes [`check_command`].
+pub fn asking_check_command(
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+) -> Option<String> {
+    check_command_behind(&check_prefix(), checker, agents, directory)
+}
+
+/// [`asking_check_command`] with a bar list behind it, as
+/// [`check_command_with`] has it.
+pub fn asking_check_command_with(
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    bar: Option<&[Vec<String>]>,
+) -> Option<String> {
+    let command = asking_check_command(checker, agents, directory)?;
+    Some(match bar {
+        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar)?)),
+        None => command,
+    })
+}
+
+/// The command of the checking hook behind this shell prefix.
+fn check_command_behind(
+    prefix: &str,
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+) -> Option<String> {
     if !plain_program_path(&checker.path) {
         return None;
     }
@@ -511,8 +583,7 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
         }
     };
     Some(format!(
-        "{}{run} {} {}",
-        check_prefix(),
+        "{prefix}{run} {} {}",
         agents.word(),
         shell_word(directory)
     ))
@@ -527,7 +598,7 @@ pub fn is_mimirs_check(handler: &Value) -> bool {
     if mark::is_of(handler, mark::Kind::Check) {
         return true;
     }
-    let starts: Vec<String> = [check_prefix(), old_check_prefix()]
+    let starts: Vec<String> = [todays_check_prefix(), check_prefix(), old_check_prefix()]
         .into_iter()
         .chain(crate::guard::former_check_prefixes(&check_name()))
         .collect();
@@ -2027,7 +2098,7 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
 }
 
 /// One hook, from its line to its answer.
-async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSemaphorePermit) {
+async fn connection(mut stream: UnixStream, shared: Arc<Shared>, slot: OwnedSemaphorePermit) {
     let line = timeout(
         hook_server::READ_PATIENCE,
         hook_server::read_line(&mut stream),
@@ -2085,11 +2156,35 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             } else {
                 None
             };
-            let Some(_place) = place else {
+            let Some(place) = place else {
                 hook_server::turn_away(&stream);
                 shared.lost(pane).await;
                 return;
             };
+            // A call that is held (`hook_server::hold`): for the pane of
+            // this host with exactly the mark it names, answered once
+            // somebody who may has said yes or no. Until then it holds none
+            // of the places of this socket.
+            let mut places = Some((slot, place));
+            let of_this_host = Arc::clone(&shared);
+            let find_pane = |mark: PaneMark| async move { of_this_host.find(mark).await };
+            let serving = hook_server::hold::Serving {
+                checker: &shared.checker,
+                profile: Some(shared.profile.as_str()),
+                log: &shared.log,
+                core: &shared.link,
+                patience: hook_server::hold::PATIENCE,
+            };
+            // The hooks of hosts hold nothing ([`HOSTS_HOLD`]): they tell of
+            // the call they ask about in the terminal, and the same question
+            // goes into the window. A line from a host that asks for a yes
+            // is refused there (`hook_server::hold::serve`).
+            let held =
+                hook_server::hold::serve(&line, &mut stream, find_pane, &serving, &mut places)
+                    .await;
+            if held {
+                return;
+            }
             // A check is answered with its verdict instead of the one
             // byte; its pane is the pane of this host with exactly the
             // mark it names, as for an event.
@@ -2678,11 +2773,19 @@ mod tests {
     fn the_checking_command_is_fixed_words_with_the_bounds_and_never_allow() {
         for (checker, run) in [(python(), " -I -c '"), (perl(), " -e '")] {
             let command = check_command(&checker, HostAgents::Personal, DIRECTORY).unwrap();
-            assert!(command.starts_with(&check_prefix()), "{command}");
+            // Behind the shell that asks, while the hooks of hosts do not
+            // hold ([`HOSTS_HOLD`]; `docs/SPEC.md`, "Wer am Socket
+            // antwortet"): the entry of before, word for word.
+            assert_eq!(todays_check_prefix() != check_prefix(), HOSTS_HOLD);
+            assert!(command.starts_with(&todays_check_prefix()), "{command}");
             assert!(
-                command.starts_with(&format!("{}{}{run}", check_prefix(), checker.path)),
+                command.starts_with(&format!("{}{}{run}", todays_check_prefix(), checker.path)),
                 "{command}"
             );
+            // The entry of before is still Mimir's.
+            let before = command.replacen(&todays_check_prefix(), &check_prefix(), 1);
+            let before = json!({"type": "command", "command": before});
+            assert!(is_mimirs_check(&before));
             // Not one of the reporting entries, and the other way round.
             assert!(!command.starts_with(&command_prefix()));
             let handler = json!({"type": "command", "command": command});
@@ -2998,8 +3101,11 @@ mod tests {
     fn an_entry_without_the_deadline_or_with_a_short_timeout_is_mimirs_but_not_checking_and_a_setup_replaces_it(
     ) {
         let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
-        let rest = today.strip_prefix(&check_prefix()).unwrap();
+        let rest = today.strip_prefix(&todays_check_prefix()).unwrap();
         let previous = format!("{}{rest}", previous_check_prefix());
+        // Written behind the shell that asks, until 1 January 2027, with the
+        // timeout of then.
+        let asking = format!("{}{rest}", check_prefix());
         // Written before the environment of the checker was cleaned
         // (finding P7 of the fifth review), with today's timeout.
         let [_, trusting, inheriting, _] = crate::guard::former_check_prefixes(&check_name());
@@ -3009,7 +3115,7 @@ mod tests {
         // sixth review).
         assert_ne!(trusting, check_prefix());
         let trusting = format!("{trusting}{rest}");
-        for (command, timeout) in [
+        let mut rows = vec![
             (trusting, json!(15)),
             (inheriting, json!(15)),
             // Written before the deadline came, with the timeout of then.
@@ -3020,7 +3126,18 @@ mod tests {
             (today.clone(), json!(10)),
             (today.clone(), json!(5)),
             (today.clone(), json!("15")),
-        ] {
+        ];
+        if HOSTS_HOLD {
+            // Then the entry that asks is one of before, and the timeout of
+            // one is too short for an entry that holds.
+            rows.push((asking.clone(), json!(15)));
+            rows.push((asking, json!(600)));
+            rows.push((today.clone(), json!(15)));
+            rows.push((today.clone(), json!(crate::guard::HOLD_HOOK_TIMEOUT - 1)));
+        } else {
+            assert_eq!(asking, today);
+        }
+        for (command, timeout) in rows {
             let handler = json!({"type": "command", "command": command, "timeout": timeout});
             assert!(is_mimirs_check(&handler));
             let hooks = json!({"PreToolUse": [{
@@ -3050,7 +3167,14 @@ mod tests {
                 .collect();
             assert_eq!(checking.len(), 1, "{written}");
             assert_eq!(checking[0]["command"], today.as_str());
-            assert_eq!(checking[0]["timeout"], 15);
+            assert_eq!(
+                checking[0]["timeout"],
+                claude_hooks::checker_timeout(&today)
+            );
+            assert_eq!(
+                claude_hooks::checker_timeout(&today) == crate::guard::HOOK_TIMEOUT,
+                !HOSTS_HOLD
+            );
         }
         // No timeout is Claude Code's default of 600 seconds.
         let hooks = json!({"PreToolUse": [{
@@ -3082,7 +3206,7 @@ mod tests {
             }
         }
         let today = check_command(&python(), HostAgents::Personal, DIRECTORY).unwrap();
-        let prefix = check_prefix();
+        let prefix = todays_check_prefix();
         for command in [
             // Another program behind the shell, or none.
             format!("{prefix}/bin/echo none"),

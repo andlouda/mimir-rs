@@ -653,6 +653,34 @@ enum Envelope {
     /// pane, or one nobody can say whose it was (`None`): any pane here may
     /// miss it.
     LocalHooksLost(Option<PaneId>),
+    /// The checking hook of an agent in a pane holds a call
+    /// (`hook_server::hold`): the core keeps the question, tells the window,
+    /// and gives back where the hook server hears how it ended; or the word
+    /// for the hook where it holds nothing.
+    HoldCall {
+        put: Box<held_calls::Put>,
+        reply: oneshot::Sender<Result<held_calls::Waiting, &'static str>>,
+    },
+    /// A held call is over without an answer of anybody: its time ran out,
+    /// its hook is gone, or a vault was locked.
+    HeldOver {
+        question: u64,
+        why: held_calls::Unanswered,
+    },
+    /// A question that also stands in the terminal of a pane was answered in
+    /// Mimir, and the entry of that answer is in the log: the core may press
+    /// the key for it ([`terminal_key`]).
+    TerminalAnswer {
+        pane: PaneId,
+        call: String,
+        yes: bool,
+    },
+    /// A word of a hook on a call that stands in a terminal was not taken:
+    /// the core presses no key for that call ([`terminal_key`]).
+    TerminalDoubt {
+        pane: PaneId,
+        call: String,
+    },
     /// Has the core take a pane for one on this host that has this mark, for
     /// a test.
     #[cfg(test)]
@@ -978,6 +1006,10 @@ impl Core {
         let hook_socket = hook_listener
             .as_ref()
             .map(|listener| listener.path().to_owned());
+        // Where it is written that the core pressed a key in a terminal
+        // (`terminal_key`).
+        let terminal =
+            terminal_key::TerminalAnswers::with_log(hook_listener.as_ref().map(HookListener::log));
         let hook_watch = hook_socket
             .as_deref()
             .map(crate::hook_server::SocketWatch::of);
@@ -1310,6 +1342,8 @@ impl Core {
             runtimes,
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
+            held: held_calls::HeldCalls::default(),
+            terminal,
             check_counts: HashMap::new(),
             hook_socket,
             hook_watch,
@@ -2057,6 +2091,13 @@ struct State {
     /// What the hooks of the agent in each pane on this machine said.
     /// Nothing that was said; it goes with the pane and with the agent.
     hook_states: HashMap<PaneId, HookState>,
+    /// The calls of agents that the checking hook holds until somebody who
+    /// may answer says yes or no ([`held_calls`]). In memory, for this run.
+    held: held_calls::HeldCalls,
+    /// The answers given in Mimir to questions that also stand in the
+    /// terminal of a pane, for the one key the core presses there
+    /// ([`terminal_key`]). In memory, for this run.
+    terminal: terminal_key::TerminalAnswers,
     /// What the checking hook decided for the agent of each pane in this
     /// run: counts and the rule of the last decision, never a call. It goes
     /// with the pane; only the window is told (`Request::ListChecks`).
@@ -2539,6 +2580,16 @@ async fn serve(
                 let _ = reply.send(());
             }
             Some(Envelope::LocalHooksLost(pane)) => state.local_lines_lost(pane),
+            Some(Envelope::HoldCall { put, reply }) => {
+                let _ = reply.send(state.hold_call(*put));
+            }
+            Some(Envelope::HeldOver { question, why }) => state.held_over(question, why),
+            Some(Envelope::TerminalAnswer { pane, call, yes }) => {
+                state.terminal_answered(pane, call, yes);
+            }
+            Some(Envelope::TerminalDoubt { pane, call }) => {
+                state.terminal_distrusted(pane, call);
+            }
             #[cfg(test)]
             Some(Envelope::OnHost(pane, host, mark)) => {
                 state.pane_hosts.insert(pane, host);
@@ -4601,6 +4652,59 @@ impl State {
                 self.pane_of_process(pid, reply);
                 return;
             }
+            Request::HeldCalls {} => {
+                // The text of the calls of every pane, isolated ones too:
+                // the window's, and through the gate what a client may see.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "which calls are held is asked by Mimir alone",
+                    ));
+                    return;
+                }
+                let calls = self.held_calls();
+                let _ = reply.send(Response::HeldCalls { calls });
+                return;
+            }
+            Request::AnswerHeld {
+                question,
+                yes,
+                by_client,
+                named_pane,
+                client_pane,
+            } => {
+                // Only the window says who answers: the user in it, or a
+                // client the gate let through.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "a held call is answered through Mimir alone",
+                    ));
+                    return;
+                }
+                let source = if by_client {
+                    held_calls::Source::Client {
+                        own_pane: client_pane,
+                    }
+                } else {
+                    held_calls::Source::User
+                };
+                let (outcome, written) = self.answer_held(question, named_pane, yes, source);
+                match written {
+                    // "Answered" is said once the entry of the answer is in
+                    // the log, and not in the core's own turn.
+                    Some(written) => {
+                        tokio::spawn(async move {
+                            let outcome = held_calls::written_outcome(written).await;
+                            let _ = reply.send(Response::HeldAnswered { outcome });
+                        });
+                    }
+                    None => {
+                        let _ = reply.send(Response::HeldAnswered { outcome });
+                    }
+                }
+                return;
+            }
             Request::TmuxOffer { pane } => {
                 self.offer_tmux(pane, reply);
                 return;
@@ -4877,6 +4981,10 @@ impl State {
         self.local_marks.remove(&pane);
         self.adopted_marks.remove(&pane);
         self.hook_states.remove(&pane);
+        // Nobody answers for a pane that is gone: what its agent had held
+        // ends, and the hook is told no.
+        self.end_held_of(pane);
+        self.terminal.forget(pane);
         self.check_counts.remove(&pane);
         self.processes.remove(&pane);
         self.pane_hosts.remove(&pane);
@@ -5892,6 +6000,9 @@ impl State {
         sender: Option<u32>,
     ) {
         self.own_question_heard(pane, event, was_kept, sender);
+        // What was heard may end a question that also stands in the window,
+        // or show that its dialog stands now (`terminal_key`).
+        self.terminal_questions_heard(pane);
         // The next session may run in another mode.
         if event.kind == AgentEventKind::SessionEnded {
             if let Some(counts) = self.check_counts.get_mut(&pane) {
@@ -9799,11 +9910,13 @@ mod checked_calls;
 mod closed;
 mod entered;
 mod hands;
+pub(crate) mod held_calls;
 mod hooks_here;
 mod pane_root;
 mod past_sessions;
 mod peer_inside;
 mod question_doubt;
+pub(crate) mod terminal_key;
 pub(crate) use question_doubt::UNTOLD;
 mod runtimes;
 mod shell_place;

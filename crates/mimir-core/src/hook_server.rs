@@ -67,6 +67,7 @@ use crate::store::Store;
 
 mod auto;
 mod found;
+pub(crate) mod hold;
 mod reading;
 mod watch;
 pub(crate) use found::{Found, Loss, Losses};
@@ -321,6 +322,14 @@ impl Checker {
         &self.readings
     }
 
+    /// Whether a vault is there and does not let anything be given right
+    /// now, by the seals this checker reads with: no call is held then, and
+    /// what is held ends ([`hold`]).
+    pub(crate) fn vault_waits(&self) -> bool {
+        let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+        crate::core::held_calls::vault_waits(seals.state())
+    }
+
     /// The verdict on a call by the rules of the core and the user's own
     /// patterns as they hold now: where it cannot be said which hold, a
     /// command is asked about (`patterns_unknown`, finding M4 of the third
@@ -333,6 +342,53 @@ impl Checker {
     /// ([`crate::bar_sets::LocalMode`]).
     pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
         self.judge_as(call, profile, false).await
+    }
+
+    /// Whether this pane has room for one more judgement right now: a held
+    /// call is judged like a check and counts like one (finding L3 of the
+    /// review of `w-ask`: holding went past the rate of the checks).
+    pub(crate) fn takes_one(&self, pane: Option<PaneId>) -> bool {
+        self.rate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(pane, std::time::Instant::now())
+    }
+
+    /// The verdict on a call that is held, and whether its question is kept
+    /// for the user, so that no AI client may say yes to it
+    /// ([`guard::held_on`]). On a host that decides only its bar list the
+    /// user's patterns are no part of either.
+    pub(crate) async fn judge_held(&self, call: Call, profile: Option<&str>) -> (Verdict, bool) {
+        let by = match &self.store {
+            None => reading::JudgedBy::Patterns(PatternReading {
+                patterns: Vec::new(),
+                doubtful: self.blind,
+            }),
+            Some(store) => {
+                let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+                self.readings
+                    .read(
+                        Arc::clone(store),
+                        seals,
+                        Arc::clone(&self.modes),
+                        profile.map(str::to_owned),
+                    )
+                    .await
+            }
+        };
+        match by {
+            reading::JudgedBy::OnlyBar(mode) => {
+                let judged = call.clone();
+                let verdict =
+                    guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE)
+                        .await;
+                let kept = mimir_judge::call::kept_for_the_user(&judged, &[], &verdict);
+                (verdict, kept)
+            }
+            reading::JudgedBy::Patterns(read) => {
+                guard::held_within(call, read, guard::JUDGE_PATIENCE).await
+            }
+        }
     }
 
     /// [`Checker::judge`]; `in_auto`: for an agent in a pane that is in auto
@@ -708,7 +764,7 @@ async fn connection(
     mut stream: UnixStream,
     sender: Arrived,
     shared: Arc<Shared>,
-    _slot: OwnedSemaphorePermit,
+    slot: OwnedSemaphorePermit,
 ) {
     let line = timeout(READ_PATIENCE, read_line(&mut stream))
         .await
@@ -736,6 +792,22 @@ async fn connection(
             shared.lost(Some(Loss::OfAny)).await;
         }
         Line::Complete(line) => {
+            // A call that is held: answered once somebody who may has said
+            // yes or no, and until then its place at the socket is free
+            // ([`hold`]).
+            let link = shared.link.clone();
+            let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };
+            let serving = hold::Serving {
+                checker: &shared.checker,
+                profile: None,
+                log: &shared.log,
+                core: &shared.link,
+                patience: hold::PATIENCE,
+            };
+            let mut place = Some(slot);
+            if hold::serve(&line, &mut stream, find_pane, &serving, &mut place).await {
+                return;
+            }
             // A check is answered with its verdict instead of the one byte.
             let link = shared.link.clone();
             let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };

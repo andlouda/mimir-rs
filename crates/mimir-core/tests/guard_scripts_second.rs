@@ -85,7 +85,8 @@ fn run_away(
     gone: &Path,
     input: &[u8],
 ) -> Output {
-    let command = remote_hooks::check_command_with(checker, agents, NO_DIRECTORY, bar)
+    // The entry that asks (see `run_hook_in` of `guard_hook.rs`).
+    let command = remote_hooks::asking_check_command_with(checker, agents, NO_DIRECTORY, bar)
         .expect("a command for the checker");
     let mut child = Command::new("/bin/sh")
         .arg("-c")

@@ -277,4 +277,14 @@ impl Adapter for ClaudeCode {
             may_end_a_permission: matches!(bytes, [b'1'..=b'9']),
         }
     }
+
+    /// Enter takes the marked choice of a dialog for a permission, which is
+    /// "yes" when the dialog comes; Escape alone is no (the same two keys
+    /// [`Adapter::answer_keys`] reads).
+    fn permission_keys(&self) -> Option<crate::adapter::PermissionKeys> {
+        Some(crate::adapter::PermissionKeys {
+            yes: b"\r",
+            no: b"\x1b",
+        })
+    }
 }

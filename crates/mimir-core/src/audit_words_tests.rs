@@ -9,7 +9,8 @@ use super::*;
 /// no word has.
 #[test]
 fn the_log_takes_every_word_there_is() {
-    let lists: [&[&str]; 27] = [
+    let lists: [&[&str]; 28] = [
+        &HELD_EVENTS,
         &[USER, HOOK, LOGIN, CORE, UNKNOWN],
         &[
             HELLO,
@@ -104,7 +105,7 @@ fn entries() -> Vec<AuditEntry> {
     for word in HOST_HOOK_EVENTS.into_iter().chain(HOST_KEY_ACTIONS) {
         entries.push(of_host(plain(USER, window, word)));
     }
-    for word in HOOK_EVENTS {
+    for word in HOOK_EVENTS.into_iter().chain(HELD_EVENTS) {
         entries.push(plain(HOOK, HOOK_CLIENT, word));
         entries.push(of_host(plain(HOOK, HOOK_CLIENT, word)));
     }

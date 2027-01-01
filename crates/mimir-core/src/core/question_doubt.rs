@@ -120,7 +120,7 @@ impl State {
     }
 
     /// Since when this pane is in doubt, if it is.
-    fn doubted_since(&self, pane: PaneId) -> Option<Instant> {
+    pub(super) fn doubted_since(&self, pane: PaneId) -> Option<Instant> {
         let host = self.pane_hosts.get(&pane);
         let doubt = self.agent_more.doubt.get(&pane)?;
         let holds = match doubt.why {

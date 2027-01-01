@@ -13,7 +13,7 @@ fn a_checker_missing_from_the_path_or_its_modules_makes_claude_code_ask() {
             path: "/nonexistent/bin/interpreter".to_owned(),
         };
         for agents in HostAgents::ALL {
-            let command = remote_hooks::check_command(&gone, agents, NO_DIRECTORY).unwrap();
+            let command = remote_hooks::asking_check_command(&gone, agents, NO_DIRECTORY).unwrap();
             for shell in ["/bin/sh", "/bin/bash"] {
                 let (output, _) =
                     run_command(shell, &command, &[("PATH", "/nonexistent")], None, &input);
@@ -28,9 +28,10 @@ fn a_checker_missing_from_the_path_or_its_modules_makes_claude_code_ask() {
         }
         // The environment cannot take the module away any more (finding P7
         // of the fifth review), so the script names one that is not there.
-        let command = remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY)
-            .unwrap()
-            .replacen("use JSON::PP;", "use Mimir::Missing::Module;", 1);
+        let command =
+            remote_hooks::asking_check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY)
+                .unwrap()
+                .replacen("use JSON::PP;", "use Mimir::Missing::Module;", 1);
         assert!(command.contains("use Mimir::Missing::Module;"));
         let (output, _) = run_command("/bin/sh", &command, &[], None, &input);
         asks(&output, "checker_failed");
@@ -73,7 +74,8 @@ fn the_environment_of_the_agent_cannot_change_what_the_checker_runs() {
     let fine = event("Bash", &json!({"command": "ls"}));
     for checker in checkers() {
         for agents in HostAgents::ALL {
-            let command = remote_hooks::check_command(&checker, agents, NO_DIRECTORY).unwrap();
+            let command =
+                remote_hooks::asking_check_command(&checker, agents, NO_DIRECTORY).unwrap();
             for environment in environments {
                 let (output, took) = run_command("/bin/sh", &command, environment, None, &denied);
                 assert!(took < BOUND, "{took:?}");
@@ -115,7 +117,8 @@ async fn no_function_from_the_environment_silences_the_shell_around_the_checker(
         .collect();
     for checker in checkers() {
         let command =
-            remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY).unwrap();
+            remote_hooks::asking_check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY)
+                .unwrap();
         // The words after `/bin/sh`, for the bash that stands for it.
         let command = command.replacen("/bin/sh ", &format!("{shell} "), 1);
         for environment in all.chunks(1).chain([&all[..]]) {

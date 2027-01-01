@@ -103,6 +103,23 @@ pub trait Adapter: Recognised {
 
     /// What these bytes, typed into its pane at once, answer.
     fn answer_keys(&self, bytes: &[u8]) -> AnswerKeys;
+
+    /// The one key that says yes to a dialog of the agent that asks for a
+    /// permission, and the one that says no, as bytes for its terminal
+    /// ([`PermissionKeys`]). `None` for an agent whose dialog Mimir does not
+    /// know: nobody presses a key for it.
+    fn permission_keys(&self) -> Option<PermissionKeys> {
+        None
+    }
+}
+
+/// The keys that answer a dialog for a permission while it stands in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionKeys {
+    /// Takes the choice that is marked when the dialog comes: yes, once.
+    pub yes: &'static [u8],
+    /// Ends the dialog without a yes.
+    pub no: &'static [u8],
 }
 
 /// The adapters of all agents Mimir knows.

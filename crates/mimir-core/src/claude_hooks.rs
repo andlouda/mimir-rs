@@ -1202,15 +1202,40 @@ pub fn remove_recording(hooks: &Value, program: &Path) -> Value {
 const CHECK_NAME: &str = "mimir-hook-check";
 
 /// The command of Mimir's checking hook on this machine: `mimir-hook`
-/// with the word `check`, by its absolute path, behind the shell of
-/// [`crate::guard::CHECK_SHELL`], so that a `mimir-hook` that is gone or
-/// does not end as it must makes Claude Code ask.
+/// with the word `check`, by its absolute path, behind the shell of an
+/// entry that holds ([`crate::guard::hold_check_shell`]; `docs/SPEC.md`,
+/// "Mimir fragt im eigenen Fenster: halten statt fragen"): in a pane of
+/// Mimir a question of the hook goes to Mimir's window and never into the
+/// terminal, and a `mimir-hook` that is gone or does not end as it must is a
+/// denial there, and a question of Claude Code anywhere else.
+///
+/// Where the shell that holds cannot be made from the one that asks (its
+/// places were changed without it), the command is the one that asks: never
+/// one that holds with the deadline of one that asks.
 pub fn check_command(program: &Path) -> String {
+    let prefix = crate::guard::hold_check_prefix(CHECK_NAME)
+        .unwrap_or_else(|| crate::guard::check_prefix(CHECK_NAME));
+    format!("{prefix}{}", old_check_command(program))
+}
+
+/// The command of the checking hook on this machine until 1 January 2027,
+/// behind the shell that asks ([`crate::guard::CHECK_SHELL`]): Claude Code
+/// asked in the terminal of the pane. A removal still takes it; it does not
+/// count as the checking hook of today, and a setup writes it anew.
+pub fn asking_check_command(program: &Path) -> String {
     format!(
         "{}{}",
         crate::guard::check_prefix(CHECK_NAME),
         old_check_command(program)
     )
+}
+
+/// Whether a command of the checking hook is behind the shell of an entry
+/// that holds, whatever checker follows: such an entry needs the longer
+/// timeout ([`crate::guard::HOLD_HOOK_TIMEOUT`]).
+pub fn holds(command: &str) -> bool {
+    crate::guard::hold_check_shell()
+        .is_some_and(|shell| command.starts_with(&format!("/bin/sh -c {} ", shell_word(&shell))))
 }
 
 /// [`check_command`] with the bar list behind it where the hook of this
@@ -1267,17 +1292,29 @@ pub fn checking_handler(command: &str) -> Value {
     json!({
         "type": "command",
         "command": command,
-        "timeout": crate::guard::HOOK_TIMEOUT,
+        "timeout": checker_timeout(command),
     })
+}
+
+/// The timeout of a checking entry with this command, in seconds: that of an
+/// entry that holds ([`crate::guard::HOLD_HOOK_TIMEOUT`]) where its shell is
+/// the one that holds ([`holds`]), else [`crate::guard::HOOK_TIMEOUT`].
+pub fn checker_timeout(command: &str) -> u64 {
+    if holds(command) {
+        crate::guard::HOLD_HOOK_TIMEOUT
+    } else {
+        crate::guard::HOOK_TIMEOUT
+    }
 }
 
 /// Whether a checking handler gives the shell around the checker the time
 /// to answer before Claude Code kills it (and lets the call go on): no
-/// timeout (Claude Code's default of 600 seconds) or one of at least
-/// [`crate::guard::HOOK_TIMEOUT`]. A handler with less does not count as
-/// checking; a setup writes it anew.
+/// timeout (Claude Code's default of 600 seconds) or one of at least what
+/// its command needs ([`checker_timeout`]). A handler with less does not
+/// count as checking; a setup writes it anew.
 pub fn gives_the_checker_time(handler: &Value) -> bool {
-    gives_time(handler, crate::guard::HOOK_TIMEOUT)
+    let command = handler.get("command").and_then(Value::as_str);
+    gives_time(handler, checker_timeout(command.unwrap_or_default()))
 }
 
 /// Whether a handler may run for at least so many seconds.
@@ -1361,8 +1398,18 @@ pub fn add_checking(hooks: &Value, command: &str) -> Result<Value, EditError> {
 pub fn remove_checking(hooks: &Value, command: &str) -> Value {
     let command = without_bar(command);
     let mut forms = vec![command.to_owned()];
-    if let Some(bare) = command.strip_prefix(&crate::guard::check_prefix(CHECK_NAME)) {
+    // The checker behind whichever of today's two shells the command has:
+    // the one that holds, or the one that asks.
+    let asking = crate::guard::check_prefix(CHECK_NAME);
+    let holding = crate::guard::hold_check_prefix(CHECK_NAME);
+    let bare = holding
+        .as_deref()
+        .and_then(|prefix| command.strip_prefix(prefix))
+        .or_else(|| command.strip_prefix(asking.as_str()));
+    if let Some(bare) = bare {
         forms.push(bare.to_owned());
+        forms.push(format!("{asking}{bare}"));
+        forms.extend(holding.iter().map(|prefix| format!("{prefix}{bare}")));
         forms.extend(
             crate::guard::former_check_prefixes(CHECK_NAME)
                 .iter()

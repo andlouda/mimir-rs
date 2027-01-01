@@ -56,10 +56,19 @@ pub use own_rules::{
 };
 
 pub use mimir_judge::call::{
-    asked_line, auto_leaves_out, hook_output, is_call_id, is_directory, judged_fields, reason,
-    settled_line, verdict, verdict_only_bar, Call, Decision, Verdict, ABOUT_CALL, ASKED, DIRECTORY,
-    HOME, HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION,
-    NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, SETTLED, TOOLS,
+    asked_line, auto_leaves_out, held_denial, held_reason, hook_output, is_call_id, is_directory,
+    judged_fields, reason, settled_line, verdict, verdict_only_bar, Call, Decision, Held, Verdict,
+    ABOUT_CALL, ASKED, DIRECTORY, HELD_WHYS, HOLD, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS,
+    HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE, HOME, HOOKS_FOLLOW_AUTO_MODE,
+    MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE,
+    PLACED_VERSION, RULES, SETTLED, TOOLS,
+};
+
+mod holding;
+
+pub use holding::{
+    hold_check_prefix, hold_check_shell, read_hold_line, HoldLine, HoldRead, HOLD_DEADLINE_SECONDS,
+    HOLD_HOOK_TIMEOUT,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -554,6 +563,31 @@ pub async fn auto_verdict_within(
     match tokio::time::timeout(patience, work).await {
         Ok(Ok(verdict)) => verdict,
         _ => Verdict::ask("late"),
+    }
+}
+
+/// [`verdict_on`] for a call that is held, with whether its question is
+/// kept for the user ([`mimir_judge::call::kept_for_the_user`]): always
+/// where it cannot be said which of the user's patterns hold.
+pub fn held_on(call: &Call, reading: &PatternReading) -> (Verdict, bool) {
+    let verdict = verdict_on(call, reading);
+    let patterns = reading.patterns.iter();
+    let own: Vec<Vec<String>> = patterns.map(|own| own.words.clone()).collect();
+    let kept = reading.doubtful || mimir_judge::call::kept_for_the_user(call, &own, &verdict);
+    (verdict, kept)
+}
+
+/// [`held_on`] away from the runtime, within `patience`: a verdict that
+/// takes longer is "ask" (`late`), and kept for the user.
+pub async fn held_within(
+    call: Call,
+    reading: PatternReading,
+    patience: Duration,
+) -> (Verdict, bool) {
+    let work = tokio::task::spawn_blocking(move || held_on(&call, &reading));
+    match tokio::time::timeout(patience, work).await {
+        Ok(Ok(held)) => held,
+        _ => (Verdict::ask("late"), true),
     }
 }
 

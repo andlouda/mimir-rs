@@ -87,6 +87,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ListAgentSessions { .. } => 49,
         Tool::ResumeAgentSession { .. } => 50,
         Tool::EndAutoMode { .. } => 51,
+        Tool::HeldCall { .. } => 52,
     }
 }
 
@@ -357,6 +358,22 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
         (
             Tool::EndAutoMode { pane: 3 },
             r#"{"type":"end_auto_mode","pane":3}"#,
+        ),
+        (
+            Tool::HeldCall {
+                pane: 3,
+                question: None,
+                allow: None,
+            },
+            r#"{"type":"held_call","pane":3}"#,
+        ),
+        (
+            Tool::HeldCall {
+                pane: 3,
+                question: Some(7),
+                allow: Some(false),
+            },
+            r#"{"type":"held_call","pane":3,"question":7,"allow":false}"#,
         ),
     ]
 }
@@ -777,6 +794,24 @@ fn the_level_of_every_tool() {
         (Tool::ListPaneRights {}, Level::Read),
         // The no to auto mode of a pane, which nobody asks about.
         (Tool::EndAutoMode { pane: 3 }, Level::Navigate),
+        // The held calls of a pane are read like the pane; answering one
+        // lets a command of another agent run or not.
+        (
+            Tool::HeldCall {
+                pane: 3,
+                question: None,
+                allow: None,
+            },
+            Level::Read,
+        ),
+        (
+            Tool::HeldCall {
+                pane: 3,
+                question: Some(7),
+                allow: Some(true),
+            },
+            Level::Run,
+        ),
         (
             Tool::ReadRecord {
                 pane: 3,
@@ -2544,6 +2579,8 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("current_access", false),
         ("list_pane_rights", false),
         ("end_auto_mode", false),
+        // Never put to the user: the question it answers stands already.
+        ("held_call", false),
         ("list_forwards", false),
         ("add_forward", true),
         // Since 24 December 2026 (finding L3): a forward the client did

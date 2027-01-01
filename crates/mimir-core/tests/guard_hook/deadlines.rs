@@ -10,7 +10,8 @@ fn a_checker_killed_while_it_waits_for_mimir_makes_claude_code_ask() {
         let socket = place.path().join("hook.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let command =
-            remote_hooks::check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY).unwrap();
+            remote_hooks::asking_check_command(&checker, HostAgents::Autonomous, NO_DIRECTORY)
+                .unwrap();
         let run = run_mark();
         let mut hook = Command::new("/bin/sh")
             .process_group(0)
@@ -296,7 +297,8 @@ fn a_checker_that_hangs_is_ended_at_its_deadline_and_claude_code_asks_in_time() 
     let place = stand_ins();
     let path = search_path(place.path());
     // The same shell stands before `mimir-hook check` on this machine.
-    let local = mimir_core::claude_hooks::check_command(Path::new("/opt/mimir/bin/mimir-hook"));
+    let local =
+        mimir_core::claude_hooks::asking_check_command(Path::new("/opt/mimir/bin/mimir-hook"));
     assert!(local.starts_with(&mimir_core::guard::check_prefix("mimir-hook-check")));
     let prefix = remote_hooks::check_prefix();
     // The shells side by side: each waits for the deadline.

@@ -6,7 +6,8 @@
 //! same code), and then asks the Mimir of the pane, which also knows the
 //! user's own patterns and writes the log. Claude Code gets the stricter of
 //! the two: `deny` or `ask` with a fixed reason, nothing at all for `none`.
-//! It never says `allow`.
+//! It never says `allow` for a verdict: only for a held call that was
+//! answered with a yes in Mimir ([`super::hold`]).
 //!
 //! - **Its own verdict stands whatever the socket says** (finding Q1 of the
 //!   sixth review). The socket is named by a variable, and an agent can
@@ -76,6 +77,14 @@
 //! - It ends with 0 and writes nothing to standard error, within three
 //!   seconds whatever happens, and a third of one more in which it tells the
 //!   Mimir of the pane its last word ([`super::asked`]).
+//! - **Where the entry holds, a question never reaches Claude Code in a pane
+//!   of Mimir** ([`super::hold`]; `docs/SPEC.md`, "Mimir fragt im eigenen
+//!   Fenster: halten statt fragen"): every `ask` of the lines above is put to
+//!   the Mimir of the pane instead, which asks its user in its own window,
+//!   and the run waits for that answer, minutes if it has to. A yes is the
+//!   one "allow", everything else a denial. Outside of a pane, for an entry
+//!   that does not hold, and where the Mimir above is not proven (tmux),
+//!   nothing of the above changes.
 //!
 //! # Only bar
 //!
@@ -92,17 +101,18 @@
 //! whoever writes the entry of the hook cannot point it elsewhere.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use mimir_judge::bar;
-use mimir_judge::call::{self, Call, Decision, Verdict, MAX_CHECK_LINE};
+use mimir_judge::call::{self, Call, Decision, Held, Verdict, MAX_CHECK_LINE};
 use mimir_judge::command;
-use mimir_judge::names;
 use serde_json::Value;
+
+mod mimirs;
+use mimirs::{other_sockets, places};
 
 /// The most bytes of input that are read.
 const MAX_INPUT: u64 = call::MAX_INPUT as u64;
@@ -132,10 +142,6 @@ const HOME_PATIENCE: Duration = Duration::from_millis(300);
 const MAX_ANSWER: u64 = 64;
 /// The socket in the runtime directory of each Mimir.
 pub(super) const SOCKET: &str = "hook.sock";
-/// How many directories of Mimir's name are looked into at most. Where
-/// more lie in the place of the sockets than that, the call is asked
-/// about: what was not asked is never "nothing".
-const MAX_MIMIRS: usize = 16;
 
 /// What another listener says where it cannot tell, and what its silence,
 /// a connection it does not take or an answer that is none comes to: no
@@ -165,6 +171,14 @@ static LEFT_OUT: OnceLock<()> = OnceLock::new();
 /// a name that is written out. It stands where the judge itself does not
 /// come to its end in time.
 static FIRST: OnceLock<Verdict> = OnceLock::new();
+/// The call as it was read, with where it runs, and the mode of its agent:
+/// what is put to the Mimir of the pane where the call is held
+/// ([`super::hold`]).
+static WANTED: OnceLock<(Call, Option<&'static str>, Vec<String>)> = OnceLock::new();
+/// The process that listened at the socket of the pane when the check was
+/// asked there, as the kernel named it: only that one can be proven to be
+/// the Mimir of the pane ([`super::answerer::proven_above`]).
+static NAMED_LISTENER: OnceLock<u32> = OnceLock::new();
 /// The strictest of what was heard so far, from whoever was asked: it
 /// counts where the run comes to its deadline before everybody answered.
 static SO_FAR: Mutex<Option<Verdict>> = Mutex::new(None);
@@ -191,6 +205,12 @@ struct Seams {
     /// `--auto-mode`: `follow`, whatever
     /// [`call::HOOKS_FOLLOW_AUTO_MODE`] says, so that both ways are tested.
     follows_auto: bool,
+    /// `--hold-patience`: how many milliseconds a held call waits for its
+    /// answer, instead of the minutes it has.
+    hold_patience: Option<Duration>,
+    /// `--hold-unreached`: how many milliseconds a held call tries again to
+    /// reach the Mimir of its pane.
+    hold_unreached: Option<Duration>,
 }
 
 impl Seams {
@@ -210,6 +230,12 @@ impl Seams {
                 }
                 "--slow-home" => {
                     seams.slow_home = value.parse().ok().map(Duration::from_millis);
+                }
+                "--hold-patience" => {
+                    seams.hold_patience = value.parse().ok().map(Duration::from_millis);
+                }
+                "--hold-unreached" => {
+                    seams.hold_unreached = value.parse().ok().map(Duration::from_millis);
                 }
                 _ => break,
             }
@@ -247,10 +273,11 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     let bar = words
         .next_if(|word| word.starts_with(bar::WORD_START))
         .and_then(|word| bar::from_word(&word));
-    let seams = Seams::read(words);
+    let seams = std::sync::Arc::new(Seams::read(words));
     let (done, finished) = mpsc::channel::<Verdict>();
+    let of_worker = std::sync::Arc::clone(&seams);
     let worker = std::thread::Builder::new().spawn(move || {
-        let verdict = std::panic::catch_unwind(|| run(&seams, bar.as_deref(), begun))
+        let verdict = std::panic::catch_unwind(|| run(&of_worker, bar.as_deref(), begun))
             .unwrap_or_else(|_| Verdict::ask("check_failed"));
         let _ = done.send(verdict);
     });
@@ -271,14 +298,83 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     if let Some(so_far) = SO_FAR.lock().ok().and_then(|so_far| *so_far) {
         verdict = verdict.or_stricter(so_far);
     }
+    // A question is held where this entry holds and runs in a pane of Mimir:
+    // never put to Claude Code there (`super::hold`). A yes is the one
+    // "allow" this program ever says, for this call and no other;
+    // everything else a denial with its own reason.
+    // What Claude Code is told of a held call, in the place of the verdict.
+    let mut word = None;
+    if verdict.decision == Decision::Ask {
+        match held(&verdict, &seams) {
+            None => {}
+            Some(Held::Yes) => {
+                // A denial that was found while the call was held wins over
+                // the yes: the judge may have needed longer than the three
+                // seconds, and another Mimir may have answered late (finding
+                // L1 of the review of `w-ask`).
+                let late = [OWN.get().copied(), FIRST.get().copied()]
+                    .into_iter()
+                    .flatten()
+                    .chain(SO_FAR.lock().ok().and_then(|so_far| *so_far))
+                    .find(|found| found.decision == Decision::Deny);
+                match late {
+                    Some(denied) => verdict = denied,
+                    None => {
+                        word = Some(call::held_allow());
+                        // For the Mimir of the pane: this program asks
+                        // nothing.
+                        verdict = Verdict::NONE;
+                    }
+                }
+            }
+            Some(Held::No(why)) => {
+                word = Some(call::held_denial(why));
+                verdict = Verdict::deny(verdict.rule);
+            }
+        }
+    }
     // The last word: the Mimir of the pane hears it first (`super::asked`).
     super::asked::tell(&verdict, CALL_ID.get().map(String::as_str));
     // Exactly one line, also for no decision: the shell around the hook
     // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
-    let line = call::hook_output(&verdict).unwrap_or_else(|| "none".to_owned());
+    let line = word
+        .or_else(|| call::hook_output(&verdict))
+        .unwrap_or_else(|| "none".to_owned());
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(format!("{line}\n").as_bytes());
     let _ = stdout.flush();
+}
+
+/// Has a question held, where this entry holds and runs in a pane of Mimir
+/// ([`super::hold::pane`]); `None` anywhere else, and the question goes to
+/// Claude Code as before. A call that was never read whole, or is too large
+/// for a line, cannot be put to anybody: that is a no.
+fn held(verdict: &Verdict, seams: &Seams) -> Option<Held> {
+    let (mark, named) = super::hold::pane()?;
+    // Held only where the listener the check was asked of is proven to be
+    // the Mimir above this program. Anywhere else (a session of tmux, a
+    // Mimir that did not answer) the question goes to Claude Code as it did
+    // before there was holding: no yes of an unproven listener may become
+    // "allow" (finding H1 of the review of `w-ask`).
+    let (places, unseen) = places(seams);
+    let (others, not_asked) = other_sockets(Some(named.as_path()), &places);
+    // A place that could not be looked at may hold a listener nobody saw.
+    let listener = NAMED_LISTENER
+        .get()
+        .copied()
+        .filter(|_| unseen.is_none() && not_asked.is_none());
+    let proven = super::answerer::proven_above(&named, listener, &places, &others);
+    let asked = super::hold::Asked {
+        mark: &mark,
+        named: &named,
+        wanted: WANTED
+            .get()
+            .map(|(call, mode, more)| (call, *mode, more.as_slice())),
+        verdict,
+        id: CALL_ID.get().map(String::as_str),
+    };
+    let times = super::hold::Times::or(seams.hold_patience, seams.hold_unreached);
+    asked.held_or_noted(proven, &times)
 }
 
 /// The work of one run.
@@ -350,6 +446,19 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
     let call = call
         .at_homes(homes.iter().map(String::as_str))
         .judged_by(program.as_deref().and_then(Path::to_str));
+    // Kept for a question that is held: the call as it is judged, and the
+    // mode of its agent, which only the Mimir of the pane hears.
+    // With the names of the fields of the call that are neither judged nor
+    // shown: a yes would cover them unseen (finding M3).
+    let more = event
+        .get("tool_input")
+        .map(|input| call::unshown_fields(tool, input))
+        .unwrap_or_default();
+    let _ = WANTED.set((
+        call.clone(),
+        call::permission_mode(event.get(call::PERMISSION_MODE)),
+        more,
+    ));
     // The first look once more, now that the home is known: the
     // directory the call runs in may be a protected one in it.
     if !homes.is_empty() && spells_what_is_refused(&call) {
@@ -465,6 +574,9 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
         match answers.recv_timeout(next.saturating_duration_since(now)) {
             Ok(Answer::Named(verdict, listener)) => {
                 waiting.named = false;
+                if let Some(listener) = listener {
+                    let _ = NAMED_LISTENER.set(listener);
+                }
                 if follows_auto
                     && verdict == Verdict::AUTO
                     && call::auto_leaves_out(&call, &[], &own)
@@ -605,111 +717,6 @@ fn spells_what_is_refused(call: &Call) -> bool {
             command::path_names_ssh_files(value)
         }
     })
-}
-
-/// The places in which the runtime directories of every Mimir of this user
-/// lie: the one the system gives this user, and the one a Mimir makes itself
-/// in a login without that (finding M5 of the review of 25 December 2026: only
-/// the first was looked at, so the user's own patterns and the list a sealed
-/// entry names did not reach an agent outside a pane). No variable moves
-/// either: the shell around this program hands it no `XDG_RUNTIME_DIR`, an
-/// agent could set that as well.
-///
-/// With what is to be asked about because one of them could not be looked at:
-/// the other one counts all the same (finding M5.1 of the review of the fixes
-/// of that day: a directory in `/tmp` with a wrong mode kept a healthy Mimir
-/// from denying). A Mimir whose login has its runtime directory elsewhere is
-/// not found from outside a pane; `docs/SPEC.md` says so.
-fn places(seams: &Seams) -> (Vec<PathBuf>, Option<Verdict>) {
-    let user = rustix::process::getuid().as_raw();
-    let system = PathBuf::from("/run/user").join(user.to_string());
-    let base = match (&seams.runtime, &seams.fallback) {
-        (_, Some(base)) => Some(base.clone()),
-        (Some(_), None) => None,
-        (None, None) => Some(PathBuf::from(names::FALLBACK_BASE)),
-    };
-    let mut places = vec![seams.runtime.clone().unwrap_or(system)];
-    let mut not_asked = None;
-    match base.map(|base| fallback_place(&base, user)) {
-        Some(Ok(place)) => places.extend(place),
-        Some(Err(verdict)) => not_asked = Some(verdict),
-        None => {}
-    }
-    (places, not_asked)
-}
-
-/// The runtime directory below `base` that a Mimir of this user made: a real
-/// directory, this user's, with exactly its mode, as the program checks it
-/// (`mimir-ui`, `checked_fallback`). Everybody may write in `/tmp`, so a link
-/// there, a file, or a directory of somebody else is none, and nobody in it is
-/// asked. One of this user's own that others may enter is not asked either,
-/// and a Mimir may be listening in it: that is a question.
-fn fallback_place(base: &Path, user: u32) -> Result<Option<PathBuf>, Verdict> {
-    let place = base.join(names::fallback_directory(user));
-    let found = match std::fs::symlink_metadata(&place) {
-        Ok(found) => found,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Verdict::ask("check_failed")),
-    };
-    if !found.is_dir() || found.uid() != user {
-        return Ok(None);
-    }
-    if found.mode() & 0o7777 != names::FALLBACK_MODE {
-        return Err(Verdict::ask("check_failed"));
-    }
-    Ok(Some(place))
-}
-
-/// The sockets of every Mimir of this user that may listen beside the one
-/// the variable of the pane names, in these places ([`places`]), with one
-/// bound for all of them. A place that is not there has none. A place that
-/// cannot be read, an entry that cannot, and more directories of Mimir's name
-/// than [`MAX_MIMIRS`] are a question: what was not asked is never "nothing"
-/// (finding J16). Those that were found are asked beside it.
-fn other_sockets(named: Option<&Path>, places: &[PathBuf]) -> (Vec<PathBuf>, Option<Verdict>) {
-    let mut not_asked = None;
-    let failed = || Some(Verdict::ask("check_failed"));
-    let mut found = Vec::new();
-    for place in places {
-        match std::fs::read_dir(place) {
-            Ok(entries) => found.push(entries),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => not_asked = failed(),
-        }
-    }
-    // The same file by another spelling is the same socket.
-    let same = |one: &Path, other: &Path| {
-        one == other
-            || match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
-                (Ok(one), Ok(other)) => one == other,
-                _ => false,
-            }
-    };
-    let mut sockets = Vec::new();
-    for entry in found.into_iter().flatten() {
-        let Ok(entry) = entry else {
-            not_asked = failed();
-            continue;
-        };
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(names::is_a_directory)
-        {
-            continue;
-        }
-        let socket = entry.path().join(SOCKET);
-        if named.is_some_and(|named| same(named, &socket)) {
-            continue;
-        }
-        if sockets.len() >= MAX_MIMIRS {
-            not_asked = failed();
-            break;
-        }
-        sockets.push(socket);
-    }
-    sockets.sort();
-    (sockets, not_asked)
 }
 
 /// A connection to a socket that only this user can have made, if somebody

@@ -429,6 +429,14 @@ const CLIENT_ONLY: &[ClientOnly] = &[
                  never the yes. The user's own switch does both and is a right \
                  (workspace::ToggleAutoMode), so it names no tool.",
     },
+    ClientOnly {
+        tool: "held_call",
+        reason: "Lists the calls of an agent that Mimir's checking hook holds, and answers \
+                 one for another agent. The user answers the same question in the bar of \
+                 the window, with the answers of every question there \
+                 (workspace::AllowAi, workspace::RefuseAi), which name no tool: they answer \
+                 whichever question stands.",
+    },
 ];
 
 /// Namespaces of actions that GPUI registers by itself, with the reason

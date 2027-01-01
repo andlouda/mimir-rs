@@ -216,7 +216,10 @@ async fn an_agent_holding_every_connection_of_the_real_socket_never_turns_the_qu
 
 #[test]
 fn a_mimir_hook_that_is_gone_makes_claude_code_ask_on_this_machine_too() {
-    let command = mimir_core::claude_hooks::check_command(Path::new("/nonexistent/bin/mimir-hook"));
+    // The entry that asks; the one that holds denies in a pane
+    // (`guard_hook/held.rs`).
+    let command =
+        mimir_core::claude_hooks::asking_check_command(Path::new("/nonexistent/bin/mimir-hook"));
     let input = event("Bash", &json!({"command": "ls"}));
     for shell in ["/bin/sh", "/bin/bash"] {
         let (output, _) = run_command(shell, &command, &[], None, &input);

@@ -17,8 +17,46 @@ my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME
 my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh slogin);
 my $Z = 0;
 sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
+my ($HL, $EV);
+sub asks_ {
+    my ($r) = @_;
+    eval {
+        my $m = $ENV{MIMIR_PANE_MARK} // q{};
+        my $q = $ENV{MIMIR_HOOK_SOCKET} // q{};
+        return unless $HL and $EV and length $q and $m =~ /\A[0-9a-f]{32}\z/;
+        my ($e, $i, $f) = @{$EV};
+        my $u = $e->{tool_use_id};
+        return unless defined $u and not ref $u and $u =~ /\A[A-Za-z0-9_-]{1,64}\z/;
+        my %h = (rule => $r, id => qq{$u}, asks => JSON::PP::true);
+        my %j = map { $_ => 1 } @{$f};
+        my %w;
+        for my $k (keys %{$i}) {
+            next if $k eq q{description} or $k eq q{timeout};
+            next if $j{$k} and defined $i->{$k} and not ref $i->{$k};
+            $w{($k =~ /\A[A-Za-z0-9_]{1,64}\z/ and $k ne q{other}) ? $k : q{other}} = 1;
+        }
+        my @w = sort keys %w;
+        splice(@w, 16) if @w > 16;
+        $h{more} = \@w if @w;
+        my $z = JSON::PP->new->ascii->canonical->encode({v => $HL->[0], mark => $m, check => $HL->[1], hold => \%h}) . qq{\n};
+        return if length($z) > 65537;
+        my $s = IO::Socket::UNIX->new(Peer => $q, Timeout => 1) or return;
+        print {$s} $z;
+        $s->flush;
+        my $v = q{};
+        vec($v, fileno($s), 1) = 1;
+        if (select($v, undef, undef, 0.4) > 0) {
+            my $x = q{};
+            sysread($s, $x, 64);
+        }
+        close $s;
+        1;
+    };
+    return;
+}
 sub say_ {
     my ($d, $r) = @_;
+    asks_($r) if $d eq q{ask};
     out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d eq q{ask} ? $d : ($RM{$r} // q{may})}, $r)}}));
 }
 sub fail_ {
@@ -1602,6 +1640,7 @@ eval {
         $c{$k} = $v if defined $v and not ref $v;
     }
     $c = \%c;
+    $EV = [$e, $i, [@{$F{$t}}]];
     say_(q{ask}, q{unreadable}) if $t eq q{Bash} and not exists $c{command};
     my $tl = 0;
     for my $v (values %c) {
@@ -1679,6 +1718,7 @@ eval {
         next if length($z) > 65537;
         $x = $ak->($z);
         $w = 1 unless defined $x and ($x eq qq{ask unreadable\n} or $x eq qq{ask newer\n});
+        $HL = $q if $w and defined $x;
         last if $w;
     }
     $x = $ak->($l) unless $w;

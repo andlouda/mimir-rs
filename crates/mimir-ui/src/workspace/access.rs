@@ -97,6 +97,10 @@ fn key_bytes(key: NamedKey, application_cursor: bool) -> Option<Vec<u8>> {
 /// Where the answer to a tool goes.
 pub type Answer = oneshot::Sender<Result<Carried, Refusal>>;
 
+/// What the desktop is told a question about a held call of an agent is
+/// about, in the place of the name of a tool (`question_notice`).
+const HELD_TOOL: &str = "held_call";
+
 /// Who has a pane opened that is to hear which pane it became. Said by
 /// the one who asks, never read off the fact that somebody listens: the
 /// user's own resume of an earlier session listens too, and its pane is
@@ -227,6 +231,46 @@ pub(super) struct Question {
     /// When the user last went on in the text with the key for "yes"; a yes
     /// counts [`ANSWER_REST`] after that.
     read_on: Option<Instant>,
+    /// It asks about a call of an agent that Mimir's checking hook holds,
+    /// and about no call of an AI client (`held_calls`): what it says of it.
+    held: Option<HeldWords>,
+    /// The user closed it without an answer (only a question about a held
+    /// call can be closed). It stands behind every question that is not
+    /// hidden, answers nothing, and comes back by the row that counts the
+    /// hidden ones.
+    hidden: bool,
+    /// When its time is over whatever the window did with it, by the
+    /// window's clock: for a held call, whose time the core counts from the
+    /// moment it took the question (finding M7 of the review of `w-ask`: a
+    /// question that waited behind another showed all of its time and was
+    /// gone long before). `None`: its time runs from `since`.
+    ends: Option<Instant>,
+}
+
+/// What the question about a held call of an agent says beside the call
+/// itself (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt
+/// fragen"): fixed words of Mimir's, nothing an agent wrote.
+pub(super) struct HeldWords {
+    /// The tool of the agent, as Claude Code names it.
+    pub(super) tool: String,
+    /// The rule that asks, as the judge names it.
+    pub(super) rule: String,
+    /// No AI client may say yes to it.
+    pub(super) only_user: bool,
+    /// The text of the call is not all of it.
+    pub(super) cut: bool,
+    /// The working directory the call runs in, where the hook knew it. A
+    /// path an agent chose: shown in a frame of its own.
+    pub(super) directory: Option<String>,
+    /// The names of the fields of the call that Mimir neither judges nor
+    /// shows; a yes covers them unseen.
+    pub(super) more: Vec<String>,
+    /// The agent asks the same question in the terminal of the pane; after
+    /// an answer here the core presses the key there.
+    pub(super) terminal: bool,
+    /// Such a question whose key the core cannot press: the terminal has
+    /// to be answered by hand.
+    pub(super) by_hand: bool,
 }
 
 impl Question {
@@ -650,7 +694,7 @@ impl Workspace {
                     .show(&question_notice(question.tool.name(), question.tool.pane()));
                 window.request_attention();
             }
-            self.questions.push_back(Question {
+            self.queue_question(Question {
                 id,
                 question,
                 answer,
@@ -660,12 +704,183 @@ impl Workspace {
                 scroll: ScrollHandle::new(),
                 reach: Rc::default(),
                 read_on: None,
+                held: None,
+                hidden: false,
+                ends: None,
             });
             self.show_front(window, cx);
         } else {
             answer.send(Verdict::Refuse);
         }
         cx.notify();
+    }
+
+    /// Puts the question about a held call of the agent in `pane` before the
+    /// user, in the bar of every other question and by its rules: the rest
+    /// before an answer, no yes before the end of the text was in view, the
+    /// two key chords, and never the keyboard of a pane. `what` is the
+    /// command or path, which an agent wrote; it stands in a frame of its
+    /// own. `answer` hears yes or no; where the question leaves the window
+    /// without an answer (its pane is closed, the core says it is over) it
+    /// is dropped, which is no answer.
+    ///
+    /// `false` if the question was not put: its pane is not one a question
+    /// can stand for here.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn put_held_question(
+        &mut self,
+        id: u64,
+        pane: PaneId,
+        what: String,
+        words: HeldWords,
+        patience: Duration,
+        answer: oneshot::Sender<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // An isolated pane has its question here as every other: the user
+        // answers it, and no AI client is told of it or answers it (the
+        // owner's decision of 1 January 2027; the core and the gate keep the
+        // clients out).
+        if !self.panes.contains_key(&pane) {
+            return false;
+        }
+        if !window.is_window_active() {
+            self.notifier
+                .show(&question_notice(HELD_TOOL, Some(pane.0)));
+            window.request_attention();
+        }
+        // The signal goes to nobody: the core counts the time of a held call
+        // itself. The bar shows what is left of it.
+        let (shown, _) = Shown::new(patience);
+        // The form every question of the bar has. Nothing of it is a call of
+        // a client: the words of the question are made from `held`.
+        let question = Confirmation {
+            client: mimir_core::access::ClientInfo {
+                role: Role::BuiltIn,
+                name: String::new(),
+            },
+            tool: Tool::RunCommand {
+                pane: pane.0,
+                command: what,
+            },
+            check: None,
+            once: None,
+        };
+        self.queue_question(Question {
+            id,
+            question,
+            answer: Responder::Plain(answer),
+            shown,
+            since: None,
+            unchanged: None,
+            scroll: ScrollHandle::new(),
+            reach: Rc::default(),
+            read_on: None,
+            held: Some(words),
+            hidden: false,
+            // `patience` is what the core said is left of it right now.
+            ends: Some(cx.background_executor().now() + patience),
+        });
+        self.show_front(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Takes a question into the bar: behind those that stand, in front of
+    /// those the user has hidden, which stay last.
+    fn queue_question(&mut self, question: Question) {
+        let hidden = self.questions.iter().position(|one| one.hidden);
+        let at = hidden.unwrap_or(self.questions.len());
+        self.questions.insert(at, question);
+    }
+
+    /// The user closes the question `id` without an answer (`docs/SPEC.md`,
+    /// "Die Frage lässt sich schließen"). Only a question about a held call
+    /// can be closed, and only the one that stands at the front. Nothing is
+    /// answered: it goes behind the others, and the row that counts the
+    /// hidden ones brings it back.
+    fn hide_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let closable = self
+            .questions
+            .front()
+            .is_some_and(|first| first.id == id && first.held.is_some() && !first.hidden);
+        if !closable {
+            return;
+        }
+        if let Some(mut question) = self.questions.pop_front() {
+            question.hidden = true;
+            // What was seen and rested of it is not kept: when it comes
+            // back it is read anew (finding M2 of the review of `w-ask`).
+            question.reach = Rc::default();
+            question.read_on = None;
+            question.unchanged = None;
+            self.questions.push_back(question);
+        }
+        self.question_words = None;
+        self.show_front(window, cx);
+        cx.notify();
+    }
+
+    /// Brings every hidden question back into the bar. Each rests anew when
+    /// it takes the front ([`Workspace::rest_new_front`]): the buttons have
+    /// just come under the pointer, and the one behind the first has not
+    /// been read because the first was answered.
+    fn show_hidden_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for question in &mut self.questions {
+            if question.hidden {
+                question.hidden = false;
+                question.unchanged = None;
+                question.read_on = None;
+            }
+        }
+        // The row that counted them was the front: whichever question
+        // stands there now takes it anew.
+        self.question_front = None;
+        self.show_front(window, cx);
+        cx.notify();
+    }
+
+    /// **The rest starts anew with every question that takes the front**
+    /// (finding M2 of the review of `w-ask`): after an answer, after a
+    /// question was hidden, shown again, or taken away. A question that
+    /// stood at the front before (it was hidden and came back) is as little
+    /// read as one that never did: a key that is held down, or a second
+    /// click, answered it with the yes meant for the one before.
+    ///
+    /// The rest itself begins once the user can see the question
+    /// ([`Workspace::begin_front`]).
+    fn rest_new_front(&mut self) {
+        let front = self.questions.front().map(|first| first.id);
+        if front == self.question_front {
+            return;
+        }
+        self.question_front = front;
+        if let Some(first) = self.questions.front_mut() {
+            first.unchanged = None;
+            first.read_on = None;
+        }
+    }
+
+    /// How many questions the user has hidden.
+    pub fn hidden_questions(&self) -> usize {
+        self.questions.iter().filter(|one| one.hidden).count()
+    }
+
+    /// Takes the question `id` out of the bar without an answer: whoever
+    /// waits for its answer hears that it is gone.
+    pub(super) fn withdraw_question(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.questions.len();
+        self.questions.retain(|question| question.id != id);
+        if self.questions.len() != before {
+            self.show_front(window, cx);
+            cx.notify();
+        }
     }
 
     /// Starts the time of the question at the front of the bar, if the
@@ -682,10 +897,15 @@ impl Workspace {
     fn begin_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if let Some(first) = self.questions.front_mut() {
+            // Its rest begins here as well where it took the front anew
+            // (`rest_new_front`): `unchanged` is empty then.
+            let rests_anew = first.unchanged.is_none();
             if first.since.is_none() {
                 first.since = Some(now);
-                first.unchanged = Some(now);
                 first.shown.now();
+            }
+            if rests_anew {
+                first.unchanged = Some(now);
                 self.draw_when_answers_count(window, cx);
             }
         }
@@ -708,6 +928,7 @@ impl Workspace {
         // lifted rests anew (`confirm_lift`).
         self.lift_rests_anew();
         self.preset_rests_anew();
+        self.rest_new_front();
         if self.questions.is_empty() {
             self.question_clock = None;
             return;
@@ -738,6 +959,11 @@ impl Workspace {
     /// not begun has all of it.
     pub fn question_left(&self, cx: &App) -> Option<Duration> {
         let first = self.questions.front()?;
+        // A held call has a fixed end, which the core counts.
+        if let Some(ends) = first.ends {
+            let now = cx.background_executor().now();
+            return Some(ends.saturating_duration_since(now));
+        }
         let patience = first.shown.patience();
         Some(match first.since {
             Some(since) => {
@@ -894,6 +1120,10 @@ impl Workspace {
     /// cursor, which a program or a host wrote.
     fn question_parts(&self) -> Option<Vec<Part>> {
         let first = self.questions.front()?;
+        // A held call of an agent is no call of a client: its own words.
+        if let Some(held) = &first.held {
+            return Some(self.held_parts(first, held));
+        }
         // The client chose its name: data, however the gate cleaned it.
         let name = as_asked(&first.question.client.name);
         let client = match first.question.client.role {
@@ -1168,6 +1398,79 @@ impl Workspace {
         Some(parts)
     }
 
+    /// The question about a held call of an agent in its parts: Mimir's
+    /// words first (the pane, the tool, the rule, who may answer, what no
+    /// answer means), then the command or path itself, whole, in a frame
+    /// of its own: an agent wrote it.
+    fn held_parts(&self, first: &Question, held: &HeldWords) -> Vec<Part> {
+        let tool = &first.question.tool;
+        let pane = tool.pane().map(|pane| pane.to_string()).unwrap_or_default();
+        let mut text = t!(
+            "question.held",
+            pane = pane,
+            tool = as_asked(&held.tool),
+            rule = as_asked(&held.rule)
+        )
+        .into_owned();
+        text.push(' ');
+        // Isolated since the question came: the core keeps it for the user
+        // from that moment, and the window says so at once.
+        let isolated = tool
+            .pane()
+            .is_some_and(|pane| self.isolated.contains(&PaneId(pane)));
+        text.push_str(&if held.only_user || isolated {
+            t!("question.held_only_user")
+        } else {
+            t!("question.held_clients_too")
+        });
+        text.push(' ');
+        text.push_str(&t!("question.held_no_answer"));
+        // The same question stands in the terminal: what an answer here
+        // does there, or that it has to be answered there by hand.
+        if held.by_hand {
+            text.push(' ');
+            text.push_str(&t!("question.held_by_hand"));
+        } else if held.terminal {
+            text.push(' ');
+            text.push_str(&t!("question.held_terminal"));
+        }
+        if held.cut {
+            text.push(' ');
+            text.push_str(&t!("question.held_cut"));
+        }
+        let waiting = self.questions.len() - 1;
+        if waiting > 0 {
+            text.push(' ');
+            text.push_str(&t!("question.more", count = waiting));
+        }
+        // Everything a yes covers stands in the question (finding M3 of the
+        // review of `w-ask`): the fields nobody sees by their names, which
+        // are words of letters, digits and `_` and shown as asked all the
+        // same, and where the call runs.
+        if !held.more.is_empty() {
+            let names: Vec<String> = held.more.iter().map(|name| as_asked(name)).collect();
+            text.push(' ');
+            text.push_str(&t!("question.held_more", fields = names.join(", ")));
+        }
+        let mut parts = vec![Part::Words(text)];
+        if let Tool::RunCommand { command, .. } = tool {
+            parts.push(Part::Framed {
+                label: t!("question.held_whole").into_owned(),
+                text: visible_text(command),
+            });
+        }
+        match &held.directory {
+            Some(directory) => parts.push(Part::Framed {
+                label: t!("question.held_directory").into_owned(),
+                text: visible_text(directory),
+            }),
+            None => parts.push(Part::Words(
+                t!("question.held_directory_unknown").into_owned(),
+            )),
+        }
+        parts
+    }
+
     /// Whether a rule can be kept with its seal right now: not while the
     /// vault is locked.
     fn rules_are_kept(&self) -> bool {
@@ -1215,6 +1518,8 @@ impl Workspace {
         let now = cx.background_executor().now();
         let counts = self.questions.front().is_some_and(|first| {
             first.id == id
+                // A hidden question answers nothing, whatever asks.
+                && !first.hidden
                 && match verdict {
                     Verdict::Refuse => first.takes_answers(now),
                     _ => first.takes_yes(now),
@@ -1302,6 +1607,44 @@ impl Workspace {
         }
     }
 
+    /// The row in the place of the bar while every question that is left is
+    /// hidden: how many held calls wait, and the one control that brings
+    /// them back. Fixed words only.
+    fn hidden_row(&self, cx: &mut Context<Self>) -> Div {
+        let count = self.hidden_questions();
+        let show = div()
+            .id("ai-question-show")
+            .debug_selector(|| "ai-question-show".into())
+            .flex_none()
+            .px(theme::m(theme::PAD))
+            .border_1()
+            .border_color(rgb(theme::LINE))
+            .hover(|style| style.bg(rgb(theme::LINE)))
+            .child(t!("question.held_show").into_owned())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.show_hidden_questions(window, cx)),
+            );
+        div()
+            .debug_selector(|| "ai-question-hidden".into())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme::m(theme::PAD))
+            .px(theme::m(theme::PAD))
+            .py(theme::m(theme::PAD_SMALL))
+            .border_t_1()
+            .border_color(rgb(theme::LINE))
+            .bg(rgb(theme::SURFACE_RAISED))
+            .text_color(rgb(theme::TEXT))
+            .font_family(theme::PROSE_FONT)
+            .text_size(theme::m(theme::PROSE_SIZE))
+            .line_height(theme::m(theme::PROSE_LINE))
+            .child(t!("question.held_hidden", count = count).into_owned())
+            .child(show)
+    }
+
     /// The bar with the question and its answers.
     ///
     /// The user has to be able to read the whole question before a yes, in
@@ -1317,6 +1660,12 @@ impl Workspace {
     /// ([`Question::takes_yes`]). Until then the button for it says what is
     /// missing, in the place where the yes will stand.
     pub(super) fn question_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        // Only hidden questions are left: a row says how many, and brings
+        // them back. No key answers anything while it stands.
+        if self.questions.front().is_some_and(|first| first.hidden) {
+            self.question_drawn.set(None);
+            return Some(self.hidden_row(cx));
+        }
         self.question_drawn
             .set(self.questions.front().map(|first| first.id));
         let parts = self.question_parts()?;
@@ -1371,6 +1720,19 @@ impl Workspace {
             t!("question.refuse").into_owned(),
             Verdict::Refuse,
         );
+        // A question about a held call can be closed: it is hidden, nothing
+        // is answered, and it stays within reach (`hide_question`).
+        let close = first.held.is_some().then(|| {
+            answer(
+                "ai-question-close",
+                t!("question.held_close").into_owned(),
+                theme::TEXT,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.hide_question(id, window, cx)),
+            )
+        });
         // Why the yes is not possible yet stands where the yes will be. Its
         // words keep their room afterwards, not to be seen: no button moves
         // under the pointer when the end of the text comes into view.
@@ -1540,6 +1902,7 @@ impl Workspace {
             .items_center()
             .gap(theme::m(theme::PAD_SMALL))
             .children(time)
+            .children(close)
             .child(refuse)
             .children(always)
             .children(for_pane)
@@ -1798,6 +2161,14 @@ impl Workspace {
                 let _ = reply.send(Err(refusal(
                     RefusalCode::Invalid,
                     "Auto mode of a pane is not for the window to end.",
+                )));
+            }
+            // The book of the held calls is the core's, and the gate asks
+            // the core itself.
+            Tool::HeldCall { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "A held call is not for the window to carry out.",
                 )));
             }
             // The pane comes into view and is marked; the keyboard stays

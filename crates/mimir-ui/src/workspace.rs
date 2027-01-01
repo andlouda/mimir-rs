@@ -86,6 +86,7 @@ mod connection_test;
 mod copy_notice;
 mod corner;
 mod forwards;
+mod held_calls;
 mod held_input;
 mod host_clipboard;
 mod host_hooks;
@@ -1177,6 +1178,11 @@ pub struct Workspace {
     /// How many of the offered words the user kept for "commands that
     /// begin so", for the question that stands (by its id).
     question_words: Option<(u64, usize)>,
+    /// The question that stood at the front of the bar when the questions
+    /// last changed, by its id. Another one that takes the front rests anew
+    /// (`access`, `rest_new_front`): a key held down for the one before it
+    /// answers nothing.
+    question_front: Option<u64>,
     /// The question the bar was drawn with last, by its id: the one the
     /// keys answer.
     question_drawn: std::cell::Cell<Option<u64>>,
@@ -1489,6 +1495,7 @@ impl Workspace {
             questions: VecDeque::new(),
             question_clock: None,
             question_words: None,
+            question_front: None,
             question_drawn: std::cell::Cell::new(None),
             tmux_offers: Vec::new(),
             key_picker: None,
@@ -3436,6 +3443,10 @@ impl Workspace {
             Event::IsolatedEntriesUnread { files } => self.isolated_entries_unread(files, cx),
             Event::IsolatedRecordIncomplete { why } => self.isolated_record_incomplete(why, cx),
             Event::ClientTurnedAway { placed } => self.client_turned_away(placed, cx),
+            // Mimir's checking hook holds a call of an agent: the question
+            // stands in the bar until it is answered or over (`held_calls`).
+            Event::CallHeld { call } => self.call_held(call, window, cx),
+            Event::HeldCallOver { question } => self.held_call_over(question, window, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des

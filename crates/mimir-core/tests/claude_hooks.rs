@@ -1187,8 +1187,14 @@ fn checking_is_set_up_and_taken_out_byte_for_byte_with_and_without_other_hooks()
                 .iter()
                 .find(|group| group["matcher"] == mimir_core::guard::MATCHER)
                 .unwrap();
-            assert_eq!(group["hooks"][0]["timeout"], mimir_core::guard::HOOK_TIMEOUT);
-            // No onFailure: the hook answers "ask" on its own failures.
+            // The timeout of an entry that holds, since 1 January 2027: the
+            // user has minutes to answer in Mimir's window.
+            assert_eq!(
+                group["hooks"][0]["timeout"],
+                mimir_core::guard::HOLD_HOOK_TIMEOUT
+            );
+            // No onFailure: the shell around the hook answers for its
+            // failures itself.
             assert!(group["hooks"][0].get("onFailure").is_none());
             assert!(mimir_core::guard::has_deny_rules(&written["permissions"]));
             // What was there stays.
@@ -1316,11 +1322,18 @@ fn the_checking_entry_gives_the_deadline_time_and_older_entries_are_replaced() {
     assert_ne!(inheriting, command);
     let trusting = format!("{trusting}{}", claude_hooks::old_check_command(program));
     assert_ne!(trusting, command);
+    // And the entry that asked in the terminal, until 1 January 2027, with
+    // the timeout it had; and today's, which holds, with that timeout: the
+    // shell would be killed while the user still reads the question.
+    let asking = claude_hooks::asking_check_command(program);
+    assert_ne!(asking, command);
     for (old, timeout) in [
         (trusting.as_str(), 15),
         (inheriting.as_str(), 15),
         (previous.as_str(), 10),
         (previous.as_str(), 15),
+        (asking.as_str(), 15),
+        (command.as_str(), 15),
         (command.as_str(), 10),
         (command.as_str(), 5),
     ] {
@@ -1349,10 +1362,10 @@ fn the_checking_entry_gives_the_deadline_time_and_older_entries_are_replaced() {
         assert_eq!(groups.len(), 1, "{written}");
         let handler = &groups[0]["hooks"][0];
         assert_eq!(handler["command"], command.as_str());
-        assert_eq!(handler["timeout"], 15);
+        assert_eq!(handler["timeout"], mimir_core::guard::HOLD_HOOK_TIMEOUT);
         assert!(
             handler["timeout"].as_u64().unwrap()
-                >= mimir_core::guard::CHECK_DEADLINE_SECONDS
+                >= mimir_core::guard::HOLD_DEADLINE_SECONDS
                     + mimir_core::guard::CHECK_KILL_AFTER_SECONDS
                     + 5
         );

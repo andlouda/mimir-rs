@@ -714,3 +714,14 @@ mod question_doubt;
 #[cfg(test)]
 #[path = "question_heard_tests.rs"]
 mod question_heard;
+
+// The key the core itself presses for a question that stands in a terminal
+// and in the window (`super::terminal_key`): the rule above stays as it is.
+#[cfg(test)]
+#[path = "terminal_key_tests.rs"]
+mod terminal_key;
+
+// Held calls of an isolated pane, which need a real core and its panes.
+#[cfg(test)]
+#[path = "held_isolated_tests.rs"]
+mod held_isolated;

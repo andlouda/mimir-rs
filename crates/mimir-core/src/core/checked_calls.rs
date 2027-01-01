@@ -312,6 +312,22 @@ impl CheckedCalls {
         }
     }
 
+    /// The ids of the calls a question of the hook may stand for or come
+    /// ([`CheckedCalls::may_ask`]), for the key the core presses itself
+    /// (`super::terminal_key`). `None` where they cannot all be named: one of
+    /// them has no id, or more began than are kept. A call a hook asked about
+    /// is one whatever another hook said of it, and where a question came that
+    /// names no call every call may be the one.
+    pub(super) fn unsettled_ids(&self) -> Option<Vec<&str>> {
+        if self.more.is_some() {
+            return None;
+        }
+        let is_unnamed = self.unnamed.any();
+        let may = |call: &&Call| call.is_open() || is_unnamed;
+        let open = self.calls.iter().filter(may);
+        open.map(|call| call.id.as_deref()).collect()
+    }
+
     /// Whether a question of the hook may stand for one of them, or come.
     /// `checks`: Mimir's hook checks there now, or may. A call that began while
     /// it did, or that was asked about, counts without that.
@@ -440,6 +456,26 @@ mod tests {
         assert!(calls.may_ask(true));
         calls.at_rest(prompt);
         assert!(!calls.may_ask(true));
+    }
+
+    /// The production change this fails for: the core pressing its key beside
+    /// a call that two hooks judged differently, or that a question without a
+    /// name may be about.
+    #[test]
+    fn a_key_counts_every_call_a_question_may_stand_for() {
+        let mut calls = open(&[("t1", None), ("t2", None)]);
+        calls.settled("t2");
+        assert_eq!(calls.unsettled_ids(), Some(vec!["t1"]));
+        // Another hook asks about the call the first one let be.
+        calls.asked(Some("t2"));
+        assert_eq!(calls.unsettled_ids(), Some(vec!["t1", "t2"]));
+        calls.ended(Some("t2"));
+        calls.began(Some("t3"), None, true);
+        calls.settled("t3");
+        calls.asked(None);
+        assert_eq!(calls.unsettled_ids(), Some(vec!["t1", "t3"]));
+        calls.began(None, None, true);
+        assert_eq!(calls.unsettled_ids(), None);
     }
 
     /// Finding M1 of the review of `9d07e04f..0f95595d`: two hooks judge one

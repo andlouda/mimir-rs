@@ -128,7 +128,8 @@ fn run_hook(
     socket: Option<&Path>,
     input: &[u8],
 ) -> Output {
-    let command = remote_hooks::check_command(checker, agents, NO_DIRECTORY)
+    // The entry that asks (see `run_hook_in` of `guard_hook.rs`).
+    let command = remote_hooks::asking_check_command(checker, agents, NO_DIRECTORY)
         .expect("a command for the checker");
     let mut hook = Command::new("/bin/sh");
     hook.arg("-c")
@@ -486,7 +487,7 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
     // on their own, what can reach Mimir's directories is denied.
     let bar = [vec!["terraform".to_owned()]];
     for checker in checkers() {
-        let command = remote_hooks::check_command_with(
+        let command = remote_hooks::asking_check_command_with(
             &checker,
             HostAgents::Autonomous,
             NO_DIRECTORY,
@@ -699,7 +700,7 @@ fn the_scripts_bar_a_pipe_into_a_shell_only_where_a_shell_is_the_program() {
     let gone = place.path().join("gone.sock");
     let bar = [vec![mimir_judge::bar::PIPE.to_owned()]];
     for checker in checkers() {
-        let command = remote_hooks::check_command_with(
+        let command = remote_hooks::asking_check_command_with(
             &checker,
             HostAgents::Autonomous,
             NO_DIRECTORY,

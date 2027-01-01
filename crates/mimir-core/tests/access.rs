@@ -734,6 +734,13 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         // So does the end of auto mode, which the gate carries out itself
         // (`tests/auto_mode.rs`).
         Tool::EndAutoMode { pane },
+        // And the list of the held calls of a pane, which the gate asks of
+        // the core itself (`tests/held_call.rs`).
+        Tool::HeldCall {
+            pane,
+            question: None,
+            allow: None,
+        },
         // What the client may do: no pane, nothing of the window.
         Tool::CurrentAccess {},
         // What holds in the panes it may see: names none.
@@ -796,7 +803,7 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // two exceptions: the wait and the end of auto mode name a pane but
     // stand with the others, because they reach no window; each has tests
     // of its own.
-    let of_the_gate = |name: &str| matches!(name, "wait_for" | "end_auto_mode");
+    let of_the_gate = |name: &str| matches!(name, "wait_for" | "end_auto_mode" | "held_call");
     let every = every_tool(1);
     let without_a_pane = &every[..every.len() - on_a_pane.len()];
     for tool in without_a_pane {
