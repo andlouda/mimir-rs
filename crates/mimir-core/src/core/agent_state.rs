@@ -231,14 +231,12 @@ impl State {
             | AgentEventKind::SubagentBegan
             | AgentEventKind::HistoryShortens => false,
         };
-        // By both books: what the window shows forgets calls at a prompt, and
-        // the other one knows those of the checked tools alone.
+        // By the one book that no prompt empties ([`super::checked_calls`]).
         let none_open = !self.has_open_call(pane)
-            && self.hook_states.get(&pane).is_some_and(|kept| {
-                !kept.asks_the_user()
-                    && kept.calls_that_may_ask() == 0
-                    && kept.calls.are_all_known()
-            });
+            && self
+                .hook_states
+                .get(&pane)
+                .is_some_and(|kept| !kept.asks_the_user());
         if may_end && none_open {
             self.own_question_is_over(pane);
         }
