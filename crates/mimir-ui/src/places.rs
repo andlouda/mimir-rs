@@ -10,12 +10,13 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::access::claim_socket;
+use crate::access::{claim_socket, claim_socket_problem, SocketProblem};
 use crate::layout::FILE as LAYOUT_FILE;
 use crate::session_list::{taken_over_files, GEOMETRY_FILE};
 use crate::settings_page::{is_file_or_beside, Place, PlaceKind};
 use crate::startup::SETTINGS_FILE;
 use mimir_core::instance::Instance;
+use rust_i18n::t;
 
 /// Every place this run may keep something, as the environment says.
 /// `None` where the environment names none: the run then keeps nothing
@@ -429,22 +430,43 @@ pub fn is_listed(settings: Option<&Path>, places: &[Place], path: &Path) -> bool
 }
 
 /// Binds the socket of the hooks in a directory of the user's alone, with
-/// its log in `audit`. `None` if that cannot be done: the run goes on
-/// without it.
+/// its log in `audit`. Where that cannot be done, why, in words of the system
+/// or the reason alone: the run goes on without it, and the core leaves every
+/// Enter of an AI client to the user ([`hooks_unheard_notice`]).
 pub fn listen_for_hooks(
     socket: &Path,
     audit: &Path,
-) -> Option<mimir_core::hook_server::HookListener> {
+) -> Result<mimir_core::hook_server::HookListener, String> {
     use std::os::unix::fs::DirBuilderExt;
 
-    let directory = socket.parent()?;
+    let directory = socket.parent().unwrap_or(socket);
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(directory)
-        .ok()?;
-    claim_socket(socket).ok()?;
-    mimir_core::hook_server::HookListener::bind(socket, audit).ok()
+        .map_err(|error| error.to_string())?;
+    claim_socket_problem(socket).map_err(|problem| match problem {
+        SocketProblem::InUse(_) => t!("notice.hooks_unheard_in_use").into_owned(),
+        SocketProblem::InTheWay(_) => t!("notice.hooks_unheard_in_the_way").into_owned(),
+        SocketProblem::Io { reason, .. } => reason,
+    })?;
+    mimir_core::hook_server::HookListener::bind(socket, audit).map_err(|error| error.to_string())
+}
+
+/// What the window says for the whole run where the hooks of this machine
+/// reach nobody (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas"; finding
+/// M4 of the review of `c481c9e0..9d07e04f`). `socket`: where it was to be;
+/// `None` where the environment names no place.
+pub fn hooks_unheard_notice(socket: Option<&Path>, why: &str) -> String {
+    match socket {
+        Some(socket) => t!(
+            "notice.hooks_unheard",
+            path = socket.display().to_string(),
+            reason = why
+        ),
+        None => t!("notice.hooks_unheard_no_place"),
+    }
+    .into_owned()
 }
 
 /// Binds the socket of the password helper the same way, for `program` as

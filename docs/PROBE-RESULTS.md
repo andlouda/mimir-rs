@@ -1137,3 +1137,30 @@ Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rech
 **Kosten des letzten Worts, auch wo der Hook nichts fragt.** Je 60 Aufrufe in einem Pane, abwechselnd, Testbau, Hook vorher gegen nachher, Rechner in Ruhe: `ls` (fragt nicht, sagt es jetzt) Median 11,9 gegen 15,6 ms, 90 % unter 20 und 54 ms; `rm -rf x` (fragt, sagte es schon) 17,2 gegen 17,2 ms. Also rund 4 ms je geprüftem Aufruf; die 90 % streuen auf diesem Rechner von Lauf zu Lauf stärker als das.
 
 **Entscheidung.** Die Unsicherheit endet nur mit einem `UserPromptSubmit`, das auf ein Enter des Nutzers (oder eines mit seinem Ja) folgt (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas").
+
+## Ein Prompt belegt nichts: was wirklich zeigt, dass kein Dialog steht (1. Januar 2027)
+
+**Anlass.** Die Prüfung von `c481c9e0..9d07e04f` fand, dass die Antwort auf einen Dialog und ein selbst geschickter Prompt zusammen die Unsicherheit beenden. Beim Nachmessen fiel die Annahme darunter.
+
+**Aufbau.** Wie im Abschnitt davor (Claude Code 2.1.358 ohne Konto, eigenes Home, nachgemachte Schnittstelle); der Hook schreibt jetzt auch mit, womit ein Prompt beginnt und was `Stop` über den Hintergrund sagt (`target/m2/pipe-l14/hand/`, `hooklog.py`, `hookraw.py`; Mitschriften `measured-events.log`, `measured-raw.log`). `messageIdleNotifThresholdMs` auf 5 Sekunden.
+
+**Beobachtet.**
+
+| Lage | Was geschieht |
+| --- | --- |
+| Der Dialog eines Unteragenten steht, du tippst eine Zeile und drückst Enter | Die Zeile geht in die Eingabe ("Send or clear your message to answer"), **`UserPromptSubmit` kommt, der Dialog bleibt stehen** |
+| Dasselbe am Dialog des Agenten selbst | ebenso: `UserPromptSubmit`, der Dialog bleibt stehen |
+| `Stop`, während ein Unteragent läuft oder fragt | nennt ihn in `background_tasks` (`"type": "subagent"`, `"status": "running"`) |
+| `Stop` nach `/clear` mit einem Unteragenten aus der Sitzung davor | nennt ihn auch |
+| `Stop`, nachdem der letzte fertig, abgelehnt oder mit Strg+X Strg+K beendet ist | `background_tasks: []` |
+| Eine Shell läuft im Hintergrund | `"type": "shell"` in der Liste; `idle_prompt` kommt |
+| `idle_prompt` bei offenem Dialog | kam nicht (75 s, 140 s) |
+| `idle_prompt`, während ein Unteragent ohne Dialog arbeitet | kam nicht (40 s), erst 5 s nach dem nächsten `Stop` |
+| Ein Prompt, getippt, während der Agent arbeitet | `UserPromptSubmit` sofort, nicht erst, wenn er an der Reihe ist |
+| Prompts, die Claude Code sich selbst schickt | Unteragent fertig, abgelehnt oder beendet, Shell im Hintergrund fertig: beginnt mit `<task-notification>`. **Ein geplanter Prompt (`ScheduleWakeup`): gewöhnlicher Text, nicht zu unterscheiden** |
+| Zwei Dialoge | der ältere zuerst ("1 of 2"); `PermissionRequest` kommt, sobald einer in der Reihe steht, nicht erst, wenn er zu sehen ist |
+| Ein `PreToolUse`-Hook, der 25 s wartet | "running PreToolUse hook · 7s"; Tippen geht, Esc bricht ab, der Befehl läuft nicht |
+
+**Folge.** Mit `9d07e04f` genügte ein einziger Dialog von Mimirs Hook und eine Zeile, die du daneben tippst: Das nächste Enter eines Clients war das Ja. Weder dein Prompt noch dein Enter sagt etwas über einen Dialog.
+
+**Entscheidung.** Die Unsicherheit und eine bekannte Frage enden, wenn der Agent nach deinem Prompt zur Ruhe kommt: `Stop` ohne laufende Aufgaben außer Shells, oder `idle_prompt` (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas"). Der Prompt bleibt als zweite Bedingung, weil ein Programm im Pane Ereignisse fälschen kann, dein Enter aber nicht.

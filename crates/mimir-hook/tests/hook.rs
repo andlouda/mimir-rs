@@ -448,3 +448,73 @@ fn a_hook_tells_only_the_instance_that_set_it_up_and_the_check_asks_in_any_pane(
         assert!(told(directory, &["--instance", "dev", "check"]));
     }
 }
+
+/// What the hook says itself of two events (`docs/SPEC.md`, "Der Agent fragt
+/// gerade selbst etwas"), from what Claude Code 2.1.358 was seen to send. The
+/// production change this fails for: a turn called at rest while a subagent
+/// runs, where Claude Code says nothing of it, or where something runs that
+/// Mimir does not know; a reason of somebody else's standing for the word; or
+/// a word of the prompt, or of a task, leaving the program.
+#[test]
+fn the_hook_says_whether_the_agent_is_at_rest_and_who_made_the_prompt() {
+    let place = private_place();
+    let listener = listen(&place.socket);
+    let task =
+        |kind: &str| json!({"id": "a1", "type": kind, "status": "running", "description": SECRET});
+    let note = format!("<task-notification>\n<task-id>{SECRET}</task-id>\n</task-notification>");
+    for (event, field, value, word) in [
+        ("Stop", "background_tasks", json!([]), Some("at_rest")),
+        (
+            "Stop",
+            "background_tasks",
+            json!([task("shell")]),
+            Some("at_rest"),
+        ),
+        ("Stop", "background_tasks", json!([task("subagent")]), None),
+        (
+            "Stop",
+            "background_tasks",
+            json!([task("shell"), task("subagent")]),
+            None,
+        ),
+        ("Stop", "background_tasks", json!([task("teammate")]), None),
+        ("Stop", "background_tasks", json!([{"id": "a1"}]), None),
+        ("Stop", "background_tasks", json!(null), None),
+        ("Stop", "background_tasks", json!({}), None),
+        ("Stop", "another", json!([]), None),
+        ("SubagentStop", "background_tasks", json!([]), Some("given")),
+        ("UserPromptSubmit", "prompt", json!(note), Some("self_made")),
+        (
+            "UserPromptSubmit",
+            "prompt",
+            json!(format!("\n{note}")),
+            Some("self_made"),
+        ),
+        (
+            "UserPromptSubmit",
+            "prompt",
+            json!(format!("look: {note}")),
+            None,
+        ),
+        ("UserPromptSubmit", "prompt", json!(7), None),
+    ] {
+        let mut input = json!({"hook_event_name": event, "reason": "given"});
+        input[field] = value.clone();
+        let child = start(hook(Some(&place.socket), Some(MARK)), bytes(&input));
+        let mut stream = accept(&listener, Duration::from_secs(5)).expect("the hook connected");
+        let sent = read_all(&mut stream);
+        stream.write_all(b"\n").unwrap();
+        let (output, _) = finish(child, Duration::from_secs(10));
+        silent(&output);
+        let mut told = json!({"hook_event_name": event});
+        if let Some(word) = word {
+            told["reason"] = json!(word);
+        }
+        let line: Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(
+            line,
+            json!({"v": 1, "mark": MARK, "event": told}),
+            "{event} {value}"
+        );
+    }
+}

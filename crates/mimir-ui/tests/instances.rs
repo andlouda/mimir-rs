@@ -63,7 +63,7 @@ impl User {
         let hooks = listen_for_hooks(paths.hook_socket.as_ref().unwrap(), &audit);
         let program = Path::new(env!("CARGO_BIN_EXE_mimir"));
         let askpass = listen_for_logins(paths.askpass_socket.as_ref().unwrap(), &audit, program);
-        assert!(hooks.is_some() && askpass.is_some(), "{instance:?}");
+        assert!(hooks.is_ok() && askpass.is_some(), "{instance:?}");
         let production = (!instance.is_production())
             .then(|| self.paths(&Instance::PRODUCTION).data)
             .flatten();
@@ -74,7 +74,7 @@ impl User {
             vault: paths.vault,
             record: paths.record,
             production_data: production,
-            hooks,
+            hooks: hooks.ok(),
             askpass,
             // Never tmux's own directory: the user's server is there.
             tmux: TmuxServer {

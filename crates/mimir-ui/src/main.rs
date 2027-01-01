@@ -45,7 +45,9 @@ use mimir_ui::link_opener::{Starts, SystemLinkOpener};
 use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
-use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
+use mimir_ui::places::{
+    hooks_unheard_notice, listen_for_hooks, listen_for_logins, KeptIn, Paths, Running,
+};
 use mimir_ui::preset_changes::{change_presets, open_preset, Owners};
 use mimir_ui::preset_view::PresetsState;
 use mimir_ui::run_mark::{self, RunMark};
@@ -569,12 +571,17 @@ fn main() -> ExitCode {
     let audit_directory = paths.audit.clone();
     // The socket the hooks of agents in the panes on this machine send to.
     // A run that cannot offer it goes on without it: what agents do is
-    // then read from their session files alone.
+    // then read from their session files alone, and the window says so. Beside
+    // another Mimir the hooks reach that one.
     let hook_socket = match (&paths.hook_socket, &audit_directory) {
         (Some(socket), Some(audit)) => listen_for_hooks(socket, audit),
-        _ => None,
+        _ => Err(String::new()),
     };
-    core_options.hooks = hook_socket;
+    if let (Err(why), true) = (&hook_socket, only_run.keeps_the_window()) {
+        let place = audit_directory.as_ref().and(paths.hook_socket.as_deref());
+        standing.push(hooks_unheard_notice(place, why));
+    }
+    core_options.hooks = hook_socket.ok();
     // The core's own log needs no socket: every run that has a place for logs
     // has it. Where it cannot be written, the window says how much is missing.
     let core_log = audit_directory
