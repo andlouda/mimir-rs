@@ -122,6 +122,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The gate reads the whole program of a client within the five seconds of a
+# hello. A test program is some 90 MB: hashed without optimisation that took
+# 3 to 10 seconds, by the load of the machine, and its test failed for it.
+[profile.dev.package.sha2]
+opt-level = 3
+debug = false
+
 # The programs that are installed (ci/build-release.sh). Every setting is
 # written out, also where it is cargo's default: what ships must not change
 # because a default did, or because a settings file of cargo says otherwise
