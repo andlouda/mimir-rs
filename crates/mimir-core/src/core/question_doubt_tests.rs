@@ -50,7 +50,7 @@ impl Setup {
     }
 
     /// The agent of this session is at rest.
-    async fn rests_in(&self, session: &str) {
+    pub(super) async fn rests_in(&self, session: &str) {
         let event = HookEvent {
             session_id: Some(session.to_owned()),
             reason: Some("at_rest".to_owned()),

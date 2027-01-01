@@ -351,11 +351,20 @@ impl State {
         enter: u64,
         agent: Option<ProcessId>,
     ) {
-        let known = self.agent_more.front_at_enter.get(&pane);
-        let is_older = known.is_some_and(|(known, _)| *known > enter);
-        if self.panes.contains_key(&pane) && !is_older {
-            self.agent_more.front_at_enter.insert(pane, (enter, agent));
+        if !self.panes.contains_key(&pane) {
+            return;
         }
+        let more = &mut self.agent_more;
+        // The Enter of the last prompt is kept beside those after it: a key that
+        // answers a dialog of that prompt says nothing about who took it, and
+        // without this no turn with such a key ever came to rest.
+        let of_a_prompt = more.prompted.get(&pane).map(|prompt| prompt.enter);
+        let sent_last = more.entered.get(&pane).map(|(_, enter)| *enter);
+        let known = more.front_at_enter.entry(pane).or_default();
+        known.retain(|(known, _)| *known != enter);
+        known.push((enter, agent));
+        let newest = known.iter().map(|(known, _)| *known).max();
+        known.retain(|(known, _)| [of_a_prompt, sent_last, newest].contains(&Some(*known)));
     }
 
     /// No hook of this machine will ever tell of the Enter of the user's that
@@ -418,7 +427,7 @@ impl State {
         let front = self.agent_more.front_at_enter.get(&pane);
         sender.is_some()
             && prompt.took_it == sender
-            && front.is_some_and(|front| *front == (prompt.enter, sender))
+            && front.is_some_and(|known| known.contains(&(prompt.enter, sender)))
     }
 
     /// The kept session says that nothing of it runs that could ask. Only the

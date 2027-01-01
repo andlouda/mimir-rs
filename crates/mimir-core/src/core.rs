@@ -2791,6 +2791,10 @@ impl State {
             let _ = reply.send(refused);
             return;
         }
+        // A line begun beside a dialog changes what the window says of it.
+        if let Some(pane) = typed_into::TypedInto::goes_to(&request) {
+            self.keys_looked_at(pane);
+        }
         let (pane, command) = match request {
             // The same way as every other pane, with the wish beside it.
             Request::OpenPaneIn {

@@ -427,6 +427,7 @@ async fn a_key_never_goes_behind_something_typed() {
             }
             let all_of_it = String::from_utf8_lossy(bytes).into_owned();
             read_until(&setup.read, |read| read.ends_with(&all_of_it)).await;
+            assert!(setup.is_by_hand().await, "the window says so: {bytes:?}");
             let before = (setup.typed(ENTER), setup.typed(ESCAPE));
             setup.answered_in_mimir("t1", true).await;
             setup.questions().await;
@@ -591,4 +592,33 @@ async fn a_key_goes_only_to_the_agent_that_told_of_the_dialog() {
     setup.event_from(other, event).await;
     setup.answered_in_mimir("t1", true).await;
     setup.no_key("another process is in front").await;
+}
+
+/// Seen in the built program on 1 January 2027: a dialog was dismissed with
+/// Escape, of which Claude Code tells nothing, and the next one answered by hand
+/// with Enter. The production change this fails for: that Enter taking away who
+/// was in front at the prompt, so that the agent never comes to rest and no key
+/// goes again.
+#[tokio::test]
+async fn an_answer_by_hand_keeps_no_agent_from_its_rest() {
+    let setup = Setup::new().await;
+    setup.is_at_work().await;
+    let _dismissed = setup.asks_in_the_terminal("m1").await;
+    setup.dialog_stands("m1").await;
+    setup.input(Stamp::now(InputSource::User), b"\x1b").await;
+    // The next prompt, and its dialog answered by hand.
+    setup.user_prompts().await;
+    let _by_hand = setup.asks_in_the_terminal("h1").await;
+    setup.dialog_stands("h1").await;
+    setup.user_enters().await;
+    setup.hook(E::PostToolUse, Some("h1")).await;
+    setup.rests_in(SESSION).await;
+    // And the one after it gets its key.
+    setup.user_prompts().await;
+    let _question = setup.asks_in_the_terminal("m2").await;
+    assert!(!setup.is_by_hand().await);
+    setup.dialog_stands("m2").await;
+    let before = setup.typed(ENTER);
+    setup.answered_in_mimir("m2", true).await;
+    assert_eq!(setup.typed(ENTER), before + 1);
 }

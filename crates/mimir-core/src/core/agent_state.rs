@@ -54,9 +54,10 @@ pub(super) struct AgentMore {
     /// until a prompt answers it, and the number of that Enter
     /// ([`super::question_doubt`]).
     pub(super) entered: std::collections::HashMap<PaneId, (Instant, u64)>,
-    /// Which agent of this machine was in front of a pane when it took the
-    /// user's last Enter, by the number of that Enter.
-    pub(super) front_at_enter: std::collections::HashMap<PaneId, (u64, Option<ProcessId>)>,
+    /// Which agent of this machine was in front of a pane when it took an Enter
+    /// of the user's, by the number of that Enter: of the last one, and of the
+    /// one that sent the last prompt off.
+    pub(super) front_at_enter: std::collections::HashMap<PaneId, Vec<(u64, Option<ProcessId>)>>,
     /// The same, and no prompt takes it away.
     pub(super) last_enter: std::collections::HashMap<PaneId, Instant>,
     /// When the last Enter was pressed of which a prompt came, and the process

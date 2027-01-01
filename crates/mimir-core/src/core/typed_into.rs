@@ -259,6 +259,14 @@ impl TypedInto {
             .is_some_and(|line| line.begun.is_some())
     }
 
+    /// The pane this request puts text or a key into.
+    pub(super) fn goes_to(request: &Request) -> Option<PaneId> {
+        match kind_of(request) {
+            Kind::Text(pane) => Some(pane),
+            Kind::Isolation(..) | Kind::Other => None,
+        }
+    }
+
     /// When a key last went into this pane.
     pub(super) fn last_key(&self, pane: PaneId) -> Option<Instant> {
         self.noted().lines.get(&pane)?.key
