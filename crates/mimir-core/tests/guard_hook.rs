@@ -37,6 +37,8 @@ mod bar_list;
 mod deadlines;
 #[path = "guard_hook/environment_of_the_hook.rs"]
 mod environment_of_the_hook;
+#[path = "guard_hook/held.rs"]
+mod held;
 #[path = "guard_hook/mimir_away.rs"]
 mod mimir_away;
 #[path = "guard_hook/tiny_rule.rs"]
