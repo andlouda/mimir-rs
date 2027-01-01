@@ -5256,6 +5256,14 @@ impl State {
                 state.enters_after_start(session.as_deref(), entering, arrived);
                 let started = state.pane_started(opened, session, mark, columns, rows, reopened);
                 state.not_entering();
+                // Which question stood in a session of before nobody knows,
+                // whoever asked for the pane and however.
+                if let Response::PaneOpened { pane } | Response::PaneReopened { pane, .. } =
+                    &started
+                {
+                    let ran = arrived.is_some_and(|arrived| arrived.came.may_have_run_before());
+                    state.came_back(*pane, ran);
+                }
                 if let (
                     Response::PaneOpened { pane } | Response::PaneReopened { pane, .. },
                     Some(made),
@@ -5345,8 +5353,6 @@ impl State {
                 // A session that ran already may hold half a typed line:
                 // known before anybody hears of the pane.
                 self.typed_into.existed_before(pane, !anew);
-                // Nor does anybody know which question stood in it.
-                self.came_back(pane, !anew);
                 Response::PaneReopened {
                     pane,
                     anew,

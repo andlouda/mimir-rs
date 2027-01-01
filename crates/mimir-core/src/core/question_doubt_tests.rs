@@ -629,3 +629,52 @@ async fn a_hook_socket_that_was_moved_away_leaves_no_enter_to_a_client() {
     setup.user_prompts().await;
     assert_eq!(setup.front().await, claude());
 }
+
+/// Seen by hand after a start of Mimir: the window asks for a pane that is not
+/// isolated by the name of its session alone, and the core took it for a new
+/// one. The production change this fails for: a session of this machine that
+/// was there before its pane leaving the Enter to a client; or every new pane
+/// being in doubt.
+#[tokio::test]
+async fn a_pane_here_that_came_back_to_its_session_is_in_doubt_and_a_new_one_is_not() {
+    if mimir_testkit::programs::need("tmux").is_none() {
+        return;
+    }
+    let place = tempfile::tempdir().expect("a place");
+    let socket = place.path().join("tmux.socket");
+    let _tmux = mimir_testkit::tmux::Guard::at(&socket);
+    for (run, came_back) in [("first", false), ("second", true)] {
+        let private = place.path().join(run);
+        std::fs::create_dir(&private).expect("a directory");
+        std::fs::set_permissions(&private, Permissions::from_mode(0o700)).expect("closed");
+        let hooks = HookListener::bind(&private.join("hook.sock"), &private.join("audit"));
+        let (core, _events) = Core::start(CoreOptions {
+            hooks: Some(hooks.expect("a socket")),
+            shell: "/bin/sh".into(),
+            tmux: TmuxServer {
+                socket: TmuxSocket::Path(socket.clone()),
+                ..TmuxServer::default()
+            },
+            ..CoreOptions::default()
+        });
+        let opened = core.request(Request::OpenPane {
+            command: Some(vec!["/bin/sleep".into(), "300".into()]),
+            directory: None,
+            session: Some("one".into()),
+            columns: 80,
+            rows: 24,
+        });
+        let Response::PaneOpened { pane } = opened.await else {
+            panic!("no pane");
+        };
+        let (reply, answer) = oneshot::channel();
+        let asked = Envelope::IsTheUsers(pane, reply);
+        assert!(core.envelopes.send(asked).await.is_ok());
+        assert_eq!(
+            answer.await.expect("an answer"),
+            (came_back, false),
+            "{run}"
+        );
+        core.stop().await;
+    }
+}

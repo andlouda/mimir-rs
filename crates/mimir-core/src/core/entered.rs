@@ -53,6 +53,15 @@ impl Came {
             Came::Nowhere | Came::Unknown => None,
         }
     }
+
+    /// Whether the session may have run before its pane: only one that its
+    /// own client made did not.
+    pub(super) fn may_have_run_before(self) -> bool {
+        match self {
+            Came::Made(_) | Came::Nowhere => false,
+            Came::There(_) | Came::Unknown => true,
+        }
+    }
 }
 
 /// What was found behind a start.
