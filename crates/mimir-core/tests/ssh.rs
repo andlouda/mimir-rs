@@ -2107,10 +2107,19 @@ async fn a_pane_closed_before_its_session_is_made_leaves_none_behind() {
         .stderr(Stdio::null())
         .spawn()
         .expect("sleep starts");
-    assert!(
-        processes_on_the_host(&server).contains(&seen.id()),
-        "the processes of the host cannot be told on this machine"
-    );
+    // Not at one look: a process that was started just now has no environment
+    // yet for an instant, as far as the kernel shows it (red on x86-64 on
+    // 1 January 2027).
+    let shown = async {
+        while !processes_on_the_host(&server).contains(&seen.id()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    if timeout(PATIENCE, shown).await.is_err() {
+        let _ = seen.kill();
+        let _ = seen.wait();
+        panic!("the processes of the host cannot be told on this machine");
+    }
     // Nothing of the pane runs on the host any more: no client that could
     // still ask for a session, and no server that keeps one.
     let own = seen.id();
