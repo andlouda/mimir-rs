@@ -1198,3 +1198,43 @@ Nicht geprüft: ein Mitglied eines Teams als Hintergrundaufgabe.
 | Zwei Dialoge, Einträge herausgenommen, Mimir neu gestartet, der Nutzer beantwortet den ersten mit Enter | das nächste Enter bestätigte den zweiten | wartet |
 | "Nein" mit der Ziffer, dann ein Prompt des Nutzers | nicht gemessen | danach geht das Enter des Clients ohne Frage |
 | Ein Hook, ein eigener Dialog des Agenten (`mkdir`), auch der eines Unteragenten | | geht ohne Frage, wie gewollt |
+
+## Ein Hook, der lange wartet, und einer, der nie startet (1. Januar 2027)
+
+**Anlass.** "Mimir fragt im eigenen Fenster" in `docs/SPEC.md`; die Liste "zu probieren" der Prüfungen von `w-ask` und von `0f95595d..bd596304`.
+
+**Aufbau.** Wie im Abschnitt davor: Claude Code 2.1.358 ohne Konto, eigenes Home, eigener tmux-Server, nachgemachte Schnittstelle. Die Fragen an Claude Code allein mit `target/m2/pipe-l16/hand/allowdeny.sh` (`claude -p`, ein Hook aus `--settings`).
+
+| Frage | Gesehen |
+| --- | --- |
+| Wie lange darf ein Hook von `PreToolUse` warten? | So lange, wie sein Eintrag sagt. 325 Sekunden bei `"timeout": 330`: Der Aufruf wartet, das `allow` danach gilt (326 s). Im Terminal steht so lange "running PreToolUse hooks… 1/2 · 9s" |
+| Und darüber hinaus? | Bei 345 Sekunden Arbeit und einem Zeitlimit von 330 beendet Claude Code den Hook nach 330 Sekunden, **und der Aufruf läuft** (331 s, `bypassPermissions`) |
+| Esc während des Wartens | Der Prüfer ist nach weniger als einer Sekunde fort, der Aufruf läuft nicht, die Frage verlässt das Fenster (`hook_held_no_gone`) |
+| `allow` des Hooks ohne weitere Regel, Modus `default` | Der Aufruf läuft ohne Rückfrage |
+| `allow` des Hooks und `permissions.deny` für denselben Aufruf | Er läuft **nicht**, in `default` und in `bypassPermissions` |
+| `allow` des Hooks und `permissions.ask` | Er läuft nicht von selbst: Claude Code fragt weiter (in `-p`: abgelehnt) |
+| Änderung an `settings.json` | gilt nach wenigen Sekunden, nicht sofort |
+| Das Programm eines prüfenden Eintrags fehlt (Hülle von vorher) | Der Dialog kommt trotzdem; fehlt damit auch der meldende Hook, zeigt Claude Code "hook failed" und fragt ebenso |
+
+**Entscheidung.** 300 Sekunden für die Antwort, 315 für die Hülle, 330 im Eintrag bleiben: Die Hülle muss vor Claude Code fertig sein, denn danach läuft der Aufruf.
+
+**Im gebauten Programm** (Testbau, ein Client mit Schlüssel, der eine Schalter an; `target/m2/pipe-l16/hand/`):
+
+| Versuch | Ergebnis |
+| --- | --- |
+| Zwei Einträge von vorher, das Programm des einen fehlt, ein eigener Dialog des Agenten; Enter eines Clients | `bd596304`: bestätigt. Jetzt: wartet auf den Nutzer. Ebenso, wenn das Programm da ist und sofort endet |
+| Ein Eintrag von vorher, sein Programm fehlt, `rm`; Enter eines Clients | `bd596304`: bestätigt. Jetzt: wartet |
+| Dasselbe mit dem Eintrag von heute | Claude Code bekommt `deny` (`checker_failed`) |
+| Gehaltenes `rm` in einem Pane ohne tmux: Ja, Nein, ausgeblendet bis zum Ende der Zeit | läuft ohne Frage im Terminal; abgelehnt mit Grund; nach genau 300 Sekunden abgelehnt |
+| Antwort über `held_call` aus einem anderen Pane | Ja gilt (`hook_held_yes_client`) |
+| `held_call` für `rm -rf ../zz` (dir vorbehalten) | Ja abgelehnt, Nein gilt |
+| `held_call` aus dem eigenen Pane; von einem Client außerhalb; mit Schalter aus; in ein isoliertes Pane | jedes abgelehnt; im isolierten Pane steht die Frage für den Nutzer, und sein Ja gilt |
+| Der Socket der Hooks durch einen ersetzt, der immer "yes" sagt | der Hook fragt im Terminal, kein `allow` |
+| Pane mit tmux und SSH-Host: Ja im Fenster, und Ja über `held_call` | eine Frage im Fenster; der Kern drückt Enter (`hook_key_sent`), der Befehl läuft |
+| Dort zwei Dialoge zugleich | keine Taste |
+| Tippen in ein anderes Pane, während eine Frage steht | geht durch |
+| Der Agent startet mit seiner Shell `claude -p "… rm …"`; danach Text eines Clients | geht ohne Frage |
+
+**Dabei gefunden und behoben:** Die Leiste sagte in Panes mit tmux, der Aufruf werde angehalten und ohne Antwort abgelehnt; beides stimmt dort nicht. Ein Klick auf "Ausblenden" nahm dem Pane die Tastatur. In einem schmalen Fenster lag "Anzeigen" außerhalb. Kam ein zweiter Dialog dazu, sagte die erste Frage weiter, Mimir drücke die Taste.
+
+**Nicht geprüft:** ein echtes Konto; ein Pane, das Mimir unter `/run/user` nachweist (im Versuch nennt der Eintrag das Verzeichnis, ein Schalter des Testbaus); `--permission-mode auto` mit einem echten Modell.
