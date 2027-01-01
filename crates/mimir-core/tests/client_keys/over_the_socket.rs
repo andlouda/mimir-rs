@@ -3,6 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use mimir_core::access_server::AccessServer;
@@ -157,6 +158,10 @@ async fn no_answer_carries_the_key_of_another_client() {
 async fn a_client_removed_in_the_middle_of_a_call_is_cut_off() {
     let setup = setup();
     *setup.window.silent.lock().unwrap() = true;
+    let stands = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&stands);
+    *setup.window.meanwhile.lock().unwrap() =
+        Some(Box::new(move || told.store(true, Ordering::SeqCst)));
     let (one, two) = (
         setup.makes("one", Level::Run),
         setup.makes("two", Level::Read),
@@ -168,17 +173,18 @@ async fn a_client_removed_in_the_middle_of_a_call_is_cut_off() {
     first
         .says(r#"{"type":"call","id":1,"tool":{"type":"close_pane","pane":1}}"#)
         .await;
-    let is_asked = || {
-        let entries = setup.entries();
-        entries.iter().any(|entry| entry.tool == "close_pane")
-    };
+    // The question itself, and not the first entry of the call: that one is
+    // written before, and a client that goes in between only "left" (red on
+    // x86-64 on 1 January 2027).
     timeout(PATIENCE, async {
-        while !is_asked() {
+        while !stands.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("the call reaches the gate");
+    let entries = setup.entries();
+    assert!(entries.iter().any(|entry| entry.tool == "close_pane"));
 
     assert!(setup.gate.remove_client(&one.id));
 
