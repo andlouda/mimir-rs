@@ -490,7 +490,7 @@ mod tests {
         calls.ended(Some("t1"));
         assert!(!calls.may_ask(true), "it was about the other one");
         calls.judged_ask();
-        assert!(calls.may_ask(true));
+        assert!(calls.may_ask(true) && calls.has_unnamed());
         calls.at_rest(Instant::now());
         assert!(!calls.may_ask(true) && !calls.has_unnamed());
     }

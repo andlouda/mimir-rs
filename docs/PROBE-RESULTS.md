@@ -1186,3 +1186,15 @@ Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rech
 Nicht geprüft: ein Mitglied eines Teams als Hintergrundaufgabe.
 
 **Entscheidung.** Die Ruhe zählt nur von dem Prozess, der den Prompt des Nutzers bekam. Eine Ziffer beendet keine Frage, lässt aber das nächste Enter wieder als Prompt zählen. Die Ausnahme "kein meldender Hook" gilt nicht, wo sich eine Datei seit dem Start des Agenten geändert hat.
+
+**Im gebauten Programm** (Testbau, ein Client mit Schlüssel, der eine Schalter an, ein echtes Claude Code im Pane; `m1c.txt`, `l5.txt`, `k.txt`, `l1.sh`, `l7.txt`, `own.txt` in `target/m2/pipe-l15/hand/`), jeweils `0f95595d` gegen den Zweig `l30-tip`:
+
+| Versuch | vorher | jetzt |
+| --- | --- | --- |
+| Zwei prüfende Einträge, einer fragt nach `rm`, der andere sagt "ich frage nichts"; ein zweiter Unteragent läuft, der Nutzer tippt eine Zeile neben den Dialog | das Enter des Clients bestätigte, **das Verzeichnis war weg** | jedes Enter wartet |
+| Der zweite Hook wird nach dem Urteil des Kerns beendet, die Hülle um ihn fragt | bestätigt | wartet |
+| `claude -p --resume <Kennung>` in einem zweiten Fenster, das vor das erste getauscht wurde | bestätigt | wartet |
+| Dasselbe ohne Tausch | die Zeilen werden abgewiesen (nur das erste Fenster gilt als das Pane) | ebenso |
+| Zwei Dialoge, Einträge herausgenommen, Mimir neu gestartet, der Nutzer beantwortet den ersten mit Enter | das nächste Enter bestätigte den zweiten | wartet |
+| "Nein" mit der Ziffer, dann ein Prompt des Nutzers | nicht gemessen | danach geht das Enter des Clients ohne Frage |
+| Ein Hook, ein eigener Dialog des Agenten (`mkdir`), auch der eines Unteragenten | | geht ohne Frage, wie gewollt |

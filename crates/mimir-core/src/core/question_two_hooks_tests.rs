@@ -191,6 +191,8 @@ async fn a_known_question_does_not_end_while_another_call_runs() {
     setup.hook_settled("t2").await;
     setup.hook_asked_about("t1").await;
     setup.hook(E::PermissionRequest, None).await;
+    // With two calls open nobody can tell which of them the key answered.
+    setup.user_enters().await;
     setup.hook(E::PostToolUse, Some("t1")).await;
     assert!(setup.asking().await, "t2 runs");
     setup.hook(E::PostToolUse, Some("t2")).await;
@@ -240,4 +242,54 @@ async fn a_question_without_its_call_outlives_the_turn_it_came_in() {
     setup.hook_settled("t1").await;
     setup.of_a_subagent("a1", E::PermissionRequest, None).await;
     setup.enter_is_the_users("the dialog").await;
+}
+
+/// The same where the core itself judged "ask" for the hook that was ended: the
+/// question is known and its call is not. The production change this fails for:
+/// the word of the other hook ending it with the turn.
+#[tokio::test]
+async fn a_judgement_whose_hook_never_spoke_is_settled_by_no_other() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.of_a_subagent("a1", E::SubagentStart, None).await;
+    setup.verdict(Verdict::ask("rm")).await;
+    setup.hook(E::Stop, None).await;
+    assert!(setup.is_the_users().await, "its call may still be told");
+    setup.of_a_subagent("a1", E::PreToolUse, Some("t1")).await;
+    setup.hook_settled("t1").await;
+    setup.of_a_subagent("a1", E::PermissionRequest, None).await;
+    setup.enter_is_the_users("the dialog").await;
+}
+
+/// A hook that was ended, and a call without a dialog that is over. The
+/// production change this fails for: that hook being waited for beside the
+/// calls that come after, so that no dialog is the agent's own any more.
+#[tokio::test]
+async fn a_hook_that_never_spoke_is_forgotten_with_its_call() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::NONE).await;
+    setup.let_be("t1").await;
+    assert!(setup.is_the_users().await, "one of two has spoken");
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    setup.let_be("t2").await;
+    setup.hook(E::PermissionRequest, None).await;
+    assert_eq!(setup.front().await, claude(), "the agent's own");
+}
+
+/// A question of a hook of before, which named no call, is over with its call.
+/// The production change this fails for: it still standing against the word of
+/// the hook about the next one.
+#[tokio::test]
+async fn a_question_that_named_no_call_is_over_with_it() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook_asked("rm").await;
+    setup.hook(E::PermissionRequest, None).await;
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    assert!(!setup.is_the_users().await, "it is over");
+    setup.let_be("t2").await;
+    setup.hook(E::PermissionRequest, None).await;
+    assert_eq!(setup.front().await, claude(), "the agent's own");
 }
