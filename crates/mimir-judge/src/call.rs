@@ -14,8 +14,9 @@ mod held;
 mod judging;
 
 pub use held::{
-    held_denial, held_reason, Held, HELD_WHYS, HOLD, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS,
-    HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE,
+    held_allow, held_denial, held_reason, kept_for_the_user, Held, HELD_ALLOWED, HELD_WHYS, HOLD,
+    HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS, HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE,
+    KEPT_RULES,
 };
 pub use judging::{auto_leaves_out, verdict, verdict_only_bar};
 

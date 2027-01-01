@@ -556,6 +556,31 @@ pub async fn auto_verdict_within(
     }
 }
 
+/// [`verdict_on`] for a call that is held, with whether its question is
+/// kept for the user ([`mimir_judge::call::kept_for_the_user`]): always
+/// where it cannot be said which of the user's patterns hold.
+pub fn held_on(call: &Call, reading: &PatternReading) -> (Verdict, bool) {
+    let verdict = verdict_on(call, reading);
+    let patterns = reading.patterns.iter();
+    let own: Vec<Vec<String>> = patterns.map(|own| own.words.clone()).collect();
+    let kept = reading.doubtful || mimir_judge::call::kept_for_the_user(call, &own, &verdict);
+    (verdict, kept)
+}
+
+/// [`held_on`] away from the runtime, within `patience`: a verdict that
+/// takes longer is "ask" (`late`), and kept for the user.
+pub async fn held_within(
+    call: Call,
+    reading: PatternReading,
+    patience: Duration,
+) -> (Verdict, bool) {
+    let work = tokio::task::spawn_blocking(move || held_on(&call, &reading));
+    match tokio::time::timeout(patience, work).await {
+        Ok(Ok(held)) => held,
+        _ => (Verdict::ask("late"), true),
+    }
+}
+
 /// [`verdict_only_bar`] away from the runtime, within `patience`, as
 /// [`verdict_within`].
 pub async fn only_bar_within(

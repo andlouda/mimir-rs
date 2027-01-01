@@ -65,7 +65,7 @@ def held_(r):
                 deny_("time")
             except OSError:
                 a = b""
-            a == b"yes\n" and none()
+            a == b"yes\n" and out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": "Mimir held this call, and it was answered with a yes in Mimir."}}))
             if a:
                 w = a.decode("ascii", "replace").rstrip("\n").split(" ")
                 deny_(w[1] if a.endswith(b"\n") and len(w) == 2 and w[0] == "no" and w[1] in WH_ else "mimir_unreadable")

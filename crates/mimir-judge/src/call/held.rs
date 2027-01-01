@@ -4,12 +4,13 @@
 //! In a pane of Mimir the checking hook puts its question to the Mimir of the
 //! pane and waits: the line it sends ([`Call::hold_line`]), the one line it
 //! is answered with ([`Held`]), and what it tells Claude Code where the answer
-//! is not a yes ([`held_denial`]). There is still no word for "allow": a yes
-//! is "no decision".
+//! is not a yes ([`held_denial`]) and where it is ([`held_allow`]): the one
+//! "allow" there is, for exactly the call that was held and answered.
 
 use serde_json::{json, Map, Value};
 
-use super::{is_call_id, known_rule, Call, MAX_CHECK_LINE};
+use super::{is_call_id, known_rule, Call, Decision, Verdict, MAX_CHECK_LINE};
+use crate::command::{self, Ground, HardLimit, Place};
 
 /// The member by which a line of a check says that its call is held: the
 /// rule of the question and, where Claude Code gave one, the id of the call.
@@ -71,8 +72,7 @@ pub const HELD_WHYS: [&str; 14] = [
 /// The answer to a held call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Held {
-    /// Somebody who may answer said yes: no decision, Claude Code's own rules
-    /// apply.
+    /// Somebody who may answer said yes: this call is allowed.
     Yes,
     /// Everything else, with one of [`HELD_WHYS`].
     No(&'static str),
@@ -129,6 +129,119 @@ pub fn held_denial(why: &str) -> String {
         }
     });
     serde_json::to_string(&output).unwrap_or_default()
+}
+
+/// What the hook prints for Claude Code where a held call was answered with
+/// a yes: the one "allow" there is, for exactly the call of this run. Nothing
+/// is remembered of it, and no later call gets it: each call is a run of the
+/// hook of its own.
+///
+/// It skips Claude Code's own question about this call, in whichever mode
+/// the agent runs. A rule of `permissions.deny` still blocks after it, by
+/// what the documentation of Claude Code says.
+pub fn held_allow() -> String {
+    let output = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": HELD_ALLOWED,
+        }
+    });
+    serde_json::to_string(&output).unwrap_or_default()
+}
+
+/// The reason of [`held_allow`], in fixed words.
+pub const HELD_ALLOWED: &str =
+    "Mimir held this call, and it was answered with a yes in Mimir.";
+
+/// The rules whose question is kept for the user whoever else may answer
+/// held calls: the fixed core, as far as a rule names it.
+///
+/// - `recursive_root`: `/`, `~` or `$HOME`, recursively.
+/// - `delete`: deleting without `rm`, whose target the judge does not read.
+/// - What can reach SSH files or Mimir's directories, the vault among them,
+///   without naming them: `hidden_glob`, `own_directory`, `variables`,
+///   `dot_globs`.
+/// - What the fixed core stands on: the files and the variables of the
+///   checking hook itself, `hook_files` and `mimir_variables`.
+pub const KEPT_RULES: [&str; 8] = [
+    "recursive_root",
+    "delete",
+    "hidden_glob",
+    "own_directory",
+    "variables",
+    "dot_globs",
+    "hook_files",
+    "mimir_variables",
+];
+
+/// The rules that say why a call could not be judged: what it is nobody
+/// can say, so it may be the fixed core.
+const NOT_JUDGED: [&str; 14] = [
+    "unreadable",
+    "newer",
+    "too_long",
+    "rate",
+    "late",
+    "patterns_unknown",
+    "mimir_unreachable",
+    "mimir_late",
+    "mimir_unreadable",
+    "undecided",
+    "check_failed",
+    "checker_failed",
+    "bar",
+    "program_unreadable",
+];
+
+/// Whether the question about a held call is kept for the user: no AI
+/// client may say yes to it for another agent (`docs/SPEC.md`, "Mimir fragt
+/// im eigenen Fenster: halten statt fragen", "Alles außer dem festen Kern").
+/// The one place that says it. `verdict` is the verdict of the core on the
+/// call, `own` the user's own patterns.
+///
+/// Kept is the fixed core: deleting `/` or `~` and what the judge cannot
+/// tell from it (an `rm` that is not proven to stay below the directory the
+/// call runs in, or that another program runs; deleting without `rm`), what
+/// can reach SSH files or the vault, what the hook itself stands in, and
+/// every call that was not judged. Everything else an admitted client may
+/// answer.
+pub fn kept_for_the_user(call: &Call, own: &[Vec<String>], verdict: &Verdict) -> bool {
+    // Only a question with its rule says what the call is.
+    if verdict.decision != Decision::Ask
+        || KEPT_RULES.contains(&verdict.rule)
+        || NOT_JUDGED.contains(&verdict.rule)
+    {
+        return true;
+    }
+    // A file tool asks for nothing but rules that are kept: what is left is
+    // a command.
+    let Some(command) = call.field("command").filter(|_| call.tool == "Bash") else {
+        return true;
+    };
+    let homes = call.homes();
+    let ground = Ground {
+        place: Place {
+            directory: call.directory(),
+            homes: &homes,
+            hook: call.hook_program(),
+        },
+        sure: call.directory().is_some(),
+    };
+    // The first danger names the rule; every other one on the line counts
+    // as well.
+    command::auto_limits(command, own, &ground)
+        .iter()
+        .any(|limit| match limit {
+            HardLimit::Refused
+            | HardLimit::RemoveWide
+            | HardLimit::RemoveInCompound
+            | HardLimit::OwnNames
+            | HardLimit::Unfinished
+            | HardLimit::Unread => true,
+            HardLimit::Danger(danger) => KEPT_RULES.contains(&danger.word()),
+            _ => false,
+        })
 }
 
 /// The reason Claude is given for a held call that does not run.

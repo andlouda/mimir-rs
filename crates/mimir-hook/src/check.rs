@@ -6,7 +6,8 @@
 //! same code), and then asks the Mimir of the pane, which also knows the
 //! user's own patterns and writes the log. Claude Code gets the stricter of
 //! the two: `deny` or `ask` with a fixed reason, nothing at all for `none`.
-//! It never says `allow`.
+//! It never says `allow` for a verdict: only for a held call that was
+//! answered with a yes in Mimir ([`super::hold`]).
 //!
 //! - **Its own verdict stands whatever the socket says** (finding Q1 of the
 //!   sixth review). The socket is named by a variable, and an agent can
@@ -293,15 +294,21 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
         verdict = verdict.or_stricter(so_far);
     }
     // A question is held where this entry holds and runs in a pane of Mimir:
-    // never put to Claude Code there (`super::hold`). A yes is no decision,
+    // never put to Claude Code there (`super::hold`). A yes is the one
+    // "allow" this program ever says, for this call and no other;
     // everything else a denial with its own reason.
-    let mut denial = None;
+    // What Claude Code is told of a held call, in the place of the verdict.
+    let mut word = None;
     if verdict.decision == Decision::Ask {
         match held(&verdict, &seams) {
             None => {}
-            Some(Held::Yes) => verdict = Verdict::NONE,
+            Some(Held::Yes) => {
+                word = Some(call::held_allow());
+                // For the Mimir of the pane: this program asks nothing.
+                verdict = Verdict::NONE;
+            }
             Some(Held::No(why)) => {
-                denial = Some(call::held_denial(why));
+                word = Some(call::held_denial(why));
                 verdict = Verdict::deny(verdict.rule);
             }
         }
@@ -310,7 +317,7 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     super::asked::tell(&verdict, CALL_ID.get().map(String::as_str));
     // Exactly one line, also for no decision: the shell around the hook
     // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
-    let line = denial
+    let line = word
         .or_else(|| call::hook_output(&verdict))
         .unwrap_or_else(|| "none".to_owned());
     let mut stdout = std::io::stdout().lock();

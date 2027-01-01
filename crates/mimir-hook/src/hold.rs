@@ -5,10 +5,11 @@
 //! Where the last word of a check would be a question, and the entry of the
 //! hook is one that holds ([`pane`]), the question goes to the Mimir of the
 //! pane, which puts it to its user in its own window, and this program waits
-//! for the one line that comes back. A yes is "no decision"; everything else
-//! is a denial: a no, no answer in time, nobody at the socket, an answer that
-//! is none, a listener that cannot be the Mimir of the pane. Never a silent
-//! yes, and never "allow".
+//! for the one line that comes back. A yes is the one "allow" this program
+//! says, for the call of this run and no other
+//! ([`mimir_judge::call::held_allow`]); everything else is a denial: a no, no
+//! answer in time, nobody at the socket, an answer that is none, a listener
+//! that cannot be the Mimir of the pane. Never a silent yes.
 //!
 //! - **Only an entry that holds, and only in a pane.** The shell around the
 //!   checker says that the entry holds, in a variable it sets itself

@@ -339,19 +339,22 @@ async fn a_line_that_holds_nothing_is_left_to_the_other_readers() {
 }
 
 /// The production change this fails for: an AI client being let say yes to
-/// more than auto mode of a pane would leave out, or where it cannot be
-/// said which of the user's patterns hold.
+/// a question of the fixed core, being kept from one outside of it, or
+/// being let say yes where it cannot be said which of the user's patterns
+/// hold.
 #[tokio::test]
-async fn only_what_auto_mode_would_leave_out_is_for_clients() {
+async fn everything_but_the_fixed_core_is_for_clients() {
     let ends = Some(Ended::No(Who::User));
     for (command, rule, only_user) in [
         ("rm -rf build", "rm", false),
         ("ssh build@host uptime", "remote", false),
+        ("sudo ls", "sudo", false),
+        ("git push --force", "force_push", false),
         ("rm -rf /", "rm", true),
+        ("rm -rf ~", "rm", true),
         ("rm -rf ../other", "rm", true),
         ("cd / && rm -rf etc", "rm", true),
-        ("sudo ls", "sudo", true),
-        ("git push --force", "force_push", true),
+        ("find . -delete", "delete", true),
     ] {
         let core = Core {
             ends,

@@ -53,7 +53,9 @@ fn held(checker: &HookSender, socket: Option<&Path>) -> Output {
 fn in_a_pane_the_scripts_hold_and_never_ask() {
     for checker in checkers() {
         let (_place, socket) = fake_mimir(says_yes);
-        assert_eq!(told(&held(&checker, Some(&socket))), None, "{checker:?}");
+        let (decision, reason) = told(&held(&checker, Some(&socket))).expect("a decision");
+        assert_eq!(decision, "allow", "{checker:?}");
+        assert!(reason.contains("yes in Mimir"), "{reason}");
         for (serve, why) in [
             (says_no as fn(UnixStream), "refused"),
             (does_not_hold, "mimir_unreadable"),

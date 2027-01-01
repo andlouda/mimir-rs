@@ -61,7 +61,7 @@ sub held_ {
                 1;
             };
             close $s;
-            out_(q{none}) if $y eq qq{yes\n};
+            out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => q{allow}, permissionDecisionReason => q{Mimir held this call, and it was answered with a yes in Mimir.}}})) if $y eq qq{yes\n};
             if (length $y) {
                 deny_($1) if $y =~ /\Ano ([a-z_]{1,32})\n\z/ and $WH{$1};
                 deny_(q{mimir_unreadable});

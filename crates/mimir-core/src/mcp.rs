@@ -2203,10 +2203,11 @@ fn description(tool: &Tool) -> String {
         | Tool::AddForward { .. } => confirmed.to_owned(),
         Tool::HeldCall { .. } => format!(
             " That is for listing. Answering needs {}, is never put to the user, and goes only \
-             while the user lets AI clients work and the pane is open by that; a yes only to a \
-             question that is not kept for the user (rm below the working directory of the \
-             call, or another machine, and nothing of the fixed list), a no to any. Anything \
-             else is refused, and the user answers in Mimir's window.",
+             while the user lets AI clients work and the pane is open by that; a yes to any \
+             question but those kept for the user (deleting / or the home directory or what \
+             cannot be told from that, what can reach SSH files, the vault or Mimir's hook, \
+             and a call Mimir could not judge), a no to any. A call you say yes to runs \
+             without a further question. What is refused the user answers in Mimir's window.",
             level_words(Level::Run)
         ),
         _ => String::new(),

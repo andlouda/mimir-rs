@@ -9,11 +9,11 @@
 //! - **Nothing of the line is taken at its word.** The pane is found as for
 //!   every line of a hook; the call is judged once more by the rules of the
 //!   core and the user's own patterns ([`Checker`]). What those deny is
-//!   answered no at once. Whether an AI client may answer for another agent
-//!   is what the judge says of the call, never what the hook says: only a
-//!   question auto mode of a pane would leave out
-//!   ([`crate::guard::auto_leaves_out`]), and only where it can be said
-//!   which of the user's patterns hold.
+//!   answered no at once. Whether an AI client may say yes for another agent
+//!   is what the judge says of the call, never what the hook says: every
+//!   question but those of the fixed core
+//!   ([`mimir_judge::call::kept_for_the_user`]), and none where it cannot be
+//!   said which of the user's patterns hold.
 //! - **No question without its entry** in the log of hooks
 //!   (`crate::audit::HELD_EVENTS`), and **no yes without its entry**: a yes
 //!   whose entry cannot be written is a no. Never the text of the call.
@@ -37,12 +37,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
-use super::{auto, record, record_check, Checker, Found, WRITE_PATIENCE};
+use super::{record, record_check, Checker, Found, WRITE_PATIENCE};
 use crate::access::Reply;
 use crate::audit::AuditLog;
 use crate::core::held_calls::{Ended, Put, Unanswered, Waiting};
 use crate::core::CoreLink;
-use crate::guard::{self, Decision, Held, HoldRead, Verdict};
+use crate::guard::{self, Decision, Held, HoldRead};
 use crate::pane_mark::PaneMark;
 
 /// How long the user has to answer a held call.
@@ -130,7 +130,7 @@ where
     };
     // The core's own verdict on the call: what it denies is never put to
     // anybody.
-    let usual = checker.judge(hold.call.clone(), profile).await;
+    let (usual, kept) = checker.judge_held(hold.call.clone(), profile).await;
     if usual.decision == Decision::Deny {
         record_check(log, hold.call.tool, &usual, Some(pane), profile).await;
         say(stream, Held::No("denied")).await;
@@ -141,10 +141,6 @@ where
         refuse(stream, log, Some(pane), profile, code, "vault_locked").await;
         return true;
     }
-    // Whether an AI client may say yes for another agent: only to what auto
-    // mode of a pane would leave out, judged here and now.
-    let for_clients = auto::is_liftable(&usual)
-        && checker.judge_as(hold.call.clone(), profile, true).await == Verdict::AUTO;
     // The rule the window names: the core's own where it asks itself, else
     // the one the hook asks by (another Mimir's, or a failure).
     let rule = if usual.decision == Decision::Ask {
@@ -157,7 +153,10 @@ where
         say(stream, Held::No("not_logged")).await;
         return true;
     }
-    let put = Put::of(&hold.call, pane, rule, !for_clients, patience);
+    // `kept`: the question is of the fixed core, or the call was not judged.
+    // No AI client says yes to it; the core's own verdict says so, never
+    // the line of the hook.
+    let put = Put::of(&hold.call, pane, rule, kept, patience);
     let waiting = match core.hold(put).await {
         Ok(waiting) => waiting,
         Err(why) => {

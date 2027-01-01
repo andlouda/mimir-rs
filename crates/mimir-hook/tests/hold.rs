@@ -154,10 +154,10 @@ fn decided(run: &Run) -> (String, String, Duration) {
 }
 
 /// The production change this fails for: a yes of the Mimir of the pane not
-/// lifting the question, lifting it as "allow", or the question going to
-/// Claude Code all the same; the line not saying what is asked.
+/// allowing the call, or the question going to Claude Code all the same;
+/// the line not saying what is asked.
 #[test]
-fn a_yes_in_the_window_is_no_decision_and_never_an_allow() {
+fn a_yes_in_the_window_allows_the_held_call() {
     let place = tempfile::tempdir().unwrap();
     let (socket, held) = mimir(place.path(), "mimir-rs", "ask rm\n", Held::Says("yes\n"));
     let run = Run {
@@ -166,8 +166,9 @@ fn a_yes_in_the_window_is_no_decision_and_never_an_allow() {
         holds: true,
         command: "rm -rf build",
     };
-    let (said, _, _) = decided(&run);
-    assert_eq!(said, "none");
+    let (said, reason, _) = decided(&run);
+    assert_eq!(said, "allow");
+    assert!(reason.contains("yes in Mimir"), "{reason}");
     let held = held.lock().unwrap();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["hold"], json!({"rule": "rm", "id": "toolu_01ABC"}));
@@ -247,7 +248,7 @@ fn a_mimir_that_comes_back_is_asked_again() {
         command: "rm -rf build",
     };
     let (said, _, _) = decided(&run);
-    assert_eq!(said, "none");
+    assert_eq!(said, "allow");
     assert_eq!(held.lock().unwrap().len(), 2);
 }
 

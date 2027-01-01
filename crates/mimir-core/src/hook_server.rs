@@ -344,6 +344,43 @@ impl Checker {
         self.judge_as(call, profile, false).await
     }
 
+    /// The verdict on a call that is held, and whether its question is kept
+    /// for the user, so that no AI client may say yes to it
+    /// ([`guard::held_on`]). On a host that decides only its bar list the
+    /// user's patterns are no part of either.
+    pub(crate) async fn judge_held(&self, call: Call, profile: Option<&str>) -> (Verdict, bool) {
+        let by = match &self.store {
+            None => reading::JudgedBy::Patterns(PatternReading {
+                patterns: Vec::new(),
+                doubtful: self.blind,
+            }),
+            Some(store) => {
+                let seals = self.seals.clone().unwrap_or_else(seal::for_process);
+                self.readings
+                    .read(
+                        Arc::clone(store),
+                        seals,
+                        Arc::clone(&self.modes),
+                        profile.map(str::to_owned),
+                    )
+                    .await
+            }
+        };
+        match by {
+            reading::JudgedBy::OnlyBar(mode) => {
+                let judged = call.clone();
+                let verdict =
+                    guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE)
+                        .await;
+                let kept = mimir_judge::call::kept_for_the_user(&judged, &[], &verdict);
+                (verdict, kept)
+            }
+            reading::JudgedBy::Patterns(read) => {
+                guard::held_within(call, read, guard::JUDGE_PATIENCE).await
+            }
+        }
+    }
+
     /// [`Checker::judge`]; `in_auto`: for an agent in a pane that is in auto
     /// mode. A host that decides only its bar list asks no such question.
     async fn judge_as(&self, call: Call, profile: Option<&str>, in_auto: bool) -> Verdict {
