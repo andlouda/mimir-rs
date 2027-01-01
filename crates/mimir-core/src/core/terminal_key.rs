@@ -64,6 +64,11 @@ use crate::input_latch::Stamp;
 /// The word of the entry in the log of hooks for a key the core pressed
 /// (`crate::audit::HELD_EVENTS`).
 pub(crate) const KEY_WORD: &str = "hook_key_sent";
+/// Whether the core presses a key at all. Off since the review of
+/// `bd596304..f0f1eb83` (finding H1, seen in the built program on 1 January
+/// 2027: a yes to `rm` confirmed the agent's own dialog that stood in front),
+/// until the core can say whose dialog that is.
+const MAY_PRESS: bool = false;
 /// For how long an answer that is in the log can still press its key.
 pub(crate) const ANSWER_HOLDS: Duration = Duration::from_secs(30);
 /// The most answers that are kept of one pane.
@@ -279,7 +284,8 @@ impl State {
                 .permission_keys()
                 .is_some()
         });
-        has_keys
+        MAY_PRESS
+            && has_keys
             && self
                 .waiting_for_a_key(pane)
                 .is_some_and(|ids| ids.iter().all(|id| *id == call))
@@ -288,6 +294,9 @@ impl State {
     /// The key to press in this pane right now, and the call it answers;
     /// `None` wherever anything is not as the top of this file says.
     fn key_to_press(&self, pane: PaneId) -> Option<(String, &'static [u8])> {
+        if !MAY_PRESS {
+            return None;
+        }
         let kept = self.hook_states.get(&pane)?;
         // The dialog stands: the agent said so.
         if kept.calls.asking() != Some(WaitsFor::Permission) {
