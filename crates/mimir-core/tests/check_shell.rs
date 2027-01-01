@@ -223,6 +223,154 @@ fn no_function_and_no_option_from_the_environment_silences_the_shell() {
             }
         }
     }
+    // The same for the shell of an entry that holds, which a setup writes on
+    // this machine (the review of `w-ask`: this was missing for it), outside
+    // of a pane and in one.
+    let holds = mimir_core::guard::hold_check_shell().unwrap();
+    for shell in &shells {
+        for environment in &environments {
+            let mut in_a_pane = environment.clone();
+            in_a_pane.extend(PANE);
+            for (variables, word) in [(environment, "ask"), (&in_a_pane, "deny")] {
+                let (code, said) = wrapped_in(&holds, shell, variables, &["/bin/sh", says_deny]);
+                assert_eq!(code, Some(0), "{shell:?} {variables:?}");
+                assert_eq!(said.trim_end(), denial, "{shell:?} {variables:?}");
+                for checker in [&["/nonexistent/checker"][..], &["/bin/sh", "-c", "exit 3"]] {
+                    let (code, said) = wrapped_in(&holds, shell, variables, checker);
+                    assert_eq!(code, Some(0), "{shell:?} {variables:?}");
+                    assert!(
+                        said.contains(&format!("\"permissionDecision\":\"{word}\""))
+                            && said.contains("checker_failed"),
+                        "{shell:?} {variables:?}: {said:?}"
+                    );
+                    assert_eq!(said.lines().count(), 1, "{said:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The two variables of a pane of Mimir.
+const PANE: [(&str, &str); 2] = [
+    ("MIMIR_HOOK_SOCKET", "/run/user/1000/mimir-rs/hook.sock"),
+    ("MIMIR_PANE_MARK", "0123456789abcdef0123456789abcdef"),
+];
+
+/// The shell that holds with a deadline of one second in the place of its
+/// minutes, and `KILL` a second after: everything else is the text a setup
+/// writes. `None` on a machine without `timeout`.
+fn holds_with_a_short_deadline() -> Option<String> {
+    if !["/usr/bin/timeout", "/bin/timeout"]
+        .iter()
+        .any(|path| Path::new(path).exists())
+    {
+        return None;
+    }
+    let holds = mimir_core::guard::hold_check_shell().unwrap();
+    let deadline = format!(
+        "set -- \"$T\" -k 2 {} \"$@\";",
+        mimir_core::guard::HOLD_DEADLINE_SECONDS
+    );
+    assert_eq!(holds.matches(&deadline).count(), 1);
+    Some(holds.replacen(&deadline, "set -- \"$T\" -k 1 1 \"$@\";", 1))
+}
+
+/// The production change this fails for: a checker of an entry that holds
+/// that hangs beyond its deadline, ignores `TERM`, is killed, or prints two
+/// answers, ending as anything but a denial in a pane of Mimir and the
+/// question of before outside of one; or not being ended at all (the review
+/// of `w-ask`: deadline and killed checker were covered for the entry that
+/// asks alone).
+#[test]
+fn a_checker_that_hangs_or_is_killed_behind_the_shell_that_holds_is_a_denial_in_a_pane() {
+    let Some(short) = holds_with_a_short_deadline() else {
+        return;
+    };
+    let shell = Path::new("/bin/sh");
+    let checkers: [(&str, &[&str]); 5] = [
+        ("hangs", &["/bin/sh", "-c", "sleep 30"]),
+        ("ignores TERM", &["/bin/sh", "-c", "trap : TERM; sleep 30; sleep 30"]),
+        ("is killed", &["/bin/sh", "-c", "kill -KILL $$"]),
+        (
+            "two answers",
+            &[
+                "/bin/sh",
+                "-c",
+                "printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":1}\" \"{\\\"hookSpecificOutput\\\":2}\"",
+            ],
+        ),
+        (
+            "an answer and then it hangs",
+            &[
+                "/bin/sh",
+                "-c",
+                "printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":1}\"; sleep 30",
+            ],
+        ),
+    ];
+    for (name, checker) in checkers {
+        for (variables, word) in [(&PANE[..], "deny"), (&[][..], "ask")] {
+            let begun = std::time::Instant::now();
+            let (code, said) = wrapped_in(&short, shell, variables, checker);
+            let took = begun.elapsed();
+            assert_eq!(code, Some(0), "{name}");
+            assert!(
+                said.contains(&format!("\"permissionDecision\":\"{word}\""))
+                    && said.contains("checker_failed"),
+                "{name} {word}: {said:?}"
+            );
+            assert_eq!(said.lines().count(), 1, "{name}: {said:?}");
+            // Ended at the deadline, `KILL` included, and not after the
+            // sleep of the stand-in.
+            assert!(took < std::time::Duration::from_secs(10), "{name}: {took:?}");
+        }
+    }
+}
+
+/// The production change this fails for: the bar list behind the checker of
+/// an entry that holds not reaching it as its one word, or the shell that
+/// holds changing a decision of the checker: a denial by the bar list stays
+/// a denial in a pane and outside of one, and "no decision" stays none.
+#[test]
+fn the_shell_that_holds_hands_the_bar_list_on_and_changes_no_decision() {
+    let holds = mimir_core::guard::hold_check_shell().unwrap();
+    let place = tempfile::tempdir().unwrap();
+    // A checker that denies where its last word is a bar list, and decides
+    // nothing without one.
+    let bars = place.path().join("bars");
+    let script = [
+        "for word in \"$@\"; do last=$word; done",
+        "case \"$last\" in",
+        &format!("{}*)", mimir_judge::bar::WORD_START),
+        "printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"permissionDecision\\\":\\\"deny\\\",\\\"bar\\\":\\\"$last\\\"}}\";;",
+        "*) printf \"%s\\n\" none;;",
+        "esac",
+        "",
+    ]
+    .join("\n");
+    std::fs::write(&bars, script).unwrap();
+    let bars = bars.to_str().unwrap();
+    let list = [vec!["rm".to_owned()]];
+    let word = mimir_judge::bar::to_word(&list).expect("a word");
+    assert!(word.starts_with(mimir_judge::bar::WORD_START));
+    let shell = Path::new("/bin/sh");
+    for variables in [&PANE[..], &[][..]] {
+        let with = ["/bin/sh", bars, "check", word.as_str()];
+        let (code, said) = wrapped_in(&holds, shell, variables, &with);
+        assert_eq!(code, Some(0));
+        assert!(
+            said.contains("\"permissionDecision\":\"deny\"") && said.contains(&word),
+            "{said:?}"
+        );
+        let (code, said) = wrapped_in(&holds, shell, variables, &["/bin/sh", bars, "check"]);
+        assert_eq!(code, Some(0));
+        assert_eq!(said, "", "no decision stays none");
+    }
+    // And the command a setup writes has that word behind the checker.
+    let program = Path::new("/home/dev/.local/bin/mimir-hook");
+    let command = mimir_core::claude_hooks::check_command_with(program, Some(&list)).unwrap();
+    assert!(mimir_core::claude_hooks::holds(&command));
+    assert!(command.contains(&word), "{command}");
 }
 
 // The shell of an entry that holds (`docs/SPEC.md`, "Mimir fragt im eigenen

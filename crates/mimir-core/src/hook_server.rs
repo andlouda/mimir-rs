@@ -344,6 +344,16 @@ impl Checker {
         self.judge_as(call, profile, false).await
     }
 
+    /// Whether this pane has room for one more judgement right now: a held
+    /// call is judged like a check and counts like one (finding L3 of the
+    /// review of `w-ask`: holding went past the rate of the checks).
+    pub(crate) fn takes_one(&self, pane: Option<PaneId>) -> bool {
+        self.rate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(pane, std::time::Instant::now())
+    }
+
     /// The verdict on a call that is held, and whether its question is kept
     /// for the user, so that no AI client may say yes to it
     /// ([`guard::held_on`]). On a host that decides only its bar list the

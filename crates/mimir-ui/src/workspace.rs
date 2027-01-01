@@ -1178,6 +1178,11 @@ pub struct Workspace {
     /// How many of the offered words the user kept for "commands that
     /// begin so", for the question that stands (by its id).
     question_words: Option<(u64, usize)>,
+    /// The question that stood at the front of the bar when the questions
+    /// last changed, by its id. Another one that takes the front rests anew
+    /// (`access`, `rest_new_front`): a key held down for the one before it
+    /// answers nothing.
+    question_front: Option<u64>,
     /// The question the bar was drawn with last, by its id: the one the
     /// keys answer.
     question_drawn: std::cell::Cell<Option<u64>>,
@@ -1490,6 +1495,7 @@ impl Workspace {
             questions: VecDeque::new(),
             question_clock: None,
             question_words: None,
+            question_front: None,
             question_drawn: std::cell::Cell::new(None),
             tmux_offers: Vec::new(),
             key_picker: None,

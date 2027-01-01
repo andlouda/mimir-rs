@@ -81,9 +81,10 @@
 //!   of Mimir** ([`super::hold`]; `docs/SPEC.md`, "Mimir fragt im eigenen
 //!   Fenster: halten statt fragen"): every `ask` of the lines above is put to
 //!   the Mimir of the pane instead, which asks its user in its own window,
-//!   and the run waits for that answer, minutes if it has to. A yes is no
-//!   decision, everything else a denial. Outside of a pane, and for an entry
-//!   that does not hold, nothing of the above changes.
+//!   and the run waits for that answer, minutes if it has to. A yes is the
+//!   one "allow", everything else a denial. Outside of a pane, for an entry
+//!   that does not hold, and where the Mimir above is not proven (tmux),
+//!   nothing of the above changes.
 //!
 //! # Only bar
 //!
@@ -173,7 +174,11 @@ static FIRST: OnceLock<Verdict> = OnceLock::new();
 /// The call as it was read, with where it runs, and the mode of its agent:
 /// what is put to the Mimir of the pane where the call is held
 /// ([`super::hold`]).
-static WANTED: OnceLock<(Call, Option<&'static str>)> = OnceLock::new();
+static WANTED: OnceLock<(Call, Option<&'static str>, Vec<String>)> = OnceLock::new();
+/// The process that listened at the socket of the pane when the check was
+/// asked there, as the kernel named it: only that one can be proven to be
+/// the Mimir of the pane ([`super::answerer::proven_above`]).
+static NAMED_LISTENER: OnceLock<u32> = OnceLock::new();
 /// The strictest of what was heard so far, from whoever was asked: it
 /// counts where the run comes to its deadline before everybody answered.
 static SO_FAR: Mutex<Option<Verdict>> = Mutex::new(None);
@@ -303,9 +308,24 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
         match held(&verdict, &seams) {
             None => {}
             Some(Held::Yes) => {
-                word = Some(call::held_allow());
-                // For the Mimir of the pane: this program asks nothing.
-                verdict = Verdict::NONE;
+                // A denial that was found while the call was held wins over
+                // the yes: the judge may have needed longer than the three
+                // seconds, and another Mimir may have answered late (finding
+                // L1 of the review of `w-ask`).
+                let late = [OWN.get().copied(), FIRST.get().copied()]
+                    .into_iter()
+                    .flatten()
+                    .chain(SO_FAR.lock().ok().and_then(|so_far| *so_far))
+                    .find(|found| found.decision == Decision::Deny);
+                match late {
+                    Some(denied) => verdict = denied,
+                    None => {
+                        word = Some(call::held_allow());
+                        // For the Mimir of the pane: this program asks
+                        // nothing.
+                        verdict = Verdict::NONE;
+                    }
+                }
             }
             Some(Held::No(why)) => {
                 word = Some(call::held_denial(why));
@@ -331,17 +351,26 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
 /// for a line, cannot be put to anybody: that is a no.
 fn held(verdict: &Verdict, seams: &Seams) -> Option<Held> {
     let (mark, named) = super::hold::pane()?;
-    let Some((call, mode)) = WANTED.get() else {
+    // Held only where the listener the check was asked of is proven to be
+    // the Mimir above this program. Anywhere else (a session of tmux, a
+    // Mimir that did not answer) the question goes to Claude Code as it did
+    // before there was holding: no yes of an unproven listener may become
+    // "allow" (finding H1 of the review of `w-ask`).
+    let (places, unseen) = places(seams);
+    let (others, not_asked) = other_sockets(Some(named.as_path()), &places);
+    // A place that could not be looked at may hold a listener nobody saw.
+    let listener = NAMED_LISTENER
+        .get()
+        .copied()
+        .filter(|_| unseen.is_none() && not_asked.is_none());
+    let proven = super::answerer::proven_above(&named, listener, &places, &others)?;
+    let Some((call, mode, more)) = WANTED.get() else {
         return Some(Held::No("check_failed"));
     };
     let id = CALL_ID.get().map(String::as_str);
-    let Some(line) = call.hold_line(&mark, *mode, verdict.rule, id) else {
+    let Some(line) = call.hold_line(&mark, *mode, verdict.rule, id, more) else {
         return Some(Held::No("too_long"));
     };
-    // Who else listens where Mimir's sockets lie, for the look at who
-    // answers.
-    let (places, _) = places(seams);
-    let (others, _) = other_sockets(Some(named.as_path()), &places);
     let mut times = super::hold::Times::default();
     if let Some(patience) = seams.hold_patience {
         times.patience = patience;
@@ -349,7 +378,7 @@ fn held(verdict: &Verdict, seams: &Seams) -> Option<Held> {
     if let Some(unreached) = seams.hold_unreached {
         times.unreached = unreached;
     }
-    Some(super::hold::put(&named, &line, &places, &others, &times))
+    Some(super::hold::put(&named, &line, proven, &times))
 }
 
 /// The work of one run.
@@ -423,9 +452,16 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
         .judged_by(program.as_deref().and_then(Path::to_str));
     // Kept for a question that is held: the call as it is judged, and the
     // mode of its agent, which only the Mimir of the pane hears.
+    // With the names of the fields of the call that are neither judged nor
+    // shown: a yes would cover them unseen (finding M3).
+    let more = event
+        .get("tool_input")
+        .map(|input| call::unshown_fields(tool, input))
+        .unwrap_or_default();
     let _ = WANTED.set((
         call.clone(),
         call::permission_mode(event.get(call::PERMISSION_MODE)),
+        more,
     ));
     // The first look once more, now that the home is known: the
     // directory the call runs in may be a protected one in it.
@@ -542,6 +578,9 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
         match answers.recv_timeout(next.saturating_duration_since(now)) {
             Ok(Answer::Named(verdict, listener)) => {
                 waiting.named = false;
+                if let Some(listener) = listener {
+                    let _ = NAMED_LISTENER.set(listener);
+                }
                 if follows_auto
                     && verdict == Verdict::AUTO
                     && call::auto_leaves_out(&call, &[], &own)

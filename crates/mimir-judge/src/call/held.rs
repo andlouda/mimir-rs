@@ -240,6 +240,11 @@ pub fn kept_for_the_user(call: &Call, own: &[Vec<String>], verdict: &Verdict) ->
             | HardLimit::Unfinished
             | HardLimit::Unread => true,
             HardLimit::Danger(danger) => KEPT_RULES.contains(&danger.word()),
+            // OWNER'S DECISION PENDING (finding M4 of the review of `w-ask`,
+            // `docs/BLOCKED.md`): the other limits, and code nobody can
+            // read (`sudo`, `curl … | sh`), are an AI client's to allow
+            // although they can reach the fixed core. Left as it is until
+            // he says.
             _ => false,
         })
 }
@@ -251,12 +256,74 @@ pub fn held_reason(why: &str) -> String {
     )
 }
 
+/// The member of [`HOLD`] that names the fields of the call that are neither
+/// judged nor shown ([`unshown_fields`]).
+pub const MORE: &str = "more";
+/// The most names [`unshown_fields`] gives; the last one is [`OTHER_FIELDS`]
+/// where there were more.
+pub const MAX_MORE: usize = 16;
+/// The most bytes of a name of a field that is said as it is.
+pub const MAX_FIELD_NAME: usize = 64;
+/// What stands for names that are not said: too many, too long, or of other
+/// characters than letters, digits and `_`.
+pub const OTHER_FIELDS: &str = "other";
+/// Fields of a call that change nothing it does: how Claude Code describes
+/// it to its user, and how long it may take.
+pub const FIELDS_OF_NO_EFFECT: [&str; 2] = ["description", "timeout"];
+
+/// Whether `name` is said as the name of a field ([`MORE`]): letters, digits
+/// and `_`, at most [`MAX_FIELD_NAME`] bytes.
+pub fn is_field_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_FIELD_NAME
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// The names of the fields of a call that a yes would cover and that the
+/// window cannot show (finding M3 of the review of `w-ask`): every member of
+/// the input of the tool that is not a judged field read as text, and not
+/// one of [`FIELDS_OF_NO_EFFECT`]. For Bash that is `run_in_background` or
+/// `dangerouslyDisableSandbox`; for Write and Edit the text that is written.
+///
+/// Names only, never a value: sorted, at most [`MAX_MORE`], and
+/// [`OTHER_FIELDS`] for what is not said. An input that is no object is
+/// [`OTHER_FIELDS`] alone. A call with such fields is kept for the user.
+pub fn unshown_fields(tool: &str, input: &Value) -> Vec<String> {
+    let Some(members) = input.as_object() else {
+        return vec![OTHER_FIELDS.to_owned()];
+    };
+    let judged = super::judged_fields(tool).unwrap_or(&[]);
+    let mut names: Vec<String> = Vec::new();
+    let mut other = false;
+    for (name, value) in members {
+        if FIELDS_OF_NO_EFFECT.contains(&name.as_str()) {
+            continue;
+        }
+        if judged.contains(&name.as_str()) && value.is_string() {
+            continue;
+        }
+        if is_field_name(name) && name != OTHER_FIELDS && names.len() < MAX_MORE - 1 {
+            names.push(name.clone());
+        } else {
+            other = true;
+        }
+    }
+    names.sort();
+    if other {
+        names.push(OTHER_FIELDS.to_owned());
+    }
+    names
+}
+
 impl Call {
     /// The line by which the hook has this call held, with its line break:
     /// the line of its check in the newest form ([`Call::check_line`],
     /// [`Call::moded_check_line`]) with the member [`HOLD`] beside it. `rule`
-    /// is the word of the question, `id` what Claude Code calls the call.
-    /// `None` if the call is too large for a line.
+    /// is the word of the question, `id` what Claude Code calls the call,
+    /// `more` the names of [`unshown_fields`]. `None` if the call is too
+    /// large for a line.
     ///
     /// A core that does not hold yet reads it as a check it cannot read and
     /// answers `ask unreadable`, which is no yes.
@@ -266,6 +333,7 @@ impl Call {
         mode: Option<&'static str>,
         rule: &str,
         id: Option<&str>,
+        more: &[String],
     ) -> Option<Vec<u8>> {
         let base = match mode {
             Some(mode) => self.moded_check_line(Some(mark), mode),
@@ -279,6 +347,21 @@ impl Call {
         hold.insert("rule".to_owned(), Value::from(known_rule(rule)));
         if let Some(id) = id.filter(|id| is_call_id(id)) {
             hold.insert("id".to_owned(), Value::from(id));
+        }
+        if !more.is_empty() {
+            // A name that may not be said is said as "other": the call is
+            // kept for the user either way.
+            let mut names: Vec<&str> = more
+                .iter()
+                .take(MAX_MORE)
+                .map(|name| match is_field_name(name) {
+                    true => name.as_str(),
+                    false => OTHER_FIELDS,
+                })
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            hold.insert(MORE.to_owned(), Value::from(names));
         }
         line.insert(HOLD.to_owned(), Value::Object(hold));
         let mut bytes = serde_json::to_vec(&Value::Object(line)).ok()?;

@@ -25,8 +25,12 @@
 //!   nobody takes the connection, or it ends without an answer. Tried again
 //!   every second for that long, counted anew after each connection that was
 //!   made, and never beyond the whole patience.
-//! - **Who answered** is held against what a real Mimir passes
-//!   ([`super::answerer::may_lift`]) before a yes counts. A no needs no proof.
+//! - **Nothing is held for a listener that is not proven** to be the Mimir
+//!   above this program ([`super::answerer::proven_above`]): then the hook
+//!   asks as before there was holding. A yes counts from that very process
+//!   alone. A no needs no proof.
+//! - **The checker ends with its hook** ([`is_abandoned`]): once nobody
+//!   reads its output any more it lets go of the question.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -88,19 +92,42 @@ enum Said {
     Late,
     /// The connection ended without a word, or could not be used.
     Gone,
+    /// Nobody reads the output of this program any more.
+    Abandoned,
+}
+
+/// Whether nobody reads the standard output of this program any more: the
+/// shell around the checker reads it through a pipe, and a pipe whose other
+/// end is closed says so (finding M6 of the review of `w-ask`: `timeout`
+/// puts the checker into a process group of its own, so that whoever ends
+/// the shell does not end the checker, and its question stood on in the
+/// window for minutes). Then this program ends, its connection with it, and
+/// the core takes the question away.
+///
+/// To probe: that Claude Code, ending a hook, ends the shell in a way that
+/// closes that end.
+fn is_abandoned() -> bool {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    let out = std::io::stdout();
+    let mut looked = [PollFd::new(&out, PollFlags::empty())];
+    let at_once = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    match poll(&mut looked, Some(&at_once)) {
+        Ok(_) => looked[0]
+            .revents()
+            .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL),
+        Err(_) => false,
+    }
 }
 
 /// Puts the question in `line` ([`mimir_judge::call::Call::hold_line`]) to
-/// the Mimir at `named` and waits for its answer. `places` and `others` are
-/// where Mimir's sockets lie and who else listens there, for the look at who
-/// answered.
-pub(super) fn put(
-    named: &Path,
-    line: &[u8],
-    places: &[PathBuf],
-    others: &[PathBuf],
-    times: &Times,
-) -> Held {
+/// the Mimir at `named` and waits for its answer. `proven`: the process that
+/// was proven to be the Mimir above this program
+/// ([`super::answerer::proven_above`]); a yes counts only from that very
+/// process, as the kernel names it for the connection the answer comes over.
+pub(super) fn put(named: &Path, line: &[u8], proven: u32, times: &Times) -> Held {
     let end = Instant::now() + times.patience;
     let mut tries_until = (Instant::now() + times.unreached).min(end);
     loop {
@@ -110,13 +137,15 @@ pub(super) fn put(
             let listener = super::answerer::listener_of(&stream);
             match asked(stream, line, end) {
                 Said::Answer(Held::Yes) => {
-                    let proven = super::answerer::may_lift(named, listener, places, others);
-                    return if proven {
+                    return if listener == Some(proven) {
                         Held::Yes
                     } else {
                         Held::No("unproven")
                     };
                 }
+                // Nobody reads what this program says any more: Claude Code
+                // ended the hook. It ends with it.
+                Said::Abandoned => return Held::No("gone"),
                 Said::Answer(no) => return no,
                 Said::Other => return Held::No("mimir_unreadable"),
                 Said::Late => return Held::No("time"),
@@ -142,9 +171,11 @@ fn asked(mut stream: UnixStream, line: &[u8], end: Instant) -> Said {
     let mut answer = Vec::new();
     let mut part = [0_u8; MAX_ANSWER];
     loop {
+        // In steps of a second: between them it looks whether anybody still
+        // reads what it will say.
         let left = end
             .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1));
+            .clamp(Duration::from_millis(1), PAUSE);
         if stream.set_read_timeout(Some(left)).is_err() {
             return Said::Gone;
         }
@@ -166,6 +197,9 @@ fn asked(mut stream: UnixStream, line: &[u8], end: Instant) -> Said {
             {
                 if Instant::now() >= end {
                     return Said::Late;
+                }
+                if is_abandoned() {
+                    return Said::Abandoned;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}

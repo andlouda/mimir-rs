@@ -450,8 +450,26 @@ pub fn check_prefix() -> String {
 /// Where that shell cannot be made from the one that asks, it is the one
 /// that asks: never one that holds with the deadline of one that asks.
 pub fn todays_check_prefix() -> String {
+    if !HOSTS_HOLD {
+        return check_prefix();
+    }
     crate::guard::hold_check_prefix(&check_name()).unwrap_or_else(check_prefix)
 }
+
+/// **The owner's decision, open** (`docs/SPEC.md`, "Wer am Socket antwortet",
+/// point 4; `docs/BLOCKED.md`; finding H2 of the review of `w-ask`): whether
+/// the checking hooks on SSH hosts hold their questions.
+///
+/// `false`: the entry of a host is, word for word, the one of before there
+/// was holding. Its hook asks in the terminal, under the Enter rule, and no
+/// host has to be set up anew. On a host nothing proves to the checker that
+/// the process at the forwarded socket is the way to Mimir: any process of
+/// that user can put its own socket there, and a yes from it would become
+/// "allow". The scripts hold nothing either; what they were in the draft is
+/// in the history of this branch (`49ba5de8`).
+///
+/// This is the one place that says it.
+pub const HOSTS_HOLD: bool = false;
 
 /// What the checking hook on a host started with until 22 December 2026:
 /// the checker straight behind `exec`, so that a checker that did not start
@@ -2155,8 +2173,10 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, slot: OwnedSema
                 core: &shared.link,
                 patience: hook_server::hold::PATIENCE,
             };
-            let held =
-                hook_server::hold::serve(&line, &mut stream, find_pane, &serving, &mut places)
+            // Only where the hooks of hosts hold at all ([`HOSTS_HOLD`]): else
+            // such a line is a check nobody can read, as on every day before.
+            let held = HOSTS_HOLD
+                && hook_server::hold::serve(&line, &mut stream, find_pane, &serving, &mut places)
                     .await;
             if held {
                 return;
@@ -2749,10 +2769,10 @@ mod tests {
     fn the_checking_command_is_fixed_words_with_the_bounds_and_never_allow() {
         for (checker, run) in [(python(), " -I -c '"), (perl(), " -e '")] {
             let command = check_command(&checker, HostAgents::Personal, DIRECTORY).unwrap();
-            // Behind the shell of an entry that holds, since 1 January 2027
-            // (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten statt
-            // fragen"); until then behind the one that asks.
-            assert_ne!(todays_check_prefix(), check_prefix());
+            // Behind the shell that asks, while the hooks of hosts do not
+            // hold ([`HOSTS_HOLD`]; `docs/SPEC.md`, "Wer am Socket
+            // antwortet"): the entry of before, word for word.
+            assert_eq!(todays_check_prefix() != check_prefix(), HOSTS_HOLD);
             assert!(command.starts_with(&todays_check_prefix()), "{command}");
             assert!(
                 command.starts_with(&format!(
@@ -3095,24 +3115,29 @@ mod tests {
         // sixth review).
         assert_ne!(trusting, check_prefix());
         let trusting = format!("{trusting}{rest}");
-        for (command, timeout) in [
+        let mut rows = vec![
             (trusting, json!(15)),
             (inheriting, json!(15)),
             // Written before the deadline came, with the timeout of then.
             (previous.clone(), json!(10)),
             (previous, json!(15)),
-            (asking.clone(), json!(15)),
-            (asking, json!(600)),
             // Today's command with a timeout Claude Code would kill the
-            // shell at before the checker's deadline has ended it: also the
-            // timeout of an entry that asks, which an entry that holds
-            // outlasts by minutes.
+            // shell at before the checker's deadline has ended it.
             (today.clone(), json!(10)),
             (today.clone(), json!(5)),
-            (today.clone(), json!(15)),
-            (today.clone(), json!(crate::guard::HOLD_HOOK_TIMEOUT - 1)),
             (today.clone(), json!("15")),
-        ] {
+        ];
+        if HOSTS_HOLD {
+            // Then the entry that asks is one of before, and the timeout of
+            // one is too short for an entry that holds.
+            rows.push((asking.clone(), json!(15)));
+            rows.push((asking, json!(600)));
+            rows.push((today.clone(), json!(15)));
+            rows.push((today.clone(), json!(crate::guard::HOLD_HOOK_TIMEOUT - 1)));
+        } else {
+            assert_eq!(asking, today);
+        }
+        for (command, timeout) in rows {
             let handler = json!({"type": "command", "command": command, "timeout": timeout});
             assert!(is_mimirs_check(&handler));
             let hooks = json!({"PreToolUse": [{
@@ -3142,7 +3167,14 @@ mod tests {
                 .collect();
             assert_eq!(checking.len(), 1, "{written}");
             assert_eq!(checking[0]["command"], today.as_str());
-            assert_eq!(checking[0]["timeout"], crate::guard::HOLD_HOOK_TIMEOUT);
+            assert_eq!(
+                checking[0]["timeout"],
+                claude_hooks::checker_timeout(&today)
+            );
+            assert_eq!(
+                claude_hooks::checker_timeout(&today) == crate::guard::HOOK_TIMEOUT,
+                !HOSTS_HOLD
+            );
         }
         // No timeout is Claude Code's default of 600 seconds.
         let hooks = json!({"PreToolUse": [{

@@ -1592,7 +1592,7 @@ fn new_pane_name() -> Value {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 52] {
+fn samples() -> [Tool; 53] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {

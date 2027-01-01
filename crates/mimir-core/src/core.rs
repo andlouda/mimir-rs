@@ -4638,8 +4638,20 @@ impl State {
                 } else {
                     held_calls::Source::User
                 };
-                let outcome = self.answer_held(question, named_pane, yes, source);
-                let _ = reply.send(Response::HeldAnswered { outcome });
+                let (outcome, written) = self.answer_held(question, named_pane, yes, source);
+                match written {
+                    // "Answered" is said once the entry of the answer is in
+                    // the log, and not in the core's own turn.
+                    Some(written) => {
+                        tokio::spawn(async move {
+                            let outcome = held_calls::written_outcome(written).await;
+                            let _ = reply.send(Response::HeldAnswered { outcome });
+                        });
+                    }
+                    None => {
+                        let _ = reply.send(Response::HeldAnswered { outcome });
+                    }
+                }
                 return;
             }
             Request::TmuxOffer { pane } => {

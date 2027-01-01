@@ -120,6 +120,11 @@ pub struct HoldLine {
     pub rule: &'static str,
     /// What Claude Code calls the call, where the hook knew it.
     pub id: Option<String>,
+    /// The names of the fields of the call that are neither judged nor
+    /// shown, as the hook says them ([`mimir_judge::call::unshown_fields`]).
+    /// A call with one is kept for the user: nobody else says yes to what
+    /// the window cannot show.
+    pub more: Vec<String>,
 }
 
 /// What a line on the socket of the hooks is, for a call that is held.
@@ -165,6 +170,22 @@ pub fn read_hold_line(line: &[u8]) -> HoldRead {
         Some(Value::String(id)) if is_call_id(&id) => Some(id),
         Some(_) => return HoldRead::Unreadable,
     };
+    let more = match hold.remove(mimir_judge::call::MORE) {
+        None => Vec::new(),
+        Some(Value::Array(names)) if names.len() <= mimir_judge::call::MAX_MORE => {
+            let mut read = Vec::with_capacity(names.len());
+            for name in names {
+                match name {
+                    Value::String(name) if mimir_judge::call::is_field_name(&name) => {
+                        read.push(name);
+                    }
+                    _ => return HoldRead::Unreadable,
+                }
+            }
+            read
+        }
+        Some(_) => return HoldRead::Unreadable,
+    };
     if !hold.is_empty() {
         return HoldRead::Unreadable;
     }
@@ -179,6 +200,7 @@ pub fn read_hold_line(line: &[u8]) -> HoldRead {
             mode,
             rule,
             id,
+            more,
         })),
         CheckLine::NotACheck | CheckLine::Unreadable(_) => HoldRead::Unreadable,
     }

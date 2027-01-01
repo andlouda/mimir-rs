@@ -35,6 +35,7 @@ use mimir_proto::control::RefusalCode;
 use mimir_proto::PaneId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::{record, record_check, Checker, Found, WRITE_PATIENCE};
@@ -128,6 +129,11 @@ where
         refuse(stream, log, None, profile, code, "no_pane").await;
         return true;
     };
+    // A held call is judged like a check, and counts like one.
+    if !checker.takes_one(Some(pane)) {
+        refuse(stream, log, Some(pane), profile, RefusalCode::Busy, "busy").await;
+        return true;
+    }
     // The core's own verdict on the call: what it denies is never put to
     // anybody.
     let (usual, kept) = checker.judge_held(hold.call.clone(), profile).await;
@@ -156,7 +162,9 @@ where
     // `kept`: the question is of the fixed core, or the call was not judged.
     // No AI client says yes to it; the core's own verdict says so, never
     // the line of the hook.
-    let put = Put::of(&hold.call, pane, rule, kept, patience);
+    // Nor to a call the window cannot show whole: its text cut, or fields
+    // beside it that nobody sees ([`Put::of`], [`Put::with_more`]).
+    let put = Put::of(&hold.call, pane, rule, kept, patience).with_more(hold.more);
     let waiting = match core.hold(put).await {
         Ok(waiting) => waiting,
         Err(why) => {
@@ -171,13 +179,22 @@ where
     };
     // From here on the connection only waits: it takes no place.
     drop(places.take());
-    let ended = wait(stream, checker, *core, waiting, patience).await;
+    let Waiting {
+        question,
+        answer,
+        written,
+    } = waiting;
+    let ended = wait(stream, checker, *core, question, answer, patience).await;
     // No yes without its entry.
     let logged = record(log, ended.word(), Some(pane), None, profile).await;
     let held = match ended.held() {
         Held::Yes if !logged => Held::No("not_logged"),
         held => held,
     };
+    // Whoever answered hears "answered" only now, and only with the entry
+    // (finding L2 of the review of `w-ask`). For an end without an answer
+    // nobody listens.
+    let _ = written.send(logged);
     say(stream, held).await;
     true
 }
@@ -189,13 +206,10 @@ async fn wait<H: Holds>(
     stream: &mut UnixStream,
     checker: &Checker,
     core: &H,
-    waiting: Waiting,
+    question: u64,
+    mut answer: oneshot::Receiver<Ended>,
     patience: Duration,
 ) -> Ended {
-    let Waiting {
-        question,
-        mut answer,
-    } = waiting;
     let time = tokio::time::sleep(patience);
     tokio::pin!(time);
     let gone = hook_gone(stream);
@@ -203,6 +217,11 @@ async fn wait<H: Holds>(
     let mut look = tokio::time::interval(VAULT_LOOK);
     let why = loop {
         tokio::select! {
+            // In this order: an answer that is there counts before the time
+            // that ran out in the same moment (finding L2 of the review of
+            // `w-ask`: whoever answered heard "answered", and the hook
+            // "time").
+            biased;
             // The core let go of the question without a word: it ended.
             ended = &mut answer => {
                 return ended.unwrap_or(Ended::Without(Unanswered::CoreGone));
@@ -217,7 +236,13 @@ async fn wait<H: Holds>(
         }
     };
     core.over(question, why).await;
-    Ended::Without(why)
+    // An answer the core took before it heard that: it stands. One it takes
+    // after this look finds nobody who writes its entry, and whoever gave it
+    // hears that it did not count (`held_calls::written_outcome`).
+    match answer.try_recv() {
+        Ok(ended) => ended,
+        Err(_) => Ended::Without(why),
+    }
 }
 
 /// Back when the hook has closed its connection, or it broke. The hook says

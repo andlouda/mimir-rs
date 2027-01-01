@@ -30,6 +30,8 @@ fn held(question: u64, pane: u64, what: &str, only_user: bool) -> HeldCall {
         rule: "rm".to_owned(),
         only_user,
         left_ms: 120_000,
+        directory: Some(Said::new("/home/dev/project".to_owned())),
+        more: Vec::new(),
     }
 }
 

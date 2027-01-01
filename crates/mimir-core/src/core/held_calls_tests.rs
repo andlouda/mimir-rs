@@ -259,3 +259,51 @@ fn the_window_is_told_each_call_with_its_number_and_its_time() {
     let late = book.told(now + Duration::from_secs(1000));
     assert_eq!(late[0].left_ms, 0);
 }
+
+/// The production change this fails for: the window not being told where a
+/// call runs and which of its fields nobody sees, or a client saying yes to
+/// a call with such fields (finding M3 of the review of `w-ask`).
+#[tokio::test]
+async fn the_window_is_told_everything_a_yes_covers() {
+    let mut book = HeldCalls::default();
+    let now = Instant::now();
+    let call = bash("rm -rf build").in_directory(Some("/home/dev/project"));
+    let more = vec!["run_in_background".to_owned()];
+    let put = Put::of(&call, PaneId(3), "rm", false, PATIENCE).with_more(more.clone());
+    let waiting = book.put(put, now).unwrap();
+    let told = book.told(now);
+    assert_eq!(
+        told[0].directory.as_ref().map(Said::as_str),
+        Some("/home/dev/project")
+    );
+    assert_eq!(told[0].more, more);
+    assert!(told[0].only_user);
+    let yes = answered(&mut book, waiting.question, None, true, client(4));
+    assert_eq!(yes, HeldOutcome::OnlyUser);
+}
+
+/// The production change this fails for: an answer that counts coming
+/// without the place where its entry in the log is heard, or one that does
+/// not count coming with it (finding L2 of the review of `w-ask`).
+#[tokio::test]
+async fn only_an_answer_that_counts_waits_for_its_entry() {
+    let mut book = HeldCalls::default();
+    let waiting = book.put(put(3, false), Instant::now()).unwrap();
+    let (own, none) = answered_heard(&mut book, waiting.question, None, true, client(3));
+    assert_eq!(own, HeldOutcome::OwnCall);
+    assert!(none.is_none());
+    let (said, written) = answered_heard(&mut book, waiting.question, None, true, Source::User);
+    assert_eq!(said, HeldOutcome::Answered);
+    // The hook server writes the entry and says so.
+    waiting.written.send(true).unwrap();
+    assert_eq!(written_outcome(written.unwrap()).await, HeldOutcome::Answered);
+
+    // One whose hook server is gone without a word did not count.
+    let waiting = book.put(put(3, false), Instant::now()).unwrap();
+    let (_, written) = answered_heard(&mut book, waiting.question, None, true, Source::User);
+    drop(waiting);
+    assert_eq!(
+        written_outcome(written.unwrap()).await,
+        HeldOutcome::NotWritten
+    );
+}

@@ -14,7 +14,8 @@ mod held;
 mod judging;
 
 pub use held::{
-    held_allow, held_denial, held_reason, kept_for_the_user, Held, HELD_ALLOWED, HELD_WHYS, HOLD,
+    held_allow, held_denial, held_reason, is_field_name, kept_for_the_user, unshown_fields, Held,
+    FIELDS_OF_NO_EFFECT, HELD_ALLOWED, HELD_WHYS, HOLD, MAX_FIELD_NAME, MAX_MORE, MORE, OTHER_FIELDS,
     HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS, HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE,
     KEPT_RULES,
 };

@@ -23,7 +23,7 @@ fn bash(command: &str) -> Call {
 fn the_hold_line_is_the_check_line_with_the_question_beside_it() {
     let call = bash("rm -rf build").in_directory(Some("/home/dev/project"));
     let line = call
-        .hold_line(MARK, Some("default"), "rm", Some("toolu_01ABC"))
+        .hold_line(MARK, Some("default"), "rm", Some("toolu_01ABC"), &[])
         .expect("a line");
     assert_eq!(line.last(), Some(&b'\n'));
     let mut read: Value = serde_json::from_slice(&line).unwrap();
@@ -35,7 +35,7 @@ fn the_hold_line_is_the_check_line_with_the_question_beside_it() {
     // Without a mode it is the placed line; an id that is none is left out,
     // and a word that is no rule is `unreadable`.
     let line = call
-        .hold_line(MARK, None, "bogus", Some("not an id"))
+        .hold_line(MARK, None, "bogus", Some("not an id"), &[])
         .expect("a line");
     let mut read: Value = serde_json::from_slice(&line).unwrap();
     let hold = read.as_object_mut().unwrap().remove(HOLD).unwrap();
@@ -44,12 +44,62 @@ fn the_hold_line_is_the_check_line_with_the_question_beside_it() {
     assert_eq!(read, check);
 }
 
+/// The production change this fails for: a field of a call that a yes would
+/// cover and the window cannot show not being named (finding M3 of the
+/// review of `w-ask`: `dangerouslyDisableSandbox`, the text of a Write), a
+/// value of one leaving the hook, or a name an agent chose being said as it
+/// is.
+#[test]
+fn the_fields_nobody_sees_are_named_and_never_said() {
+    use mimir_judge::call::{unshown_fields, MAX_MORE, MORE, OTHER_FIELDS};
+    let input = json!({
+        "command": "ls",
+        "description": "Lists",
+        "timeout": 5,
+        "run_in_background": true,
+        "dangerouslyDisableSandbox": true,
+    });
+    assert_eq!(
+        unshown_fields("Bash", &input),
+        ["dangerouslyDisableSandbox", "run_in_background"]
+    );
+    assert!(unshown_fields("Bash", &json!({"command": "ls", "timeout": 1})).is_empty());
+    // A judged field that is no text is not shown either.
+    assert_eq!(unshown_fields("Bash", &json!({"command": 7})), ["command"]);
+    assert_eq!(
+        unshown_fields("Write", &json!({"file_path": "/a", "content": "SECRET"})),
+        ["content"]
+    );
+    // Names that are not said, and more of them than are said.
+    assert_eq!(
+        unshown_fields("Bash", &json!({"command": "ls", "a b\n": 1, "other": 2})),
+        [OTHER_FIELDS]
+    );
+    assert_eq!(unshown_fields("Bash", &json!("ls")), [OTHER_FIELDS]);
+    let mut many = serde_json::Map::new();
+    for number in 0..40 {
+        many.insert(format!("field_{number:02}"), json!(1));
+    }
+    let names = unshown_fields("Bash", &Value::Object(many));
+    assert_eq!(names.len(), MAX_MORE);
+    assert_eq!(names.last().map(String::as_str), Some(OTHER_FIELDS));
+
+    // In the line: names only, and one that may not be said is "other".
+    let more = vec!["run_in_background".to_owned(), "x y".to_owned()];
+    let line = bash("ls")
+        .hold_line(MARK, None, "rm", None, &more)
+        .expect("a line");
+    let read: Value = serde_json::from_slice(&line).unwrap();
+    assert_eq!(read[HOLD][MORE], json!(["other", "run_in_background"]));
+    assert!(!String::from_utf8_lossy(&line).contains("SECRET"));
+}
+
 /// The production change this fails for: a call too large for a line being
 /// sent cut, or not at all being "a line".
 #[test]
 fn a_call_too_large_for_a_line_has_no_hold_line() {
     let call = bash(&"x".repeat(MAX_CHECK_LINE));
-    assert_eq!(call.hold_line(MARK, None, "rm", None), None);
+    assert_eq!(call.hold_line(MARK, None, "rm", None, &[]), None);
 }
 
 /// The production change this fails for: anything but the one word `yes`

@@ -32,6 +32,8 @@ struct Core {
     overs: Mutex<Vec<(u64, Unanswered)>>,
     /// Where the test ends a question that stands.
     standing: Mutex<Option<oneshot::Sender<Ended>>>,
+    /// Where whoever answered hears whether the entry is in the log.
+    written: Mutex<Option<oneshot::Receiver<bool>>>,
 }
 
 impl Holds for Core {
@@ -49,9 +51,12 @@ impl Holds for Core {
                 }
                 None => *self.standing.lock().unwrap() = Some(answer),
             }
+            let (written, is_written) = oneshot::channel();
+            *self.written.lock().unwrap() = Some(is_written);
             Ok(Waiting {
                 question: 7,
                 answer: heard,
+                written,
             })
         })
     }
@@ -75,7 +80,7 @@ fn bash(command: &str) -> Call {
 /// The line the hook sends for a command it holds, without its line break.
 fn hold_line(command: &str, rule: &str) -> Vec<u8> {
     let mut line = bash(command)
-        .hold_line(MARK, Some("default"), rule, Some("toolu_01ABC"))
+        .hold_line(MARK, Some("default"), rule, Some("toolu_01ABC"), &[])
         .expect("a line");
     line.pop();
     line
@@ -390,6 +395,115 @@ async fn everything_but_the_fixed_core_is_for_clients() {
     let line = hold_line("rm -rf build", "rm");
     serve_line(&core, &blind, &line, pane(), LONG).await;
     assert!(core.puts.lock().unwrap()[0].2);
+}
+
+/// The production change this fails for: whoever answered hearing
+/// "answered" before the entry of the answer is in the log, or with an
+/// entry that could not be written (finding L2 of the review of `w-ask`).
+#[tokio::test]
+async fn whoever_answered_hears_it_with_the_entry_and_not_before() {
+    use crate::core::held_calls::written_outcome;
+    use mimir_proto::HeldOutcome;
+    let core = Core {
+        ends: Some(Ended::Yes(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let line = hold_line("rm -rf build", "rm");
+    let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert_eq!(served.said, "yes\n");
+    assert_eq!(served.logged.last().unwrap(), "hook_held_yes_user");
+    let written = core.written.lock().unwrap().take().unwrap();
+    assert_eq!(written_outcome(written).await, HeldOutcome::Answered);
+
+    // A hook server that let go of the question without writing: the answer
+    // did not count.
+    let (gone, written) = oneshot::channel::<bool>();
+    drop(gone);
+    assert_eq!(written_outcome(written).await, HeldOutcome::NotWritten);
+    let (unwritten, written) = oneshot::channel();
+    unwritten.send(false).unwrap();
+    assert_eq!(written_outcome(written).await, HeldOutcome::NotWritten);
+}
+
+/// The production change this fails for: an answer that is there when the
+/// time runs out in the same moment being logged and told as "time".
+#[tokio::test]
+async fn an_answer_that_is_there_counts_before_the_time() {
+    let core = Core {
+        ends: Some(Ended::Yes(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let line = hold_line("rm -rf build", "rm");
+    for _ in 0..10 {
+        let served = serve_line(&core, &checker, &line, pane(), Duration::ZERO).await;
+        assert_eq!(served.said, "yes\n");
+        assert!(core.overs.lock().unwrap().is_empty());
+    }
+}
+
+/// The production change this fails for: held calls being judged past the
+/// rate that bounds the checks of a pane (finding L3 of the review of
+/// `w-ask`).
+#[tokio::test]
+async fn held_calls_count_against_the_rate_of_the_checks() {
+    let core = Core {
+        ends: Some(Ended::No(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let now = std::time::Instant::now();
+    // The room of this second is taken.
+    while checker.takes_one(Some(PaneId(3))) {}
+    if now.elapsed() < Duration::from_millis(900) {
+        let line = hold_line("rm -rf build", "rm");
+        let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+        assert_eq!(served.said, "no busy\n");
+        assert_eq!(served.logged, ["hook_held_refused"]);
+        assert!(core.puts.lock().unwrap().is_empty());
+    }
+}
+
+/// The production change this fails for: a call with fields the window does
+/// not show, or with a text that is cut, being one an AI client may say yes
+/// to; or the names of those fields not reaching the window (finding M3 of
+/// the review of `w-ask`).
+#[tokio::test]
+async fn a_call_the_window_cannot_show_whole_is_kept_for_the_user() {
+    let core = Core {
+        ends: Some(Ended::No(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let plain = hold_line("rm -rf build", "rm");
+    serve_line(&core, &checker, &plain, pane(), LONG).await;
+    assert!(!core.puts.lock().unwrap()[0].2, "a plain rm is a client's");
+
+    let more = vec!["dangerouslyDisableSandbox".to_owned()];
+    let mut line = bash("rm -rf build")
+        .hold_line(MARK, Some("default"), "rm", None, &more)
+        .expect("a line");
+    line.pop();
+    serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert!(core.puts.lock().unwrap()[1].2);
+
+    let put = Put::of(&bash("rm -rf build"), PaneId(3), "rm", false, LONG);
+    assert!(!put.only_user);
+    assert_eq!(put.directory.as_deref(), Some(PROJECT));
+    let put = put.with_more(more.clone());
+    assert!(put.only_user);
+    assert_eq!(put.more, more);
+    let long = format!("rm -rf {}", "a".repeat(crate::core::held_calls::MAX_SHOWN));
+    let cut = Put::of(&bash(&long), PaneId(3), "rm", false, LONG);
+    assert!(cut.cut && cut.only_user);
+
+    // A name that is none is no line that holds.
+    let text = String::from_utf8(plain.clone()).unwrap();
+    let bad = text.replacen("\"hold\":{", "\"hold\":{\"more\":[\"a b\"],", 1);
+    assert_ne!(bad, text);
+    let served = serve_line(&core, &checker, bad.as_bytes(), pane(), LONG).await;
+    assert_eq!(served.said, "no check_failed\n");
 }
 
 /// The production change this fails for: the end of the hook's connection

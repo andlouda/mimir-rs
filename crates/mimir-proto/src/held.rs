@@ -31,8 +31,19 @@ pub struct HeldCall {
     /// answer for another agent.
     pub only_user: bool,
     /// How many milliseconds are left to answer, as the core counted it
-    /// when it said this.
+    /// when it said this: from the moment it took the question, not from
+    /// the moment anybody looks at it.
     pub left_ms: u64,
+    /// The working directory the call runs in, where the hook knew it: a
+    /// yes covers the call there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<Said>,
+    /// The names of the fields of the call that Mimir neither judges nor
+    /// shows (for Bash `run_in_background`, for Write its `content`; `other`
+    /// for names that are not said). A yes covers them unseen, so with one
+    /// `only_user` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
 }
 
 /// What became of an answer to a held call (`Request::AnswerHeld`).
@@ -57,4 +68,8 @@ pub enum HeldOutcome {
     VaultLocked,
     /// The pane is isolated or closed.
     PaneClosed,
+    /// The answer was taken, and its entry did not get into the log, or the
+    /// question ended in the same moment (its hook gone, its time over):
+    /// it does not count, and the call does not run.
+    NotWritten,
 }

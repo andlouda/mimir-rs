@@ -50,7 +50,9 @@ const OWN_CALL: &str = "This held call comes from the pane you run in yourself. 
      for itself: the user answers it in the window of Mimir.";
 const NOT_PLACED: &str = "Mimir cannot prove in which pane you run, so you cannot answer a held \
      call: you might be the agent that made it. The user answers it in the window of Mimir.";
-const NOTHING_GIVEN: &str = "Nothing is given right now (the vault is locked, or the pane is \
+const NOT_WRITTEN: &str = "Your answer did not count: it could not be written into the log, \
+     or the held call ended in the same moment. The call does not run.";
+const NOTHING_GIVEN: &str ="Nothing is given right now (the vault is locked, or the pane is \
      closed to AI clients). The held call was not answered with a yes.";
 
 /// Whether a call answers a held call (and does not only list them).
@@ -213,6 +215,7 @@ impl Gate {
             HeldOutcome::VaultLocked | HeldOutcome::PaneClosed => {
                 Err(fixed(RefusalCode::Invalid, NOTHING_GIVEN))
             }
+            HeldOutcome::NotWritten => Err(fixed(RefusalCode::Invalid, NOT_WRITTEN)),
         }
     }
 }

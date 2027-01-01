@@ -171,12 +171,22 @@ pub(crate) struct Put {
     pub(crate) only_user: bool,
     /// How long it stands.
     pub(crate) patience: Duration,
+    /// The working directory the call runs in, where the hook knew it.
+    pub(crate) directory: Option<String>,
+    /// The names of the fields of the call that are neither judged nor
+    /// shown ([`mimir_judge::call::unshown_fields`]).
+    pub(crate) more: Vec<String>,
 }
 
 impl Put {
     /// The question about `call` in this pane. The text of the call is what
     /// is judged of it: the command, or every path and pattern, a line each,
     /// up to [`MAX_SHOWN`] bytes.
+    ///
+    /// **A yes covers the whole call, so nobody but the user says yes to
+    /// one the window does not show whole** (finding M3 of the review of
+    /// `w-ask`): a text that was cut here keeps the question for the user,
+    /// and so do fields nobody sees ([`Put::with_more`]).
     pub(crate) fn of(
         call: &Call,
         pane: PaneId,
@@ -190,15 +200,26 @@ impl Put {
         while !whole.is_char_boundary(end) {
             end -= 1;
         }
+        let cut = end < whole.len();
         Self {
             pane,
             tool: call.tool,
-            cut: end < whole.len(),
+            cut,
             what: whole[..end].to_owned(),
             rule,
-            only_user,
+            only_user: only_user || cut,
             patience,
+            directory: call.directory().map(str::to_owned),
+            more: Vec::new(),
         }
+    }
+
+    /// The same question about a call with these fields that are neither
+    /// judged nor shown: with one, only the user may say yes.
+    pub(crate) fn with_more(mut self, more: Vec<String>) -> Self {
+        self.only_user |= !more.is_empty();
+        self.more = more;
+        self
     }
 }
 
@@ -211,10 +232,16 @@ pub(crate) struct HeldCall {
     pub(crate) rule: &'static str,
     /// Only the user may say yes: no AI client answers it for another agent.
     pub(crate) only_user: bool,
-    /// Until when it stands.
+    /// Until when it stands: counted from the moment the core took it
+    /// (finding M7 of the review of `w-ask`).
     until: Instant,
+    directory: Option<String>,
+    more: Vec<String>,
     /// Where the hook server hears how it ended.
     answer: oneshot::Sender<Ended>,
+    /// Where whoever answered hears whether the entry of the answer is in
+    /// the log ([`Waiting::written`]).
+    written: oneshot::Receiver<bool>,
 }
 
 impl HeldCall {
@@ -230,6 +257,8 @@ impl HeldCall {
             rule: self.rule.to_owned(),
             only_user: self.only_user,
             left_ms: u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
+            directory: self.directory.clone().map(Said::new),
+            more: self.more.clone(),
         }
     }
 }
@@ -239,7 +268,16 @@ impl HeldCall {
 pub(crate) struct Waiting {
     pub(crate) question: u64,
     pub(crate) answer: oneshot::Receiver<Ended>,
+    /// Where the hook server says whether the entry of the answer is in the
+    /// log, once it tried to write it: whoever answered hears "answered"
+    /// only then, and only for `true` (finding L2 of the review of `w-ask`).
+    /// Let go without a word where the question ended otherwise.
+    pub(crate) written: oneshot::Sender<bool>,
 }
+
+/// Where whoever answered a held call hears whether the entry of the answer
+/// is in the log.
+pub(crate) type Written = oneshot::Receiver<bool>;
 
 /// The book of the held calls.
 #[derive(Default)]
@@ -266,6 +304,7 @@ impl HeldCalls {
         self.last += 1;
         let question = self.last;
         let (answer, heard) = oneshot::channel();
+        let (written, is_written) = oneshot::channel();
         self.open.insert(
             question,
             HeldCall {
@@ -276,12 +315,16 @@ impl HeldCalls {
                 rule: put.rule,
                 only_user: put.only_user,
                 until: now + put.patience,
+                directory: put.directory,
+                more: put.more,
                 answer,
+                written: is_written,
             },
         );
         Ok(Waiting {
             question,
             answer: heard,
+            written,
         })
     }
 
@@ -293,14 +336,16 @@ impl HeldCalls {
     /// Ends a call with this word and tells its hook. `false` if it does not
     /// stand any more.
     pub(crate) fn end(&mut self, question: u64, ended: Ended) -> bool {
-        match self.open.remove(&question) {
-            Some(call) => {
-                // A hook that is gone hears nothing, and needs not.
-                let _ = call.answer.send(ended);
-                true
-            }
-            None => false,
-        }
+        self.end_heard(question, ended).is_some()
+    }
+
+    /// [`HeldCalls::end`], with where it is heard whether the entry of this
+    /// end is in the log; `None` if the call does not stand any more.
+    pub(crate) fn end_heard(&mut self, question: u64, ended: Ended) -> Option<Written> {
+        let call = self.open.remove(&question)?;
+        // A hook that is gone hears nothing, and needs not.
+        let _ = call.answer.send(ended);
+        Some(call.written)
     }
 
     /// The numbers of the calls of a pane, the oldest first.
@@ -350,21 +395,46 @@ pub(crate) fn answered(
     yes: bool,
     source: Source,
 ) -> HeldOutcome {
+    answered_heard(book, question, named, yes, source).0
+}
+
+/// [`answered`], with where it is heard whether the entry of the answer is
+/// in the log: there for [`HeldOutcome::Answered`] and for nothing else.
+/// "Answered" is the book's word; whoever tells it on waits for the entry
+/// first ([`written_outcome`]).
+pub(crate) fn answered_heard(
+    book: &mut HeldCalls,
+    question: u64,
+    named: Option<PaneId>,
+    yes: bool,
+    source: Source,
+) -> (HeldOutcome, Option<Written>) {
     let Some(call) = book.get(question) else {
-        return HeldOutcome::Gone;
+        return (HeldOutcome::Gone, None);
     };
     if named.is_some_and(|named| named != call.pane) {
-        return HeldOutcome::OtherPane;
+        return (HeldOutcome::OtherPane, None);
     }
     let who = match source.admits(call, yes) {
         Ok(who) => who,
-        Err(refused) => return refused,
+        Err(refused) => return (refused, None),
     };
     let ended = if yes { Ended::Yes(who) } else { Ended::No(who) };
-    if book.end(question, ended) {
-        HeldOutcome::Answered
-    } else {
-        HeldOutcome::Gone
+    match book.end_heard(question, ended) {
+        Some(written) => (HeldOutcome::Answered, Some(written)),
+        None => (HeldOutcome::Gone, None),
+    }
+}
+
+/// What whoever answered is told in the end: "answered" only once the entry
+/// of the answer is in the log (finding L2 of the review of `w-ask`). An
+/// entry that could not be written, or a hook server that let go of the
+/// question first (its hook was gone, or its time was over in the same
+/// moment), is [`HeldOutcome::NotWritten`]: the call does not run.
+pub(crate) async fn written_outcome(written: Written) -> HeldOutcome {
+    match written.await {
+        Ok(true) => HeldOutcome::Answered,
+        Ok(false) | Err(_) => HeldOutcome::NotWritten,
     }
 }
 
@@ -402,6 +472,12 @@ impl State {
 
     /// Whether a pane can have a question put for it: it is there, and it is
     /// not isolated.
+    ///
+    // OWNER'S DECISION PENDING (finding M1 of the review of `w-ask`,
+    // `docs/BLOCKED.md`): a call of an isolated pane is denied at once here,
+    // where before holding the user could say yes in the terminal. Whether
+    // such a question shall stand in the window for the user alone is
+    // asked; left as it is until he says.
     fn held_pane_stands(&self, pane: PaneId) -> bool {
         self.panes.contains_key(&pane) && !self.typed_into.is_isolated(pane)
     }
@@ -455,33 +531,37 @@ impl State {
         self.held.told(Instant::now())
     }
 
-    /// `Request::AnswerHeld`: the answer of a source to a held call.
+    /// `Request::AnswerHeld`: the answer of a source to a held call. With
+    /// [`HeldOutcome::Answered`] comes where it is heard whether the entry
+    /// of the answer is in the log: the caller tells "answered" only after
+    /// that ([`written_outcome`]), and never waits for it in the core's own
+    /// turn.
     pub(super) fn answer_held(
         &mut self,
         question: u64,
         named: Option<PaneId>,
         yes: bool,
         source: Source,
-    ) -> HeldOutcome {
+    ) -> (HeldOutcome, Option<Written>) {
         let Some(pane) = self.held.get(question).map(|call| call.pane) else {
-            return HeldOutcome::Gone;
+            return (HeldOutcome::Gone, None);
         };
         // What went wrong since the question was put ends it for everybody.
         if !self.held_pane_stands(pane) {
             self.held_over(question, Unanswered::Pane);
-            return HeldOutcome::PaneClosed;
+            return (HeldOutcome::PaneClosed, None);
         }
         if Self::held_vault_waits() {
             for question in self.held.all() {
                 self.held_over(question, Unanswered::Vault);
             }
-            return HeldOutcome::VaultLocked;
+            return (HeldOutcome::VaultLocked, None);
         }
-        let outcome = answered(&mut self.held, question, named, yes, source);
+        let (outcome, written) = answered_heard(&mut self.held, question, named, yes, source);
         if outcome == HeldOutcome::Answered {
             self.tell_held(Event::HeldCallOver { question });
         }
-        outcome
+        (outcome, written)
     }
 }
 

@@ -50,14 +50,20 @@ impl Workspace {
             rule,
             only_user,
             left_ms,
+            directory,
+            more,
         } = call;
         let id = bar_id(question);
+        // What the core says is left of its time, counted from the moment
+        // it took the question: the bar keeps that end.
         let patience = Duration::from_millis(left_ms);
         let words = HeldWords {
             tool,
             rule,
             only_user,
             cut,
+            directory: directory.map(mimir_proto::Said::into_string),
+            more,
         };
         let (answer, answered) = oneshot::channel();
         let what = what.into_string();
@@ -120,6 +126,7 @@ impl Workspace {
         let said = match outcome {
             HeldOutcome::VaultLocked => t!("notice.held_vault_locked"),
             HeldOutcome::PaneClosed => t!("notice.held_pane_closed"),
+            HeldOutcome::NotWritten => t!("notice.held_not_written"),
             _ => t!("notice.held_gone"),
         };
         self.show_notice(said.into_owned(), cx);

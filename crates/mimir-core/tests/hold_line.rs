@@ -24,7 +24,7 @@ fn bash(command: &str) -> Call {
 
 /// The line of the hook without its line break, as the socket reads it.
 fn line_of(call: &Call, mode: Option<&'static str>, rule: &str, id: Option<&str>) -> Vec<u8> {
-    let mut line = call.hold_line(MARK, mode, rule, id).expect("a line");
+    let mut line = call.hold_line(MARK, mode, rule, id, &[]).expect("a line");
     assert_eq!(line.pop(), Some(b'\n'));
     line
 }

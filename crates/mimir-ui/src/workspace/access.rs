@@ -239,6 +239,12 @@ pub(super) struct Question {
     /// hidden, answers nothing, and comes back by the row that counts the
     /// hidden ones.
     hidden: bool,
+    /// When its time is over whatever the window did with it, by the
+    /// window's clock: for a held call, whose time the core counts from the
+    /// moment it took the question (finding M7 of the review of `w-ask`: a
+    /// question that waited behind another showed all of its time and was
+    /// gone long before). `None`: its time runs from `since`.
+    ends: Option<Instant>,
 }
 
 /// What the question about a held call of an agent says beside the call
@@ -253,6 +259,12 @@ pub(super) struct HeldWords {
     pub(super) only_user: bool,
     /// The text of the call is not all of it.
     pub(super) cut: bool,
+    /// The working directory the call runs in, where the hook knew it. A
+    /// path an agent chose: shown in a frame of its own.
+    pub(super) directory: Option<String>,
+    /// The names of the fields of the call that Mimir neither judges nor
+    /// shows; a yes covers them unseen.
+    pub(super) more: Vec<String>,
 }
 
 impl Question {
@@ -688,6 +700,7 @@ impl Workspace {
                 read_on: None,
                 held: None,
                 hidden: false,
+                ends: None,
             });
             self.show_front(window, cx);
         } else {
@@ -756,6 +769,8 @@ impl Workspace {
             read_on: None,
             held: Some(words),
             hidden: false,
+            // `patience` is what the core said is left of it right now.
+            ends: Some(cx.background_executor().now() + patience),
         });
         self.show_front(window, cx);
         cx.notify();
@@ -785,6 +800,11 @@ impl Workspace {
         }
         if let Some(mut question) = self.questions.pop_front() {
             question.hidden = true;
+            // What was seen and rested of it is not kept: when it comes
+            // back it is read anew (finding M2 of the review of `w-ask`).
+            question.reach = Rc::default();
+            question.read_on = None;
+            question.unchanged = None;
             self.questions.push_back(question);
         }
         self.question_words = None;
@@ -792,19 +812,44 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Brings every hidden question back into the bar. Its answers rest
-    /// anew: the buttons have just come under the pointer.
+    /// Brings every hidden question back into the bar. Each rests anew when
+    /// it takes the front ([`Workspace::rest_new_front`]): the buttons have
+    /// just come under the pointer, and the one behind the first has not
+    /// been read because the first was answered.
     fn show_hidden_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
         for question in &mut self.questions {
             if question.hidden {
                 question.hidden = false;
-                question.unchanged = Some(now);
+                question.unchanged = None;
+                question.read_on = None;
             }
         }
+        // The row that counted them was the front: whichever question
+        // stands there now takes it anew.
+        self.question_front = None;
         self.show_front(window, cx);
-        self.draw_when_answers_count(window, cx);
         cx.notify();
+    }
+
+    /// **The rest starts anew with every question that takes the front**
+    /// (finding M2 of the review of `w-ask`): after an answer, after a
+    /// question was hidden, shown again, or taken away. A question that
+    /// stood at the front before (it was hidden and came back) is as little
+    /// read as one that never did: a key that is held down, or a second
+    /// click, answered it with the yes meant for the one before.
+    ///
+    /// The rest itself begins once the user can see the question
+    /// ([`Workspace::begin_front`]).
+    fn rest_new_front(&mut self) {
+        let front = self.questions.front().map(|first| first.id);
+        if front == self.question_front {
+            return;
+        }
+        self.question_front = front;
+        if let Some(first) = self.questions.front_mut() {
+            first.unchanged = None;
+            first.read_on = None;
+        }
     }
 
     /// How many questions the user has hidden.
@@ -842,10 +887,15 @@ impl Workspace {
     fn begin_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if let Some(first) = self.questions.front_mut() {
+            // Its rest begins here as well where it took the front anew
+            // (`rest_new_front`): `unchanged` is empty then.
+            let rests_anew = first.unchanged.is_none();
             if first.since.is_none() {
                 first.since = Some(now);
-                first.unchanged = Some(now);
                 first.shown.now();
+            }
+            if rests_anew {
+                first.unchanged = Some(now);
                 self.draw_when_answers_count(window, cx);
             }
         }
@@ -868,6 +918,7 @@ impl Workspace {
         // lifted rests anew (`confirm_lift`).
         self.lift_rests_anew();
         self.preset_rests_anew();
+        self.rest_new_front();
         if self.questions.is_empty() {
             self.question_clock = None;
             return;
@@ -898,6 +949,11 @@ impl Workspace {
     /// not begun has all of it.
     pub fn question_left(&self, cx: &App) -> Option<Duration> {
         let first = self.questions.front()?;
+        // A held call has a fixed end, which the core counts.
+        if let Some(ends) = first.ends {
+            let now = cx.background_executor().now();
+            return Some(ends.saturating_duration_since(now));
+        }
         let patience = first.shown.patience();
         Some(match first.since {
             Some(since) => {
@@ -1363,12 +1419,30 @@ impl Workspace {
             text.push(' ');
             text.push_str(&t!("question.more", count = waiting));
         }
+        // Everything a yes covers stands in the question (finding M3 of the
+        // review of `w-ask`): the fields nobody sees by their names, which
+        // are words of letters, digits and `_` and shown as asked all the
+        // same, and where the call runs.
+        if !held.more.is_empty() {
+            let names: Vec<String> = held.more.iter().map(|name| as_asked(name)).collect();
+            text.push(' ');
+            text.push_str(&t!("question.held_more", fields = names.join(", ")));
+        }
         let mut parts = vec![Part::Words(text)];
         if let Tool::RunCommand { command, .. } = tool {
             parts.push(Part::Framed {
                 label: t!("question.held_whole").into_owned(),
                 text: visible_text(command),
             });
+        }
+        match &held.directory {
+            Some(directory) => parts.push(Part::Framed {
+                label: t!("question.held_directory").into_owned(),
+                text: visible_text(directory),
+            }),
+            None => parts.push(Part::Words(
+                t!("question.held_directory_unknown").into_owned(),
+            )),
         }
         parts
     }
@@ -1420,6 +1494,8 @@ impl Workspace {
         let now = cx.background_executor().now();
         let counts = self.questions.front().is_some_and(|first| {
             first.id == id
+                // A hidden question answers nothing, whatever asks.
+                && !first.hidden
                 && match verdict {
                     Verdict::Refuse => first.takes_answers(now),
                     _ => first.takes_yes(now),

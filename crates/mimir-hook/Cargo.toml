@@ -9,7 +9,9 @@ rust-version.workspace = true
 mimir-judge.workspace = true
 # `net` for a connection that does not wait for whoever listens
 # (`src/check.rs`, `reach_at_once`).
-rustix = { workspace = true, features = ["net"] }
+# `event` for the look at whether anybody still reads the output of a checker
+# that holds a call (`src/hold.rs`, `is_abandoned`).
+rustix = { workspace = true, features = ["net", "event"] }
 serde.workspace = true
 serde_json.workspace = true
 
