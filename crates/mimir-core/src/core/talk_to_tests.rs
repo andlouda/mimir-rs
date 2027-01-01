@@ -269,7 +269,13 @@ impl Setup {
 
     /// The checking hook says that its last word on a call is a question.
     async fn hook_asked(&self, rule: &'static str) {
-        self.link().hook_asked(self.pane, rule).await;
+        self.link().hook_asked(self.pane, rule, None).await;
+    }
+
+    /// The same, and which call it is about.
+    async fn hook_asked_about(&self, call: &str) {
+        let call = Some(call.to_owned());
+        self.link().hook_asked(self.pane, "rm", call).await;
     }
 
     fn link(&self) -> CoreLink {

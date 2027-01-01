@@ -265,14 +265,16 @@ impl Adapter for ClaudeCode {
     /// Narrow on purpose (review finding AS-5): a key counts only if it
     /// ends the dialog whatever the dialog shows. A dialog that asks for a
     /// permission is ended by Enter (the choice that is marked) and by
-    /// Escape alone (no). A digit is not taken: one that is no choice of
-    /// the dialog would hide the wait. Arrow keys, Tab and text answer
+    /// Escape alone (no). A digit chooses at once where the dialog has that
+    /// choice, and only marks one where it has not (seen with 2.1.358 on
+    /// 1 January 2027): it is told as what it is, and the wait stays. Arrow keys, Tab and text answer
     /// nothing. Not seen at all: Escape in the form of the kitty keyboard
     /// protocol, and a paste.
     fn answer_keys(&self, bytes: &[u8]) -> AnswerKeys {
         AnswerKeys {
             ends_a_permission: bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n'))
                 || matches!(bytes, [0x1b]),
+            may_end_a_permission: matches!(bytes, [b'1'..=b'9']),
         }
     }
 }

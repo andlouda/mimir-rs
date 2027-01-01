@@ -46,6 +46,13 @@ async fn the_enter_alone_ends_a_doubt_only_where_the_settings_hold_no_reporting_
                 .await;
             assert!(setup.is_the_users().await, "{here:?}: a client's command");
             setup.input(stamp, b"\r").await;
+            // The places of the hooks are looked at behind the Enter.
+            for _ in 0..200 {
+                if !is_over || !setup.is_the_users().await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             assert_eq!(setup.is_the_users().await, !is_over, "{here:?}");
         }
     }
@@ -317,7 +324,12 @@ async fn rest_ends_no_question_that_is_younger_than_the_prompt() {
         keys: mimir_agents::AnswerKeys::default(),
         is_the_users: true,
         enter: true,
-        unheard: true,
+    };
+    assert!(setup.core.envelopes.send(told).await.is_ok());
+    let told = Envelope::NoHookTells {
+        pane: setup.pane,
+        at: std::time::Instant::now(),
+        heard: crate::core::hooks_here::Heard::default(),
     };
     assert!(setup.core.envelopes.send(told).await.is_ok());
     assert!(setup.is_the_users().await);
@@ -364,3 +376,11 @@ async fn a_line_that_names_a_pane_without_a_program_puts_that_pane_in_doubt() {
     assert!(answer.await.expect("an answer").0);
     assert!(!setup.is_the_users().await, "the pane beside it");
 }
+
+#[cfg(test)]
+#[path = "question_rest_tests.rs"]
+mod rest;
+
+#[cfg(test)]
+#[path = "question_two_hooks_tests.rs"]
+mod two_hooks;

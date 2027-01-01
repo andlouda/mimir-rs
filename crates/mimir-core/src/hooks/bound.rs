@@ -48,7 +48,7 @@ pub(crate) enum Above {
 }
 
 /// Whether a command line starts this agent.
-fn is_program_of(agent: AgentKind, command: Option<String>) -> bool {
+pub(crate) fn is_program_of(agent: AgentKind, command: Option<String>) -> bool {
     command.as_deref().and_then(agent_for_command) == Some(agent)
 }
 

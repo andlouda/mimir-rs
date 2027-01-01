@@ -563,7 +563,7 @@ where
         };
         let pane = found.pane();
         let is_news = match pane {
-            Some(pane) => link.hook_asked(pane, verdict.rule).await,
+            Some(pane) => link.hook_asked(pane, verdict.rule, asked.call).await,
             None => true,
         };
         // Mimir's hook asked somewhere here: as long as nobody can say where,

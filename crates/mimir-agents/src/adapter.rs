@@ -35,10 +35,14 @@ pub struct AnswerKeys {
     /// A key that ends a question for a permission whatever its dialog
     /// shows.
     pub ends_a_permission: bool,
+    /// A key that ends such a question if its dialog has that choice. The
+    /// question stays open then, as far as anybody can tell: only what comes
+    /// behind it is no answer to that question for sure.
+    pub may_end_a_permission: bool,
 }
 
 impl AnswerKeys {
-    /// Whether there is anything in them that could answer a question.
+    /// Whether there is anything in them that answers a question for sure.
     pub fn any(self) -> bool {
         self.ends_a_permission
     }

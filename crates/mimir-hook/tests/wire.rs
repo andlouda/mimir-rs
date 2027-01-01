@@ -168,8 +168,37 @@ fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
     // The one line after them is no call: it says that the user is asked
     // (docs/SPEC.md, "Woher der Kern von der Frage weiß").
     let last = seen.recv_timeout(BOUND).expect("the last word");
-    assert_eq!(last, json!({"v": 1, "asked": "unreadable", "mark": MARK}));
+    let named = json!({"v": 1, "asked": "unreadable", "mark": MARK, "call": "toolu_01ABC"});
+    assert_eq!(last, named);
     assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// The same for the word that the user is asked, which names its call since the
+/// review of `9d07e04f..0f95595d`: a core of before takes the line for a lost
+/// one. The production change this fails for: that core not hearing of the
+/// question in the form it reads; or hearing it twice where it read the first.
+#[test]
+fn a_core_of_before_hears_of_a_question_without_the_name_of_its_call() {
+    for (refusal, is_said_again) in [
+        (&b"ask unreadable\n"[..], true),
+        (b"\n", true),
+        (b"", true),
+        (b"ask rm\n", false),
+    ] {
+        let (_place, socket, seen) = core_of_before(refusal, b"none\n");
+        let reason = asked(&check(&socket, &event("rm -rf x"))).expect("a question");
+        assert!(reason.contains("(rule "), "{reason}");
+        let mut words = Vec::new();
+        while let Ok(line) = seen.recv_timeout(Duration::from_millis(400)) {
+            if line.get("asked").is_some() {
+                words.push(line);
+            }
+        }
+        let names: Vec<Option<&str>> = words.iter().map(|word| word["call"].as_str()).collect();
+        let wanted = [Some("toolu_01ABC"), None];
+        let count = if is_said_again { 2 } else { 1 };
+        assert_eq!(names, wanted[..count], "{words:?}");
+    }
 }
 
 /// The program sends the permission mode of the agent as both scripts on a

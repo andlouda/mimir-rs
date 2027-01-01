@@ -21,7 +21,7 @@ fn arrives(line: &[u8]) -> &[u8] {
 #[test]
 fn the_core_reads_the_line_the_hook_writes_for_every_rule() {
     for rule in RULES {
-        let line = guard::asked_line(MARK, rule);
+        let line = guard::asked_line(MARK, rule, None);
         let read = guard::read_asked_line(arrives(&line)).expect("the line is read");
         assert_eq!(read.rule, rule);
         assert_eq!(read.mark.expect("a mark").as_str(), MARK);
@@ -32,7 +32,7 @@ fn the_core_reads_the_line_the_hook_writes_for_every_rule() {
         ));
     }
     // A word that is no rule goes out as the one for "could not be read".
-    let line = guard::asked_line(MARK, "rm -rf /");
+    let line = guard::asked_line(MARK, "rm -rf /", None);
     let read = guard::read_asked_line(arrives(&line)).expect("the line is read");
     assert_eq!(read.rule, "unreadable");
 }
@@ -76,6 +76,30 @@ fn nothing_but_the_fixed_line_is_read_as_one() {
     let unmarked = json!({"v": 1, "asked": "rm"});
     let read = guard::read_asked_line(&serde_json::to_vec(&unmarked).unwrap());
     assert!(read.expect("the line is read").mark.is_none());
+}
+
+/// Finding M1 of the review of `9d07e04f..0f95595d`: the question is one of its
+/// call. The production change this fails for: the id not being in the line, not
+/// being read, or read in another form than Claude Code's; or the line of a
+/// hook of before, which names none, not being read any more.
+#[test]
+fn the_word_that_the_hook_asked_names_its_call() {
+    for call in [Some("toolu_01AB-c"), None] {
+        for rule in RULES {
+            let line = guard::asked_line(MARK, rule, call);
+            let read = guard::read_asked_line(arrives(&line)).expect("the line is read");
+            assert_eq!((read.rule, read.call.as_deref()), (rule, call));
+            assert!(guard::read_settled_line(arrives(&line)).is_none());
+        }
+    }
+    let longest = "a".repeat(64);
+    let line = guard::asked_line(MARK, "checker_failed", Some(&longest));
+    assert!(guard::read_asked_line(arrives(&line)).is_some());
+    for call in [json!(""), json!("a b"), json!("a".repeat(65)), json!(7)] {
+        let line = json!({"v": 1, "asked": "rm", "mark": MARK, "call": call});
+        let line = serde_json::to_vec(&line).unwrap();
+        assert!(guard::read_asked_line(&line).is_none(), "{call}");
+    }
 }
 
 /// The other last word: nothing is asked about this call. The production

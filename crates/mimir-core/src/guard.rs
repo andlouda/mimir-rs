@@ -57,9 +57,9 @@ pub use own_rules::{
 
 pub use mimir_judge::call::{
     asked_line, auto_leaves_out, hook_output, is_call_id, is_directory, judged_fields, reason,
-    settled_line, verdict, verdict_only_bar, Call, Decision, Verdict, ASKED, DIRECTORY, HOME,
-    HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER,
-    PERMISSION_MODE, PLACED_VERSION, RULES, SETTLED, TOOLS,
+    settled_line, verdict, verdict_only_bar, Call, Decision, Verdict, ABOUT_CALL, ASKED, DIRECTORY,
+    HOME, HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION,
+    NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, SETTLED, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -410,13 +410,16 @@ pub struct AskedLine {
     pub mark: Option<PaneMark>,
     /// One of [`RULES`].
     pub rule: &'static str,
+    /// The id of the call, in the one form ([`is_call_id`]). `None` from a hook
+    /// of before, and from one that could not read which call it was.
+    pub call: Option<String>,
 }
 
 /// Reads a line (without its line break) as the word of the checking hook
 /// that it has Claude Code ask its user (`docs/SPEC.md`, "Der Agent fragt
 /// gerade selbst etwas"; finding M1 of the review of `d5067bfd..52146341`).
 /// Strict: version 1, the member [`ASKED`] with a rule of [`RULES`], at most
-/// a mark besides, and nothing else. `None` for every other line; the
+/// a mark and the id of the call besides, and nothing else. `None` for every other line; the
 /// readers of checks and of events take it then.
 ///
 /// Whoever can write to the socket can send such a line. All it does is have
@@ -440,7 +443,12 @@ pub fn read_asked_line(line: &[u8]) -> Option<AskedLine> {
         Some(_) => return None,
         None => None,
     };
-    fields.is_empty().then_some(AskedLine { mark, rule })
+    let call = match fields.remove(ABOUT_CALL) {
+        Some(Value::String(call)) if is_call_id(&call) => Some(call),
+        Some(_) => return None,
+        None => None,
+    };
+    fields.is_empty().then_some(AskedLine { mark, rule, call })
 }
 
 /// What the checking hook of this machine says once its last word on a call
@@ -460,7 +468,9 @@ pub struct SettledLine {
 /// A program that runs in the pane can send one, and has the core take a
 /// question of the hook for the agent's own if it knows the id of the call: no
 /// more than by ending the hook itself. The mark of the question, which the
-/// verdict of the core or the other last word sets, is not touched by it.
+/// verdict of the core or the other last word sets, is not touched by it, and a
+/// call any hook asked about is not settled by it, before or after
+/// (`core::checked_calls`).
 pub fn read_settled_line(line: &[u8]) -> Option<SettledLine> {
     if line.len() > MAX_ASKED_LINE {
         return None;

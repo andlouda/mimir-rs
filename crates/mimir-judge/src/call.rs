@@ -582,13 +582,24 @@ pub fn reason(verdict: &Verdict) -> String {
 /// The member by which a line says that the checking hook has Claude Code
 /// ask its user ([`asked_line`]).
 pub const ASKED: &str = "asked";
+/// The member of that line with the id of the call, where the hook knows it.
+pub const ABOUT_CALL: &str = "call";
 
 /// The line by which the checking hook tells the Mimir of its pane that its
 /// last word on a call is a question, by whichever way it came to it
 /// (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas"): the mark of the
-/// pane and the word of the rule, with its line break. Nothing of the call.
-pub fn asked_line(mark: &str, rule: &str) -> Vec<u8> {
-    let line = json!({"v": 1, "asked": known_rule(rule), "mark": mark});
+/// pane, the word of the rule and the id Claude Code gave the call, with its
+/// line break. Nothing else of the call.
+///
+/// The id makes the question one of that call: what another hook says of it
+/// does not take it back (finding M1 of the review of `9d07e04f..0f95595d`). A
+/// Mimir of before reads no line with an id, and takes it for a lost one: then
+/// every pane there asks its user.
+pub fn asked_line(mark: &str, rule: &str, call: Option<&str>) -> Vec<u8> {
+    let mut line = json!({"v": 1, "asked": known_rule(rule), "mark": mark});
+    if let Some(call) = call {
+        line[ABOUT_CALL] = json!(call);
+    }
     let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
     bytes.push(b'\n');
     bytes

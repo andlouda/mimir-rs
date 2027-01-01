@@ -597,8 +597,14 @@ enum Envelope {
         is_the_users: bool,
         /// It is an Enter of theirs that may have sent off a prompt.
         enter: bool,
-        /// And no hook of this machine will tell of it.
-        unheard: bool,
+    },
+    /// No hook of this machine will tell of the Enter of the user's that the
+    /// pane took at this moment (`hooks_here`). `heard`: whose hooks were
+    /// heard of the pane when that was looked up.
+    NoHookTells {
+        pane: PaneId,
+        at: std::time::Instant,
+        heard: hooks_here::Heard,
     },
     /// Lines of hooks on the host of this profile were lost to a limit:
     /// one of this pane, or lines nobody read (`None`).
@@ -631,6 +637,8 @@ enum Envelope {
     HookAsked {
         pane: PaneId,
         rule: &'static str,
+        /// Which call, where the hook said so.
+        call: Option<String>,
         /// Whether the core did not know of the question yet.
         reply: oneshot::Sender<bool>,
     },
@@ -803,13 +811,23 @@ impl CoreLink {
     /// Claude Code ask its user, and by which rule. Back once the core has
     /// taken it in: whether it was news to it (`true` as well if the core has
     /// stopped).
-    pub(crate) async fn hook_asked(&self, pane: PaneId, rule: &'static str) -> bool {
+    pub(crate) async fn hook_asked(
+        &self,
+        pane: PaneId,
+        rule: &'static str,
+        call: Option<String>,
+    ) -> bool {
         let (reply, answer) = oneshot::channel();
         {
             let Some(core) = self.0.upgrade() else {
                 return true;
             };
-            let told = Envelope::HookAsked { pane, rule, reply };
+            let told = Envelope::HookAsked {
+                pane,
+                rule,
+                call,
+                reply,
+            };
             if core.send(told).await.is_err() {
                 return true;
             }
@@ -2461,15 +2479,14 @@ async fn serve(
                 keys,
                 is_the_users,
                 enter,
-                unheard,
             }) => {
                 if enter {
                     state.user_entered(pane);
                 }
-                if unheard {
-                    state.user_entered_unheard(pane);
-                }
                 state.answer_seen(pane, keys, is_the_users);
+            }
+            Some(Envelope::NoHookTells { pane, at, heard }) => {
+                state.user_entered_unheard(pane, at, &heard);
             }
             Some(Envelope::RemoteHookLost {
                 profile,
@@ -2509,8 +2526,13 @@ async fn serve(
                     }
                 }
             }
-            Some(Envelope::HookAsked { pane, rule, reply }) => {
-                let _ = reply.send(state.hook_asked(pane, rule));
+            Some(Envelope::HookAsked {
+                pane,
+                rule,
+                call,
+                reply,
+            }) => {
+                let _ = reply.send(state.hook_asked(pane, rule, call.as_deref()));
             }
             Some(Envelope::HookSettled { pane, call, reply }) => {
                 state.hook_settled(pane, &call);
@@ -5434,7 +5456,7 @@ impl State {
         if let Some(kept) = hooks::apply_from(before, event, at_ms, home, sender) {
             self.hook_states.insert(pane, kept);
         }
-        self.check_asked_over(pane, event, was_kept);
+        self.check_asked_over(pane, event, was_kept, sender);
     }
 
     /// The level of the record for panes of this site: the setting of this
@@ -5850,6 +5872,7 @@ impl State {
                 counts.asked = counts.asked.saturating_add(1);
                 counts.asking = Some(verdict.rule.to_owned());
                 self.own_question_comes(pane);
+                self.ask_was_judged(pane);
             }
             // A call that runs beside one the user is asked about says
             // nothing about that question, whether it is let be or denied:
@@ -5861,8 +5884,14 @@ impl State {
 
     /// What an event of a pane says of the question the checking hook made
     /// Claude Code ask.
-    fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent, was_kept: bool) {
-        self.own_question_heard(pane, event, was_kept);
+    fn check_asked_over(
+        &mut self,
+        pane: PaneId,
+        event: &AgentEvent,
+        was_kept: bool,
+        sender: Option<u32>,
+    ) {
+        self.own_question_heard(pane, event, was_kept, sender);
         // The next session may run in another mode.
         if event.kind == AgentEventKind::SessionEnded {
             if let Some(counts) = self.check_counts.get_mut(&pane) {
@@ -5979,7 +6008,7 @@ impl State {
             self.hook_states.insert(pane, kept);
         }
         self.lost_lines_healed(pane, event);
-        self.check_asked_over(pane, event, was_kept);
+        self.check_asked_over(pane, event, was_kept, None);
     }
 
     /// A pane on a host entered a session that was there already, and the

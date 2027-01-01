@@ -454,7 +454,7 @@ fn input_too_large_or_unreadable_makes_claude_code_ask_and_mimir_hears_only_that
     assert!(took < BOUND, "{took:?}");
     assert_eq!(
         sent_to(&listener),
-        Some(json!({"v": 1, "asked": "too_long", "mark": MARK}))
+        Some(json!({"v": 1, "asked": "too_long", "mark": MARK, "call": "toolu_01ABC"}))
     );
     let (output, _) = check(Some(&socket), b"{not json");
     let (said, reason) = told(&output).expect("a decision");
@@ -542,7 +542,7 @@ fn whichever_way_the_hook_comes_to_ask_the_mimir_of_the_pane_is_told() {
     let lines_now = kept_when(&lines, 2);
     assert_eq!(
         asked(&lines_now),
-        vec![json!({"v": 1, "asked": rule, "mark": MARK})]
+        vec![json!({"v": 1, "asked": rule, "mark": MARK, "call": "toolu_01ABC"})]
     );
     assert!(lines_now[0].get("check").is_some(), "{lines_now:?}");
     assert_eq!(lines_now.len(), 2, "{lines_now:?}");
@@ -615,6 +615,39 @@ fn where_the_hook_asks_nothing_it_says_so_of_that_call() {
             .collect();
         let wanted: Vec<&Value> = is_said.then_some(&word).into_iter().collect();
         assert_eq!(said, wanted, "{tool} {input} {id:?}");
+    }
+}
+
+/// Finding M1 of the review of `9d07e04f..0f95595d`: a second hook that asks
+/// nothing about the same call took the question away. The production change
+/// this fails for: the word of a question not naming its call where Claude Code
+/// did, on any way this program comes to ask.
+#[test]
+fn where_the_hook_asks_it_says_about_which_call() {
+    for (cwd, command, id, named) in [
+        ("/home/dev/project", "rm -rf x", "toolu_01AB-c", true),
+        ("/home/dev/pro\nject", "ls", "toolu_01AB-c", true),
+        ("/home/dev/project", "rm -rf x", "no id\n", false),
+    ] {
+        let (_place, socket) = private_place();
+        let lines = says_none_to_all(&socket);
+        let mut sent: Value =
+            serde_json::from_slice(&event("Bash", &json!({ "command": command }))).unwrap();
+        sent["tool_use_id"] = json!(id);
+        sent["cwd"] = json!(cwd);
+        let (output, _) = check(Some(&socket), &serde_json::to_vec(&sent).unwrap());
+        assert_eq!(told(&output).expect("a decision").0, "ask");
+        // A word that came behind it would be there by now.
+        std::thread::sleep(Duration::from_millis(300));
+        let lines = lines.lock().unwrap().clone();
+        let said: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line.get("asked").is_some())
+            .collect();
+        assert_eq!(said.len(), 1, "{lines:?}");
+        let call = said[0].get("call").and_then(Value::as_str);
+        assert_eq!(call, named.then_some(id), "{command}");
+        assert!(lines.iter().all(|line| line.get("settled").is_none()));
     }
 }
 

@@ -558,7 +558,7 @@ async fn the_line_of_the_hook_sets_the_mark_and_is_logged_once() {
             .filter(|line| line.contains("too_long"))
             .count()
     };
-    let line = guard::asked_line("0123456789abcdef0123456789abcdef", "too_long");
+    let line = guard::asked_line("0123456789abcdef0123456789abcdef", "too_long", None);
     let line = line.strip_suffix(b"\n").expect("a line");
     for round in 0..2 {
         let pane = setup.pane;
@@ -581,7 +581,7 @@ async fn the_line_of_the_hook_sets_the_mark_and_is_logged_once() {
 #[tokio::test]
 async fn a_line_that_does_not_reach_the_core_puts_the_panes_here_in_doubt() {
     const ELSEWHERE: &str = "fedcba9876543210fedcba9876543210";
-    let asked = guard::asked_line(ELSEWHERE, "rm");
+    let asked = guard::asked_line(ELSEWHERE, "rm", None);
     let settled = guard::settled_line(ELSEWHERE, "t1");
     let event = format!(
         r#"{{"v":1,"mark":"{ELSEWHERE}","event":{{"hook_event_name":"Stop","session_id":"{SESSION}"}}}}"#

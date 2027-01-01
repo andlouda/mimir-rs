@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use mimir_proto::{AgentEvent, AgentEventKind, PaneChecks, PaneId, Response, WaitsFor};
+use mimir_proto::{AgentEvent, AgentEventKind, PaneChecks, PaneId, Response};
 use tokio::sync::oneshot;
 
 use super::{Envelope, State};
@@ -56,8 +56,14 @@ pub(super) struct AgentMore {
     pub(super) entered: std::collections::HashMap<PaneId, Instant>,
     /// The same, and no prompt takes it away.
     pub(super) last_enter: std::collections::HashMap<PaneId, Instant>,
-    /// When the last Enter was pressed of which a prompt came.
-    pub(super) prompted: std::collections::HashMap<PaneId, Instant>,
+    /// When the last Enter was pressed of which a prompt came, and the process
+    /// that took it, as far as the line says.
+    pub(super) prompted: std::collections::HashMap<PaneId, (Instant, Option<u32>)>,
+    /// Whose hooks were heard in this run, of each pane here.
+    pub(super) heard: std::collections::HashMap<PaneId, super::hooks_here::Heard>,
+    /// The panes in which the user pressed a key that may have answered the
+    /// one dialog the core knows of, and may not.
+    maybe_answered: std::collections::HashSet<PaneId>,
 }
 
 /// The rule of a question the core heard of from nobody: a dialog about a
@@ -80,6 +86,7 @@ impl State {
     /// AS-1): the answer may be older than a question the pane shows.
     pub(super) fn round_found(&mut self, found: &mut [agent::InPane]) {
         self.agent_more.round_ended_ms = now_ms();
+        self.keep_what_hosts_check();
         for one in found.iter() {
             let began = one.asked_ms;
             let pane = one.agent.pane;
@@ -179,11 +186,31 @@ impl State {
     /// - with the end of a call, if the question was seen and no other call is
     ///   open that may still ask it.
     ///
+    /// "No other call" is said by both books: the one a prompt empties and
+    /// that takes no word of a hook for an end ([`crate::hooks::calls`]), and
+    /// the one that no prompt empties ([`super::checked_calls`]). Where the
+    /// question named no call and was not seen, a doubt takes its place:
+    /// its call may not have been told yet. (Finding M1 of the review of
+    /// `9d07e04f..0f95595d`: with one book less, a second hook that asks
+    /// nothing took the question of the first away.)
+    ///
     /// A verdict on another call never ends it, nor does a prompt. A session
     /// that begins or ends leaves a doubt in its place: a subagent goes on
     /// into the next one with its dialog, and a client can write `/clear`
     /// (finding M3 of the review of `c481c9e0..9d07e04f`).
-    pub(super) fn own_question_heard(&mut self, pane: PaneId, event: &AgentEvent, was_kept: bool) {
+    ///
+    /// `sender`: the process whose hook it was, where that is known.
+    pub(super) fn own_question_heard(
+        &mut self,
+        pane: PaneId,
+        event: &AgentEvent,
+        was_kept: bool,
+        sender: Option<u32>,
+    ) {
+        self.keep_what_checks(pane);
+        if !self.pane_hosts.contains_key(&pane) {
+            self.agent_more.heard.entry(pane).or_default().note(sender);
+        }
         // First whether this very event is a question the core was told of
         // by nobody: it stands from here on. Also where the event is of
         // another session than the one the pane is known for: an agent that
@@ -201,11 +228,11 @@ impl State {
             return;
         }
         if event.kind == AgentEventKind::Prompt {
-            self.users_prompt(pane, event);
+            self.users_prompt(pane, event, sender);
         }
         self.calls_heard(pane, event);
         if event.at_rest {
-            self.agent_rests(pane);
+            self.agent_rests(pane, sender);
         }
         if !self.own_question_stands(pane) {
             return;
@@ -233,14 +260,29 @@ impl State {
             | AgentEventKind::SubagentBegan
             | AgentEventKind::HistoryShortens => false,
         };
-        // By the one book that no prompt empties ([`super::checked_calls`]).
+        // By both books of calls.
         let none_open = !self.has_open_call(pane)
-            && self
-                .hook_states
-                .get(&pane)
-                .is_some_and(|kept| !kept.asks_the_user());
-        if may_end && none_open {
-            self.own_question_is_over(pane);
+            && self.hook_states.get(&pane).is_some_and(|kept| {
+                !kept.asks_the_user()
+                    && kept.calls_that_may_ask() == 0
+                    && kept.calls.are_all_known()
+            });
+        if !(may_end && none_open) {
+            return;
+        }
+        let calls = self.agent_more.calls.get(&pane);
+        if !seen && calls.is_some_and(super::checked_calls::CheckedCalls::has_unnamed) {
+            self.own_question_in_doubt(pane);
+        } else {
+            self.question_has_ended(pane);
+        }
+    }
+
+    /// The question that was known is over, and there is evidence for it.
+    pub(super) fn question_has_ended(&mut self, pane: PaneId) {
+        self.own_question_is_over(pane);
+        if let Some(calls) = self.agent_more.calls.get_mut(&pane) {
+            calls.question_is_over();
         }
     }
 
@@ -260,8 +302,11 @@ impl State {
     fn own_question_in_doubt(&mut self, pane: PaneId) {
         let asked = self.agent_more.asked_at.get(&pane).copied();
         self.own_question_is_over(pane);
-        // Its call holds the Enter as well, and ends sooner.
-        if !self.question_in_doubt(pane) {
+        // Its call holds the Enter as well, and ends sooner. Nothing else does
+        // in its place: a doubt from before is over by a prompt that is older
+        // than this question, and what holds a whole host ends by itself
+        // (finding L3 of the review of `9d07e04f..0f95595d`).
+        if !self.has_open_call(pane) || self.agent_more.doubt.contains_key(&pane) {
             self.unproven(pane, asked.unwrap_or_else(Instant::now));
         }
     }
@@ -274,9 +319,18 @@ impl State {
         self.agent_more.checked.insert(pane);
     }
 
+    /// The core judged that Claude Code is to ask its user, and the last word of
+    /// that hook has not come yet. On a host it never does, and nothing there
+    /// says the opposite either.
+    pub(super) fn ask_was_judged(&mut self, pane: PaneId) {
+        if !self.pane_hosts.contains_key(&pane) {
+            self.agent_more.calls.entry(pane).or_default().judged_ask();
+        }
+    }
+
     /// The checking hook of this machine says that its last word on this call
     /// of the agent of a pane is no question: a dialog about it is the
-    /// agent's own.
+    /// agent's own, unless another hook asked about it.
     pub(super) fn hook_settled(&mut self, pane: PaneId, call: &str) {
         if !self.panes.contains_key(&pane) || self.pane_hosts.contains_key(&pane) {
             return;
@@ -289,12 +343,16 @@ impl State {
     /// by whichever way it came to it: the question is Mimir's own from here
     /// on, as if the core had judged so itself (finding M1 of the review of
     /// `d5067bfd..52146341`). The rule of a question that stands already
-    /// stays. Whether the question is news to the core.
-    pub(super) fn hook_asked(&mut self, pane: PaneId, rule: &str) -> bool {
+    /// stays. Whether the question is news to the core. `call`: which call it
+    /// asked about, where it said so.
+    pub(super) fn hook_asked(&mut self, pane: PaneId, rule: &str, call: Option<&str>) -> bool {
         if !self.panes.contains_key(&pane) {
             return true;
         }
         self.agent_more.checked.insert(pane);
+        if call.is_some() || !self.pane_hosts.contains_key(&pane) {
+            self.agent_more.calls.entry(pane).or_default().asked(call);
+        }
         let counts = self
             .check_counts
             .entry(pane)
@@ -330,6 +388,21 @@ impl State {
     /// notice that is the first word of a dialog counts like it. A dialog
     /// about a tool the hook is not asked about is the agent's own.
     fn dialog_unheard_of(&mut self, pane: PaneId, event: &AgentEvent) {
+        // A dialog is told, or what stood is over: what the user pressed
+        // before says nothing of it.
+        let answers_nothing_new = matches!(
+            event.kind,
+            AgentEventKind::CallBegan
+                | AgentEventKind::CallEnded
+                | AgentEventKind::CallFailed
+                | AgentEventKind::OtherNotice
+                | AgentEventKind::SubagentBegan
+                | AgentEventKind::SubagentEnded
+                | AgentEventKind::HistoryShortens
+        );
+        if !answers_nothing_new {
+            self.agent_more.maybe_answered.remove(&pane);
+        }
         match event.kind {
             AgentEventKind::AsksPermission
                 if !event.by_notice || !self.agent_more.dialogs_told.contains(&pane) =>
@@ -462,6 +535,8 @@ impl State {
         self.agent_more.prompted.remove(&pane);
         self.agent_more.last_enter.remove(&pane);
         self.agent_more.asked_at.remove(&pane);
+        self.agent_more.heard.remove(&pane);
+        self.agent_more.maybe_answered.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question
@@ -490,18 +565,25 @@ impl State {
             .filter(|kept| kept.calls.asking().is_some())
             .map(|kept| kept.keys_of(bytes))
             .unwrap_or_default();
-        // One that answers a dialog the core knows of sends off no prompt.
-        let answers = self
-            .hook_states
-            .get(&pane)
-            .is_some_and(|kept| kept.calls.asking() == Some(WaitsFor::Permission));
+        // One that answers a dialog the core knows of sends off no prompt,
+        // unless a key before it may have answered that one.
+        let answers =
+            self.permission_is_open(pane) && !self.agent_more.maybe_answered.contains(&pane);
         let enter = is_the_users && is_kept && is_enter(bytes) && !answers;
-        if !keys.any() && !enter {
+        if !keys.any() && !keys.may_end_a_permission && !enter {
             return reply;
         }
-        // Where no hook was heard yet: whether one will be.
-        let files = (enter && self.may_never_hear(pane))
-            .then(|| super::hooks_here::files(&self.options))
+        // Where no hook is heard: whether one could be.
+        let heard = self
+            .agent_more
+            .heard
+            .get(&pane)
+            .cloned()
+            .unwrap_or_default();
+        let look = (enter && self.may_never_hear(pane))
+            .then(|| {
+                super::hooks_here::Look::at(&self.options, self.agent_root(pane)?, heard.clone())
+            })
             .flatten();
         let (taken, answer) = oneshot::channel();
         let back = self.back.clone();
@@ -516,23 +598,21 @@ impl State {
             let taken = !matches!(response, Response::Error { .. });
             let _ = reply.send(response);
             if taken {
-                let unheard = match files {
-                    Some(files) => {
-                        let look = move || !super::hooks_here::may_report(&files);
-                        tokio::task::spawn_blocking(look).await.unwrap_or(false)
-                    }
-                    None => false,
+                let at = Instant::now();
+                let answer = Envelope::AnswerDelivered {
+                    pane,
+                    keys,
+                    is_the_users,
+                    enter,
                 };
-                if let Some(back) = back.upgrade() {
-                    let told = Envelope::AnswerDelivered {
-                        pane,
-                        keys,
-                        is_the_users,
-                        enter,
-                        unheard,
-                    };
-                    let _ = back.send(told).await;
-                }
+                let unheard = Envelope::NoHookTells { pane, at, heard };
+                let look = async {
+                    match look {
+                        Some(look) => look.finds_none().await,
+                        None => false,
+                    }
+                };
+                tell_of_an_enter(&back, answer, look, unheard).await;
             }
         });
         taken
@@ -555,6 +635,10 @@ impl State {
         let Some(kept) = self.hook_states.get_mut(&pane) else {
             return;
         };
+        // With a second question behind it, the next Enter may answer that one.
+        if is_the_users && keys.may_end_a_permission && kept.calls.count_of_asks() == 1 {
+            self.agent_more.maybe_answered.insert(pane);
+        }
         let answered = kept.answer_seen(keys);
         // The one call that is open was the one that asked: it runs now, and
         // may run for long. With a second one open nobody can tell.
@@ -601,6 +685,27 @@ impl State {
     }
 }
 
+/// Tells the core what a pane took, and then, if the look at the places of the
+/// hooks found none, that nobody will tell more. In this order: the prompt that
+/// the Enter sent off may be told while the look still goes on, and has to find
+/// the Enter there (finding L6 of the review of `9d07e04f..0f95595d`).
+async fn tell_of_an_enter(
+    back: &tokio::sync::mpsc::WeakSender<Envelope>,
+    answer: Envelope,
+    finds_none: impl std::future::Future<Output = bool>,
+    unheard: Envelope,
+) {
+    let tell = async |told| {
+        if let Some(back) = back.upgrade() {
+            let _ = back.send(told).await;
+        }
+    };
+    tell(answer).await;
+    if finds_none.await {
+        tell(unheard).await;
+    }
+}
+
 /// Whether these bytes, put in at once, end with a press of Enter: not one
 /// with Alt, which makes a new line in the input of Claude Code (finding L7 of
 /// the review of `c481c9e0..9d07e04f`).
@@ -625,5 +730,42 @@ pub(super) fn no_checks(pane: PaneId) -> PaneChecks {
         asking: None,
         permission_mode: None,
         lost_lines: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The production change this fails for: the files being read before the
+    /// core hears of the Enter.
+    #[tokio::test]
+    async fn the_core_hears_of_an_enter_before_the_files_are_read() {
+        let pane = PaneId(7);
+        let (sender, mut told) = tokio::sync::mpsc::channel(4);
+        let (release, released) = oneshot::channel();
+        let back = sender.downgrade();
+        let answer = Envelope::AnswerDelivered {
+            pane,
+            keys: mimir_agents::AnswerKeys::default(),
+            is_the_users: true,
+            enter: true,
+        };
+        let unheard = Envelope::NoHookTells {
+            pane,
+            at: Instant::now(),
+            heard: crate::core::hooks_here::Heard::default(),
+        };
+        let look = async { released.await.unwrap_or(false) };
+        let telling = tell_of_an_enter(&back, answer, look, unheard);
+        let hearing = async {
+            let first = told.recv().await;
+            assert!(matches!(first, Some(Envelope::AnswerDelivered { .. })));
+            assert!(told.try_recv().is_err(), "the look still goes on");
+            assert!(release.send(true).is_ok());
+            let second = told.recv().await;
+            assert!(matches!(second, Some(Envelope::NoHookTells { .. })));
+        };
+        tokio::join!(telling, hearing);
     }
 }

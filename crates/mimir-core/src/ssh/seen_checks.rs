@@ -73,6 +73,16 @@ impl SshHost {
         self.check_wanted() || seen.as_ref().is_none_or(SeenChecks::any)
     }
 
+    /// The same without the case that nobody can say: the profile asks for it,
+    /// or a checking entry was read there.
+    pub(crate) fn is_known_to_check(&self) -> bool {
+        let seen = self
+            .seen_checks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.check_wanted() || seen.as_ref().is_some_and(SeenChecks::any)
+    }
+
     /// Whether a checking hook of Mimir's may stand on this host while
     /// nothing of it can reach the core: the profile has the hooks report
     /// nothing and a checking entry was read there all the same (one from

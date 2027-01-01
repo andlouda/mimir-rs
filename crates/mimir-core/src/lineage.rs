@@ -56,6 +56,16 @@ impl ProcessId {
         Self::of(self.number) == Some(self)
     }
 
+    /// For how long it has run: since its start, by the clock that counts a
+    /// suspend as well. `None` where nobody can say.
+    pub(crate) fn runs_for(self) -> Option<std::time::Duration> {
+        let ticks = rustix::param::clock_ticks_per_second();
+        let started = std::time::Duration::from_secs(self.started.checked_div(ticks)?);
+        let rest = self.started.checked_rem(ticks)?.checked_mul(1_000)?;
+        let started = started + std::time::Duration::from_millis(rest.checked_div(ticks)?);
+        crate::vault_lock::boot_time()?.checked_sub(started)
+    }
+
     /// A process of a made-up machine.
     #[cfg(test)]
     pub(crate) fn made(number: u32, started: u64) -> Self {

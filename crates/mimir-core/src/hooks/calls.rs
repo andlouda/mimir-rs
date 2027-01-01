@@ -95,6 +95,17 @@ impl Calls {
         self.open.len().saturating_add(counted)
     }
 
+    /// Whether the count says all that is open: not once a prompt came while
+    /// something was under way.
+    pub(crate) fn are_all_known(&self) -> bool {
+        !self.reset_open
+    }
+
+    /// How many questions to the user are open.
+    pub(crate) fn count_of_asks(&self) -> usize {
+        self.asks.len()
+    }
+
     /// Takes an event: which calls are open after it and which questions.
     /// `counting` for events that carry no ids (an SSH host).
     /// `subagents_run` says whether subagents of the agent still run, for
