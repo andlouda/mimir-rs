@@ -35,6 +35,20 @@ impl Setup {
         waiting
     }
 
+    /// The same of a call of this subagent.
+    async fn a_subagent_asks_in_the_terminal(&self, agent: &str, call: &str) -> Waiting {
+        let asked = Call {
+            tool: "Bash",
+            fields: vec![("command", "rm -rf build".to_owned())],
+        };
+        let put = Put::of(&asked, self.pane, "rm", false, Duration::from_secs(30))
+            .in_terminal(call.to_owned());
+        let waiting = self.link().hold(put).await.expect("a question");
+        self.of_a_subagent(agent, E::PreToolUse, Some(call)).await;
+        self.hook_asked_about(call).await;
+        waiting
+    }
+
     /// The agent works on a prompt of the user's: what stood in its input line
     /// went off with it.
     async fn is_at_work(&self) {
@@ -444,7 +458,9 @@ async fn a_key_never_goes_behind_something_typed() {
     let _question = setup.asks_in_the_terminal("t1").await;
     assert!(!setup.is_by_hand().await);
     setup.dialog_stands("t1").await;
-    let before = setup.typed(ENTER);
+    // The Enters of the user have arrived.
+    let before = 1;
+    setup.keys_arrive(ENTER, before).await;
     setup.answered_in_mimir("t1", true).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(setup.typed(ENTER), before + 1);
@@ -548,7 +564,9 @@ async fn an_end_without_a_key_stops_every_key_until_the_agent_rests() {
             setup.dialog_stands("y").await;
         }
         if !forged {
+            let typed = setup.typed(ENTER);
             setup.input(Stamp::now(InputSource::User), b"\r").await;
+            setup.keys_arrive(ENTER, typed + 1).await;
         }
         let before = setup.typed(ENTER);
         setup.hook(E::PostToolUse, Some("y")).await;
@@ -595,10 +613,12 @@ async fn a_key_goes_only_to_the_agent_that_told_of_the_dialog() {
 }
 
 /// Seen in the built program on 1 January 2027: a dialog was dismissed with
-/// Escape, of which Claude Code tells nothing, and the next one answered by hand
-/// with Enter. The production change this fails for: that Enter taking away who
-/// was in front at the prompt, so that the agent never comes to rest and no key
-/// goes again.
+/// Escape, of which Claude Code tells nothing. Then a line was sent off beside
+/// the dialog of one subagent, so that the core took that dialog for answered,
+/// and the Enter that did answer the last one counted as one that sends a prompt
+/// off. The production change this fails for: that Enter taking away who was in
+/// front at the prompt, so that the agent never comes to rest and no key goes
+/// again.
 #[tokio::test]
 async fn an_answer_by_hand_keeps_no_agent_from_its_rest() {
     let setup = Setup::new().await;
@@ -606,19 +626,107 @@ async fn an_answer_by_hand_keeps_no_agent_from_its_rest() {
     let _dismissed = setup.asks_in_the_terminal("m1").await;
     setup.dialog_stands("m1").await;
     setup.input(Stamp::now(InputSource::User), b"\x1b").await;
-    // The next prompt, and its dialog answered by hand.
+    // The next prompt: a subagent asks something of its own.
     setup.user_prompts().await;
-    let _by_hand = setup.asks_in_the_terminal("h1").await;
-    setup.dialog_stands("h1").await;
-    setup.user_enters().await;
-    setup.hook(E::PostToolUse, Some("h1")).await;
+    setup.of_a_subagent("a1", E::SubagentStart, None).await;
+    setup.of_a_subagent("a1", E::PreToolUse, Some("own")).await;
+    setup.hook_settled("own").await;
+    setup.of_a_subagent("a1", E::PermissionRequest, None).await;
+    // A line beside that dialog, and the dialog of a second one.
+    setup.user_prompts().await;
+    setup.of_a_subagent("a2", E::SubagentStart, None).await;
+    let _by_hand = setup.a_subagent_asks_in_the_terminal("a2", "h1").await;
+    setup.of_a_subagent("a2", E::PermissionRequest, None).await;
+    // Both answered by hand.
+    for (agent, call) in [("a1", "own"), ("a2", "h1")] {
+        setup.user_enters().await;
+        setup.of_a_subagent(agent, E::PostToolUse, Some(call)).await;
+        setup.of_a_subagent(agent, E::SubagentStop, None).await;
+        setup.prompts_itself().await;
+    }
     setup.rests_in(SESSION).await;
     // And the one after it gets its key.
     setup.user_prompts().await;
     let _question = setup.asks_in_the_terminal("m2").await;
-    assert!(!setup.is_by_hand().await);
     setup.dialog_stands("m2").await;
-    let before = setup.typed(ENTER);
+    // The Enters of the user have arrived.
+    let before = 5;
+    setup.keys_arrive(ENTER, before).await;
     setup.answered_in_mimir("m2", true).await;
     assert_eq!(setup.typed(ENTER), before + 1);
+}
+
+/// The production change this fails for: an end that cannot have been taking
+/// every key away for good, and not until the agent was at rest after the next
+/// prompt of the user's.
+#[tokio::test]
+async fn keys_go_again_once_the_agent_was_at_rest() {
+    let setup = Setup::new().await;
+    setup.is_at_work().await;
+    let _first = setup.asks_in_the_terminal("y").await;
+    setup.dialog_stands("y").await;
+    setup.hook(E::PostToolUse, Some("y")).await;
+    setup.user_prompts().await;
+    setup.rests_in(SESSION).await;
+    setup.user_prompts().await;
+    let _question = setup.asks_in_the_terminal("x").await;
+    setup.dialog_stands("x").await;
+    // The Enters of the user have arrived.
+    let before = 2;
+    setup.keys_arrive(ENTER, before).await;
+    setup.answered_in_mimir("x", true).await;
+    assert_eq!(setup.typed(ENTER), before + 1);
+}
+
+/// The production change this fails for: a prompt clearing what was typed after
+/// the Enter that sent it off, or leaving what went off with it.
+#[tokio::test]
+async fn a_prompt_takes_the_line_before_its_enter_and_none_after() {
+    let setup = Setup::new().await;
+    let user = || Stamp::now(InputSource::User);
+    setup.hook(E::SessionStart, None).await;
+    for (bytes, stands) in [(&b"a prompt\r"[..], false), (b"a prompt\r and more", true)] {
+        setup.input(user(), bytes).await;
+        setup.hook(E::UserPromptSubmit, None).await;
+        let call = if stands { "t2" } else { "t1" };
+        let _question = setup.asks_in_the_terminal(call).await;
+        assert_eq!(setup.is_by_hand().await, stands, "{bytes:?}");
+        setup.dialog_stands(call).await;
+        setup.input(user(), b"\r").await;
+        setup.hook(E::PostToolUse, Some(call)).await;
+        setup.questions().await;
+    }
+}
+
+/// The production change this fails for: a text that somebody shows under the
+/// very rule by which a hook says that it cannot show its call.
+#[tokio::test]
+async fn a_text_under_the_rule_of_a_call_nobody_could_show_gets_no_key() {
+    for rule in [
+        "too_long",
+        "unreadable",
+        "check_failed",
+        "checker_failed",
+        "newer",
+    ] {
+        let setup = Setup::new().await;
+        setup.is_at_work().await;
+        let call = Call {
+            tool: "Bash",
+            fields: vec![("command", "ls".to_owned())],
+        };
+        let put = Put::of(&call, setup.pane, rule, false, Duration::from_secs(30))
+            .asked_by(rule)
+            .in_terminal("t1".to_owned());
+        let _held = setup.link().hold(put).await;
+        setup.hook(E::PreToolUse, Some("t1")).await;
+        let about = About {
+            call: Some("t1".to_owned()),
+            by: speaker(),
+        };
+        setup.link().hook_asked(setup.pane, rule, about).await;
+        setup.dialog_stands("t1").await;
+        setup.answered_in_mimir("t1", true).await;
+        setup.no_key(rule).await;
+    }
 }

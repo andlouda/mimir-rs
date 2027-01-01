@@ -60,7 +60,7 @@ impl Setup {
     }
 
     /// A subagent is done, and Claude Code sends itself a prompt.
-    async fn prompts_itself(&self) {
+    pub(super) async fn prompts_itself(&self) {
         let event = HookEvent {
             session_id: Some(SESSION.to_owned()),
             reason: Some("self_made".to_owned()),

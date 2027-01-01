@@ -445,6 +445,11 @@ impl CheckedCalls {
         }
     }
 
+    /// Whether anything is kept that only the rest of the agent ends.
+    pub(super) fn wait_for_rest(&self) -> bool {
+        self.no_key.is_some() || self.more.is_some() || self.unnamed.any() || !self.calls.is_empty()
+    }
+
     /// From here on nothing says which dialog is in front.
     pub(super) fn no_key_until_rest(&mut self) {
         self.no_key = Some(Instant::now());

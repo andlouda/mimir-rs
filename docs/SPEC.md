@@ -1367,6 +1367,7 @@ Vorgabe des Eigentümers vom 1. Januar 2027: "doch das klingt sinnvoll so sollte
      - Vorn im Terminal sitzt genau der Agent, der den Dialog gemeldet hat; das wird unmittelbar davor nachgesehen (eine tmux-Sitzung kann ein anderes Fenster zeigen). Auf einem Host gilt, was der Host sagt.
      - Alles, was zu diesem Aufruf gemeldet wurde, passt zusammen (unten).
      - Er selbst hat diese Antwort im Protokoll, höchstens 30 Sekunden alt.
+     Ein Dialog, den du mit Esc schließt, hat bei Claude Code kein Ereignis: Sein Aufruf gilt als offen, bis der Agent nach deinem nächsten Prompt ruht. Wer diesen Prompt bekam, weiß der Kern auch dann noch, wenn du danach einen Dialog mit Enter beantwortet hast.
    - Fehlt eine davon, drückt der Kern **keine** Taste, und die Frage im Fenster sagt, dass du **im Terminal selbst antworten** musst, auch die, die schon stand, sobald es für sie gilt, und nicht mehr, sobald es nicht mehr gilt. Deine Antwort im Fenster steht trotzdem im Protokoll. **Der Preis:** Arbeiten mehrere Unteragenten zugleich, antwortest du dort meistens im Terminal.
    - **Ein Enter eines Clients in ein Pane mit einer bekannten Frage des Hooks wird wieder immer dir vorgelegt.** Die Antwort eines Clients ist an `held_call` gebunden, nicht an eine Zeit.
    - **Was eine gefälschte Zeile bringt.** Der Kern handelt nur auf sein eigenes, protokolliertes Ja; ein "Ja" am Socket eines Hosts bewirkt nichts. Ein Prozess desselben Nutzers kann aber einen Aufruf mit einem Text seiner Wahl melden. Dagegen:

@@ -1232,10 +1232,31 @@ Nicht geprüft: ein Mitglied eines Teams als Hintergrundaufgabe.
 | `held_call` aus dem eigenen Pane; von einem Client außerhalb; mit Schalter aus; in ein isoliertes Pane | jedes abgelehnt; im isolierten Pane steht die Frage für den Nutzer, und sein Ja gilt |
 | Der Socket der Hooks durch einen ersetzt, der immer "yes" sagt | der Hook fragt im Terminal, kein `allow` |
 | Pane mit tmux und SSH-Host: Ja im Fenster, und Ja über `held_call` | eine Frage im Fenster; der Kern drückt Enter (`hook_key_sent`), der Befehl läuft |
-| Dort zwei Dialoge zugleich | keine Taste |
+| Dort zwei Dialoge des Prüfers zugleich | keine Taste (galt nicht für einen Dialog, nach dem Mimirs Hook nicht gefragt hatte: nächster Abschnitt) |
 | Tippen in ein anderes Pane, während eine Frage steht | geht durch |
 | Der Agent startet mit seiner Shell `claude -p "… rm …"`; danach Text eines Clients | geht ohne Frage |
 
 **Dabei gefunden und behoben:** Die Leiste sagte in Panes mit tmux, der Aufruf werde angehalten und ohne Antwort abgelehnt; beides stimmt dort nicht. Ein Klick auf "Ausblenden" nahm dem Pane die Tastatur. In einem schmalen Fenster lag "Anzeigen" außerhalb. Kam ein zweiter Dialog dazu, sagte die erste Frage weiter, Mimir drücke die Taste.
 
 **Nicht geprüft:** ein echtes Konto; ein Pane, das Mimir unter `/run/user` nachweist (im Versuch nennt der Eintrag das Verzeichnis, ein Schalter des Testbaus); `--permission-mode auto` mit einem echten Modell.
+
+## Die Taste des Kerns: wessen Dialog steht vorn? (1. Januar 2027)
+
+**Frage.** Die Prüfung von `bd596304..f0f1eb83` las im Code, dass das Ja zu einem Aufruf in einem fremden Dialog (H1) oder hinter einer angefangenen Zeile (M1) landen kann. Stimmt das, und hält die Änderung?
+
+**Aufbau.** Testbau, unsichtbarer X11-Server, privates Heimatverzeichnis, echtes Claude Code 2.1.358 gegen eine nachgebaute API; ein Pane mit tmux auf diesem Rechner und eines auf dem SSH-Server des Tests, Hooks über die Seite "Hooks" eingerichtet. Werkzeuge: `target/m2/pipe-l16/hand/` (`h1.txt`, `m1.txt`).
+
+| Versuch | `f0f1eb83` | jetzt, hier | jetzt, SSH-Host |
+| --- | --- | --- | --- |
+| Ein Unteragent fragt von sich aus nach `mkdir own1`, ein zweiter will `rm -rf`; Ja im Fenster zum `rm` | **Enter ging in den `mkdir`-Dialog, er lief** | keine Taste, beide Dialoge stehen, die Antwort ist im Protokoll | ebenso |
+| Dialog zu `rm`, "half a line" getippt ohne Enter; Ja im Fenster | **die Zeile ging als Prompt ab**, das Protokoll sagte `hook_key_sent` | keine Taste, die Zeile steht; das Fenster sagt "dort selbst" | keine Taste |
+| Ein Dialog, nichts getippt; Ja | Taste, läuft | Taste, läuft | Taste, läuft |
+| Dasselbe; Nein | nicht versucht | nicht versucht | Escape, läuft nicht |
+| Dasselbe; Ja eines Clients über `held_call` | Taste, läuft | nicht noch einmal versucht | Taste, läuft |
+| Danach von Hand beantwortet, nächster Prompt mit einem Dialog; Ja | nicht versucht | Taste, läuft | nicht versucht |
+
+**Dabei gefunden und behoben:** (1) Die Frage im Fenster sagte nach dem Tippen weiter, Mimir drücke die Taste: Niemand sah nach einer Eingabe neu hin. (2) Ein Dialog, den du mit Esc schließt, hat bei Claude Code kein Ereignis; sein Aufruf bleibt offen, bis der Agent nach einem Prompt ruht. Ein Enter, das einen Dialog beantwortet, verdrängte aber, wer beim Prompt vorn saß, und so kam kein solcher Lauf je zur Ruhe: Die Taste blieb aus. Der Kern behält jetzt das Enter des Prompts neben dem letzten.
+
+**Entscheidung.** `docs/SPEC.md`, "Wer am Socket antwortet", Punkt 4. Claude Code nennt in `PermissionRequest` keinen Aufruf; bewiesen ist nur der Fall, in dem nichts anderes offen ist.
+
+**Nicht geprüft von Hand:** M2 bis M4 und L1 bis L6 (nur Tests); ein echtes Konto; ein zweites Fenster derselben tmux-Sitzung vorn (nur Test).

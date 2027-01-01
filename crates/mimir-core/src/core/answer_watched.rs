@@ -73,7 +73,12 @@ impl State {
         // unless a key before it may have answered that one.
         let answers =
             self.permission_is_open(pane) && !self.agent_more.maybe_answered.contains(&pane);
-        let enter = (is_the_users && is_kept && is_enter(bytes) && !answers)
+        // Also where no question is known any more and something is kept that
+        // only the rest after a prompt ends: without the Enter of that prompt
+        // nothing ever would.
+        let calls = self.agent_more.calls.get(&pane);
+        let counts = is_kept || calls.is_some_and(|calls| calls.wait_for_rest());
+        let enter = (is_the_users && counts && is_enter(bytes) && !answers)
             .then(|| ENTERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         if !keys.any() && !keys.may_end_a_permission && enter.is_none() {
             return reply;
