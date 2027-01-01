@@ -2,9 +2,10 @@
 //! (`docs/SPEC.md`, "Automodus eines Panes", "Hooks"; finding M1 of the
 //! second review of auto mode, 30 December 2026).
 //!
-//! **Asked only while the hooks follow auto mode**
-//! ([`mimir_judge::call::HOOKS_FOLLOW_AUTO_MODE`], off): only then does a
-//! word from there lift anything.
+//! **Asked where a word from there lifts something:** while the hooks follow
+//! auto mode ([`mimir_judge::call::HOOKS_FOLLOW_AUTO_MODE`], off), and for
+//! the yes to a held call ([`may_lift`]; `docs/SPEC.md`, "Mimir fragt im
+//! eigenen Fenster: halten statt fragen").
 //!
 //! The socket is named by a variable, and an agent can start another agent
 //! with a variable of its choice. Nothing the kernel says about a process of
@@ -119,6 +120,63 @@ pub(super) fn is_of_the_pane(
         .is_some_and(|named| can_be_the_panes_mimir(named, listener, places, &beside))
 }
 
+/// Whether a yes from the listener that answered at the socket of the pane
+/// lifts a held call (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster: halten
+/// statt fragen", "Wer am Socket antwortet"; [`super::hold`]). `named`: that
+/// socket; `others`: the other sockets in the places, which are asked who
+/// listens there and nothing else.
+///
+/// No proof either (see the top of this file). What it holds against the
+/// listener: its socket lies where Mimir's do, and it is the outermost
+/// listener above this program; or, where no listener of the places is above
+/// this program at all (a session of tmux, whose server did not start under
+/// Mimir), it is merely one of them.
+///
+/// What gets past it: a program of this user that makes a directory in the
+/// place of Mimir's sockets, listens there and starts an agent with its
+/// variable beneath itself or in a session of tmux. It answers the held
+/// calls of that agent; no denial is lifted by it. A pane in a box can make
+/// no directory there.
+pub(super) fn may_lift(
+    named: &Path,
+    listener: Option<u32>,
+    places: &[PathBuf],
+    others: &[PathBuf],
+) -> bool {
+    let beside: Vec<u32> = others
+        .iter()
+        .filter_map(|socket| listener_of(&super::check::reach_at_once(socket)?))
+        .collect();
+    can_lift(named, listener, places, &beside, &parents())
+}
+
+/// The same with the listeners of the others and the line of the parents of
+/// this program.
+fn can_lift(
+    socket: &Path,
+    listener: Option<u32>,
+    places: &[PathBuf],
+    others: &[u32],
+    line: &[u32],
+) -> bool {
+    let Some(listener) = listener else {
+        return false;
+    };
+    if !lies_where_mimirs_do(socket, places) {
+        return false;
+    }
+    let place_of = |process: u32| line.iter().position(|parent| *parent == process);
+    match place_of(listener) {
+        // Above this program: then nobody who listens there is further up.
+        Some(own) => !others
+            .iter()
+            .filter_map(|other| place_of(*other))
+            .any(|other| other > own),
+        // Not above it: then nobody who listens there is.
+        None => !others.iter().any(|other| place_of(*other).is_some()),
+    }
+}
+
 /// The same with the listeners of the others (see the top of this file).
 fn can_be_the_panes_mimir(
     socket: &Path,
@@ -172,6 +230,45 @@ mod tests {
             assert!(can(&socket, Some(*above), &[parent]));
         }
         assert!(can(&socket, Some(parent), &[u32::MAX]));
+    }
+
+    /// The production change this fails for: a yes for a held call counting
+    /// from a socket that lies nowhere a Mimir makes one, from nobody, from a
+    /// listener with another one above it, or from one that is not above
+    /// this program while another one is.
+    #[test]
+    fn a_yes_counts_from_the_outermost_listener_in_mimirs_place() {
+        let place = tempfile::tempdir().unwrap();
+        let directory = place.path().join("mimir-rs");
+        std::fs::create_dir(&directory).unwrap();
+        let socket = directory.join("hook.sock");
+        let places = [place.path().to_owned()];
+        // A line of parents that is made up: 10 started this program, 20
+        // started 10, 30 started 20.
+        let line = [10, 20, 30];
+        let can = |socket: &Path, listener, others: &[u32]| {
+            can_lift(socket, listener, &places, others, &line)
+        };
+        // Above, and the outermost of those that listen.
+        assert!(can(&socket, Some(20), &[]));
+        assert!(can(&socket, Some(20), &[10]));
+        assert!(!can(&socket, Some(20), &[30]));
+        assert!(can(&socket, Some(30), &[10, 20]));
+        // One that is not in the line changes nothing for one that is.
+        assert!(can(&socket, Some(20), &[99]));
+        // Not above (a session of tmux): only while no other one is.
+        assert!(can(&socket, Some(99), &[]));
+        assert!(can(&socket, Some(99), &[98]));
+        assert!(!can(&socket, Some(99), &[10]));
+        // Nobody the kernel names.
+        assert!(!can(&socket, None, &[]));
+        // Elsewhere, or under another name.
+        assert!(!can(&place.path().join("hook.sock"), Some(20), &[]));
+        assert!(!can(&directory.join("other.sock"), Some(20), &[]));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let forged = elsewhere.path().join("mimir-rs");
+        std::fs::create_dir(&forged).unwrap();
+        assert!(!can(&forged.join("hook.sock"), Some(20), &[]));
     }
 
     /// The production change this fails for: another process than the one

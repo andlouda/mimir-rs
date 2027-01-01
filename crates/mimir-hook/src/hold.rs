@@ -1,0 +1,179 @@
+//! A call that is held: in a pane of Mimir the checking hook never has
+//! Claude Code ask in the terminal (`docs/SPEC.md`, "Mimir fragt im eigenen
+//! Fenster: halten statt fragen").
+//!
+//! Where the last word of a check would be a question, and the entry of the
+//! hook is one that holds ([`pane`]), the question goes to the Mimir of the
+//! pane, which puts it to its user in its own window, and this program waits
+//! for the one line that comes back. A yes is "no decision"; everything else
+//! is a denial: a no, no answer in time, nobody at the socket, an answer that
+//! is none, a listener that cannot be the Mimir of the pane. Never a silent
+//! yes, and never "allow".
+//!
+//! - **Only an entry that holds, and only in a pane.** The shell around the
+//!   checker says that the entry holds, in a variable it sets itself
+//!   ([`mimir_judge::call::HOLD_VARIABLE`]; it starts the checker with an
+//!   empty environment). A pane is where both of Mimir's variables are. Any
+//!   other run asks as before: there is no window of Mimir for that terminal,
+//!   and no AI client of Mimir types there.
+//! - **The connection stays open, and says nothing more.** This program does
+//!   not close its end after the line: an end of the connection tells the
+//!   core that the hook is gone (the user ended the wait in Claude Code), and
+//!   the question leaves the window.
+//! - **A Mimir that is away for a moment is waited for** ([`Times::unreached`]):
+//!   nobody takes the connection, or it ends without an answer. Tried again
+//!   every second for that long, counted anew after each connection that was
+//!   made, and never beyond the whole patience.
+//! - **Who answered** is held against what a real Mimir passes
+//!   ([`super::answerer::may_lift`]) before a yes counts. A no needs no proof.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use mimir_judge::call::{
+    Held, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS, HOLD_UNREACHED_SECONDS, HOLD_VALUE,
+    HOLD_VARIABLE,
+};
+
+/// The most bytes of an answer that are read.
+const MAX_ANSWER: usize = 64;
+/// How long between two tries to reach the Mimir of the pane.
+const PAUSE: Duration = Duration::from_secs(1);
+/// How long the Mimir of the pane may take to take the line.
+const WRITE_PATIENCE: Duration = Duration::from_secs(2);
+
+/// How long a held call waits.
+pub(super) struct Times {
+    /// For the answer, from the first try on.
+    pub(super) patience: Duration,
+    /// For a Mimir that does not take the connection, or ended one without
+    /// an answer.
+    pub(super) unreached: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            patience: Duration::from_secs(HOLD_PATIENCE_SECONDS + HOLD_MARGIN_SECONDS),
+            unreached: Duration::from_secs(HOLD_UNREACHED_SECONDS),
+        }
+    }
+}
+
+/// The mark of the pane and the socket of its Mimir, if the entry of this
+/// hook holds and the hook runs in a pane of Mimir. An emptied socket
+/// variable is a socket nobody listens at, not a missing variable.
+pub(super) fn pane() -> Option<(String, PathBuf)> {
+    if std::env::var(HOLD_VARIABLE).ok().as_deref() != Some(HOLD_VALUE) {
+        return None;
+    }
+    let mark = std::env::var(super::MARK_VARIABLE)
+        .ok()
+        .filter(|mark| super::is_mark(mark))?;
+    let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from)?;
+    Some((mark, named))
+}
+
+/// What came of one connection.
+enum Said {
+    /// One of the two fixed lines.
+    Answer(Held),
+    /// Something else: the answer to a check of a core that does not hold
+    /// yet, or nothing that is a line.
+    Other,
+    /// Nothing until the patience was over.
+    Late,
+    /// The connection ended without a word, or could not be used.
+    Gone,
+}
+
+/// Puts the question in `line` ([`mimir_judge::call::Call::hold_line`]) to
+/// the Mimir at `named` and waits for its answer. `places` and `others` are
+/// where Mimir's sockets lie and who else listens there, for the look at who
+/// answered.
+pub(super) fn put(
+    named: &Path,
+    line: &[u8],
+    places: &[PathBuf],
+    others: &[PathBuf],
+    times: &Times,
+) -> Held {
+    let end = Instant::now() + times.patience;
+    let mut tries_until = (Instant::now() + times.unreached).min(end);
+    loop {
+        if let Some(stream) = super::check::reach_at_once(named) {
+            // Who listens is kept of the very connection the answer comes
+            // over.
+            let listener = super::answerer::listener_of(&stream);
+            match asked(stream, line, end) {
+                Said::Answer(Held::Yes) => {
+                    let proven = super::answerer::may_lift(named, listener, places, others);
+                    return if proven {
+                        Held::Yes
+                    } else {
+                        Held::No("unproven")
+                    };
+                }
+                Said::Answer(no) => return no,
+                Said::Other => return Held::No("mimir_unreadable"),
+                Said::Late => return Held::No("time"),
+                // It was there a moment ago: it may be starting anew.
+                Said::Gone => tries_until = (Instant::now() + times.unreached).min(end),
+            }
+        }
+        let now = Instant::now();
+        if now >= tries_until {
+            return Held::No("mimir_unreachable");
+        }
+        std::thread::sleep(PAUSE.min(tries_until.saturating_duration_since(now)));
+    }
+}
+
+/// Sends the line over one connection and reads the one line that comes
+/// back, until `end`.
+fn asked(mut stream: UnixStream, line: &[u8], end: Instant) -> Said {
+    if stream.set_write_timeout(Some(WRITE_PATIENCE)).is_err() || stream.write_all(line).is_err()
+    {
+        return Said::Gone;
+    }
+    let mut answer = Vec::new();
+    let mut part = [0_u8; MAX_ANSWER];
+    loop {
+        let left = end
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return Said::Gone;
+        }
+        match stream.read(&mut part) {
+            // The other end closed: without a word, or in the middle of one.
+            Ok(0) if answer.is_empty() => return Said::Gone,
+            Ok(0) => return Said::Other,
+            Ok(read) => {
+                answer.extend_from_slice(&part[..read]);
+                if answer.contains(&b'\n') || answer.len() > MAX_ANSWER {
+                    break;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= end {
+                    return Said::Late;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Said::Gone,
+        }
+    }
+    // Exactly one of the fixed lines, and nothing behind it.
+    match Held::parse_answer(&answer) {
+        Some(held) => Said::Answer(held),
+        None => Said::Other,
+    }
+}

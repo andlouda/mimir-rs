@@ -10,8 +10,13 @@ use crate::bar;
 use crate::command::{self, Place, Reached};
 use crate::limits::Limit;
 
+mod held;
 mod judging;
 
+pub use held::{
+    held_denial, held_reason, Held, HELD_WHYS, HOLD, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS,
+    HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE,
+};
 pub use judging::{auto_leaves_out, verdict, verdict_only_bar};
 
 /// The tools the hook checks, as Claude Code names them, in the order of
