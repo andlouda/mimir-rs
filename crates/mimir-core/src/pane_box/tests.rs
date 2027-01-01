@@ -184,16 +184,30 @@ fn only_what_a_box_left_that_is_gone_is_removed() {
 
     mimir_box::remove_left_in(place.path(), YOUNG).unwrap();
     assert!(at(left).exists(), "it may be one that is just being made");
-    mimir_box::remove_left_in(place.path(), Duration::ZERO).unwrap();
-    assert!(!at(left).exists());
+    // Not at one look: a child that another test starts just now shares every
+    // lock of this process until it runs its own program (red on x86-64 on
+    // 1 January 2027).
+    let goes = |name: &str| {
+        let began = std::time::Instant::now();
+        loop {
+            mimir_box::remove_left_in(place.path(), Duration::ZERO).unwrap();
+            if !at(name).exists() {
+                return true;
+            }
+            if began.elapsed() > Duration::from_secs(20) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    assert!(goes(left));
     for name in [runs].into_iter().chain(others) {
         assert!(at(name).join("file").exists(), "{name}");
     }
     assert!(at(link).is_symlink());
     // And once its process is gone, however it ended, that one goes too.
     drop(held);
-    mimir_box::remove_left_in(place.path(), Duration::ZERO).unwrap();
-    assert!(!at(runs).exists());
+    assert!(goes(runs));
 }
 
 /// Fails if a place of the core gets lost on the way, if a word of the
