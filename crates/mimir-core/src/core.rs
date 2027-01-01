@@ -608,6 +608,14 @@ enum Envelope {
         enter: u64,
         agent: Option<ProcessId>,
     },
+    /// A checking hook of this machine may have had the agent of this pane ask
+    /// so long ago, and could tell nobody (`hooks_here::silence_of`). Whether
+    /// that holds an Enter now.
+    CheckerWasSilent {
+        pane: PaneId,
+        ago: std::time::Duration,
+        reply: oneshot::Sender<bool>,
+    },
     /// No hook of this machine will tell of the Enter of the user's that the
     /// pane took at this moment (`hooks_here`). `heard`: whose hooks were
     /// heard of the pane when that was looked up.
@@ -2565,6 +2573,9 @@ async fn serve(
             }
             Some(Envelope::FrontAtEnter { pane, enter, agent }) => {
                 state.agent_got_the_enter(pane, enter, agent);
+            }
+            Some(Envelope::CheckerWasSilent { pane, ago, reply }) => {
+                let _ = reply.send(state.checker_was_silent(pane, ago));
             }
             Some(Envelope::NoHookTells { pane, at, heard }) => {
                 state.user_entered_unheard(pane, at, &heard);

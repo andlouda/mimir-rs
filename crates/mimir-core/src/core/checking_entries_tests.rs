@@ -33,6 +33,7 @@ fn agent(user: &Path, others: &[PathBuf], written_out: &[String]) -> Agent {
 /// program that is gone, or cannot be run, passing for one that speaks.
 #[test]
 fn every_checking_entry_counts_and_has_to_have_its_program() {
+    crate::core::hooks_here::note_the_clock();
     let place = tempfile::tempdir().unwrap();
     let place = place.path();
     let (user, project) = (place.join("user.json"), place.join("project.json"));
@@ -66,6 +67,13 @@ fn every_checking_entry_counts_and_has_to_have_its_program() {
             assert!(entries.may_ask_in_silence(), "{command}");
         }
     }
+    // Its program changed while the agent ran: before that it may have been
+    // away. Not where the agent is younger.
+    let entries = of(&settings(&[&one]), "{}", &[]);
+    let hour = Duration::from_secs(3600);
+    assert!(entries.silent_ago(Some(hour)).is_some());
+    assert!(entries.silent_ago(None).is_some(), "nobody knows its age");
+    assert_eq!(entries.silent_ago(Some(Duration::ZERO)), None);
     // What reports is none that checks, whatever became of it.
     let reports = crate::claude_hooks::hook_command(&gone);
     let entries = of(

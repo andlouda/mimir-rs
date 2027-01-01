@@ -11,8 +11,9 @@
 //!   of a hook of this machine that says something of a call
 //!   ([`super::checked_calls`]);
 //! - **whether one of them may ask without a word**, its program not being there
-//!   ([`super::hooks_here::Look::lacks_a_checker`]): then the Enter in that pane
-//!   is the user's, as on a host whose hooks nobody hears.
+//!   ([`super::hooks_here::silence_of`]): then the Enter in that pane is the
+//!   user's, as on a host whose hooks nobody hears, and stays so until the agent
+//!   was at rest: a dialog outlives the return of the program.
 //!
 //! The same places are looked at as for the question whether a hook reports
 //! ([`super::hooks_here`]). Where one cannot be read, or an entry cannot be
@@ -21,10 +22,11 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
-use super::hooks_here::{agent_of, managed, Agent};
+use super::hooks_here::{agent_of, changed_ago, managed, Agent};
 use crate::claude_hooks::{self, FileState, ProgramState, HOOK_PROGRAM};
 use crate::lineage::{self, ProcessId};
 
@@ -42,6 +44,9 @@ pub(super) struct Entries {
     unclear: bool,
     /// The program of one cannot be started.
     lacks_a_program: bool,
+    /// How long ago one of the programs was put in its place or changed, the
+    /// last of them: before that it may not have been there.
+    changed: Option<Duration>,
 }
 
 impl Entries {
@@ -55,6 +60,17 @@ impl Entries {
     /// Whether one of them may have Claude Code ask without a word to anybody.
     pub(super) fn may_ask_in_silence(&self) -> bool {
         self.unclear || self.lacks_a_program
+    }
+
+    /// How long ago one of them may last have done so, for an agent that runs
+    /// for so long (`None`: nobody can say). A dialog from then stands on when
+    /// the program is back.
+    pub(super) fn silent_ago(&self, runs_for: Option<Duration>) -> Option<Duration> {
+        if self.may_ask_in_silence() {
+            return Some(Duration::ZERO);
+        }
+        let under_the_agent = |ago: &Duration| runs_for.is_none_or(|runs_for| *ago <= runs_for);
+        self.changed.filter(under_the_agent)
     }
 
     pub(super) fn of(agent: &Agent) -> Self {
@@ -103,6 +119,9 @@ impl Entries {
                 Named::Checker(program) => {
                     let state = claude_hooks::program_state(&program);
                     self.lacks_a_program |= state != ProgramState::Ready;
+                    // Where nobody can say when, it was just now.
+                    let changed = changed_ago(&program).unwrap_or_default();
+                    self.changed = Some(self.changed.map_or(changed, |last| last.min(changed)));
                     self.commands.insert(command.to_owned());
                 }
                 Named::Other => {}

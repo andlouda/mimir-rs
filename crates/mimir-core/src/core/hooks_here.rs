@@ -131,15 +131,30 @@ impl Look {
     }
 }
 
-/// Whether a Claude Code of this pane has a checking entry of Mimir's that may
-/// have it ask without a word to anybody: its program is not there
-/// ([`super::checking_entries`]). `true` as well where nobody can say.
-pub(super) async fn may_ask_in_silence(host: &dyn Host, root: Root) -> bool {
+/// Whether a checking entry of Mimir's may have had a Claude Code ask without a
+/// word to anybody: its program was not there ([`super::checking_entries`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Silence {
+    Never,
+    /// So long ago at the last; zero: it may do so now.
+    Ago(Duration),
+    /// It could not be looked at this time.
+    Unknown,
+}
+
+/// The same for the agents of one pane.
+pub(super) async fn silence_of(host: &dyn Host, root: Root) -> Silence {
     let silent = |agents: &[Agent]| {
-        let mut entries = agents.iter().map(Entries::of);
-        entries.any(|entries| entries.may_ask_in_silence())
+        let each = agents
+            .iter()
+            .filter_map(|agent| Entries::of(agent).silent_ago(agent.runs_for));
+        each.min()
     };
-    with_agents_of(host, root, silent).await.unwrap_or(true)
+    match with_agents_of(host, root, silent).await {
+        Some(Some(ago)) => Silence::Ago(ago),
+        Some(None) => Silence::Never,
+        None => Silence::Unknown,
+    }
 }
 
 /// Asks `look` about every Claude Code of a pane, away from the runtime. `None`
@@ -374,18 +389,28 @@ fn has_changed_within(file: &Path, time: Duration) -> bool {
         .any(|about| is_younger_than(about, time))
 }
 
+/// How long ago this file was written or put in its place, at the least: as much
+/// less as the clock was set since Mimir started. `None` where nobody can say.
+pub(super) fn changed_ago(file: &Path) -> Option<Duration> {
+    let about = std::fs::metadata(file).ok()?;
+    let ago = changed_at(&about)?.elapsed().ok()?;
+    Some(ago.saturating_sub(clock_was_set_by()?))
+}
+
+fn changed_at(about: &std::fs::Metadata) -> Option<SystemTime> {
+    let seconds = u64::try_from(about.ctime()).ok()?;
+    let nanos = u32::try_from(about.ctime_nsec()).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos))
+}
+
 fn is_younger_than(about: std::io::Result<std::fs::Metadata>, time: Duration) -> bool {
     let about = match about {
         Ok(about) => about,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };
-    let (Ok(seconds), Ok(nanos)) = (
-        u64::try_from(about.ctime()),
-        u32::try_from(about.ctime_nsec()),
-    ) else {
+    let Some(changed) = changed_at(&about) else {
         return true;
     };
-    let changed = SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
     // One that lies ahead of the clock says nothing.
     changed.elapsed().map_or(true, |since| since <= time)
 }

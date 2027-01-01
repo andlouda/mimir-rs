@@ -198,6 +198,9 @@ async fn a_yes_reaches_the_hook_with_both_entries_in_the_log() {
     assert_eq!(puts[0].0, PaneId(3));
     assert_eq!(puts[0].1, "rm");
     assert_eq!(puts[0].3, "rm -rf build");
+    // The core knows that this hook asks nothing in the terminal.
+    let holding = core.holding.lock().unwrap().clone();
+    assert_eq!(holding, [(PaneId(3), "toolu_01ABC".to_owned())]);
     // Nothing of the call is in the log.
     assert!(core.overs.lock().unwrap().is_empty());
 }
@@ -617,6 +620,8 @@ async fn a_call_asked_about_in_the_terminal_gets_the_same_question_and_no_yes() 
     assert_eq!(served.logged, ["hook_held", "hook_held_yes_user"]);
     let answers = core.answers.lock().unwrap().clone();
     assert_eq!(answers, [(PaneId(3), "toolu_01ABC".to_owned(), true)]);
+    // This hook asks there: the core is not told that it waits.
+    assert!(core.holding.lock().unwrap().is_empty());
 
     // Kept by the hook's word, by the core's own look, or by fields nobody
     // sees: noted as the user's alone.

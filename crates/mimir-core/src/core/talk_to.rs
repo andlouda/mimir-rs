@@ -52,7 +52,7 @@ use mimir_proto::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 
-use super::hooks_here;
+use super::hooks_here::{self, Silence};
 use super::question_doubt::runs_checks;
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
@@ -186,10 +186,10 @@ impl State {
                     // And a checking hook whose program is gone has Claude Code
                     // ask, and nobody tells (finding M1 of the review of
                     // `0f95595d..bd596304`).
-                    let silent = hooks_here::may_ask_in_silence(host.as_ref(), root.clone());
+                    let silent = hooks_here::silence_of(host.as_ref(), root.clone());
                     let front = agent_front::answer(host.as_ref(), root);
-                    let (front, is_silent) = tokio::join!(front, silent);
-                    silently = is_silent;
+                    let (front, silence) = tokio::join!(front, silent);
+                    silently = is_held_by(silence, pane, &back).await;
                     front
                 }
                 None => Response::AgentInFront {
@@ -268,6 +268,24 @@ impl State {
         }
         self.handle(request, stamp, reply);
     }
+}
+
+/// Whether a checking hook that asked, or may have, without a word holds the
+/// Enter in this pane. The core keeps it: the dialog outlives the return of the
+/// program, and ends by the agent at rest alone.
+async fn is_held_by(silence: Silence, pane: PaneId, back: &mpsc::WeakSender<Envelope>) -> bool {
+    let ago = match silence {
+        Silence::Never => return false,
+        Silence::Unknown => return true,
+        Silence::Ago(ago) => ago,
+    };
+    let Some(back) = back.upgrade() else {
+        return true;
+    };
+    let (reply, held) = oneshot::channel();
+    let told = Envelope::CheckerWasSilent { pane, ago, reply };
+    // Where nobody answers it holds.
+    back.send(told).await.is_err() || held.await.unwrap_or(true)
 }
 
 /// Whether the hooks of a host still find the socket that leads here, asked

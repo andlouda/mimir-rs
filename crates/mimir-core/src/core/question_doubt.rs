@@ -20,6 +20,9 @@
 //!   its session began or ended, another agent was found in the pane, or the
 //!   user pressed a key that may have answered it.
 //! - **A call of a checked tool is open** ([`super::checked_calls`]).
+//! - **The program of a checking hook of this machine was not there**
+//!   ([`State::checker_was_silent`]): the shell around it asked, and nobody
+//!   told. Its return ends no dialog.
 //! - **Checking hooks may ask and cannot tell Mimir anything**: on a host
 //!   ([`SshHost::checks_unheard`]), or here in a run without their socket. That
 //!   they are heard again, or are gone, says nothing of what they asked before.
@@ -440,7 +443,26 @@ impl State {
         kept.is_some_and(|kept| kept.calls.asking() == Some(WaitsFor::Permission))
     }
 
+    /// A checking hook may have had the agent of this pane ask so long ago,
+    /// without a word to anybody. Whether a question may stand since then.
+    pub(super) fn checker_was_silent(&mut self, pane: PaneId, ago: Duration) -> bool {
+        let Some(then) = Instant::now().checked_sub(ago) else {
+            return true;
+        };
+        let over = self.agent_more.cleared.get(&pane);
+        if !ago.is_zero() && over.is_some_and(|over| *over > then) {
+            return false;
+        }
+        if self.panes.contains_key(&pane) {
+            self.unproven(pane, then);
+        }
+        true
+    }
+
+    /// What is older than this moment is over: the agent was at rest after a
+    /// prompt of the user's from then, or nobody will ever tell.
     fn end_doubt(&mut self, pane: PaneId, prompt: Instant) {
+        self.agent_more.cleared.insert(pane, prompt);
         let doubt = self.agent_more.doubt.get(&pane);
         if doubt.is_some_and(|doubt| doubt.since < prompt) {
             self.agent_more.doubt.remove(&pane);

@@ -71,23 +71,31 @@ async fn a_checking_entry_without_its_program_leaves_every_enter_to_the_user() {
         "cd '{0}'; HOME='{0}/home' ./claude 300 & exec cat",
         place.path().display()
     );
-    let opened = setup.core.request(Request::OpenPane {
-        command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
-        directory: None,
-        session: None,
-        columns: 80,
-        rows: 24,
-    });
-    let Response::PaneOpened { pane } = opened.await else {
-        panic!("no pane");
+    let open = || async {
+        let opened = setup.core.request(Request::OpenPane {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), script.clone()]),
+            directory: None,
+            session: None,
+            columns: 80,
+            rows: 24,
+        });
+        let Response::PaneOpened { pane } = opened.await else {
+            panic!("no pane");
+        };
+        pane
     };
-    let front = || async {
-        let asked = Request::AgentInFront { pane };
-        match setup.core.request(asked).await {
-            Response::AgentInFront { front } => front,
-            other => panic!("no answer about the agent: {other:?}"),
+    let pane = open().await;
+    let front_of = |pane| {
+        let core = &setup.core;
+        async move {
+            let asked = Request::AgentInFront { pane };
+            match core.request(asked).await {
+                Response::AgentInFront { front } => front,
+                other => panic!("no answer about the agent: {other:?}"),
+            }
         }
     };
+    let front = || front_of(pane);
     let becomes = |wanted: InFront| async move {
         for _ in 0..500 {
             if front().await == wanted {
@@ -97,13 +105,60 @@ async fn a_checking_entry_without_its_program_leaves_every_enter_to_the_user() {
         }
         false
     };
+    // The agent has to run before anything can be seen of it.
     assert!(becomes(InFront::Unknown).await, "its program is gone");
     std::fs::write(&hook, "#!/bin/sh\n").expect("a program");
     std::fs::set_permissions(&hook, Permissions::from_mode(0o644)).expect("its mode");
     assert_eq!(front().await, InFront::Unknown, "not to be run");
+    // It is back, and what it asked before stands on: until the agent was at
+    // rest after a prompt of the user's (the fake one never tells).
     std::fs::set_permissions(&hook, Permissions::from_mode(0o755)).expect("its mode");
-    assert!(becomes(claude()).await, "it is there");
+    assert_eq!(
+        front().await,
+        InFront::Unknown,
+        "a dialog outlives its return"
+    );
     let _ = setup.core.request(Request::ClosePane { pane }).await;
+    // An agent that began under the program as it is has no such dialog.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let pane = open().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(front_of(pane).await, claude());
+    let _ = setup.core.request(Request::ClosePane { pane }).await;
+}
+
+/// The program is back, or was exchanged, and nobody looked meanwhile. The
+/// production change this fails for: the state of this moment deciding about a
+/// dialog from before; or the doubt never ending, or coming again for the same
+/// change once the agent was at rest.
+#[tokio::test]
+async fn what_a_silent_hook_asked_is_over_once_the_agent_was_at_rest() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    let changed = std::time::Instant::now();
+    let silent = |ago: Duration| {
+        let (reply, answer) = oneshot::channel();
+        let told = Envelope::CheckerWasSilent {
+            pane: setup.pane,
+            ago,
+            reply,
+        };
+        let core = &setup.core;
+        async move {
+            assert!(core.envelopes.send(told).await.is_ok());
+            answer.await.expect("an answer")
+        }
+    };
+    assert!(silent(changed.elapsed()).await);
+    assert!(setup.is_the_users().await);
+    setup.hook(E::Stop, None).await;
+    assert!(setup.is_the_users().await, "no prompt of the user's");
+    setup.user_has_an_answer().await;
+    assert!(!setup.is_the_users().await);
+    assert!(!silent(changed.elapsed()).await, "the same change");
+    assert!(!setup.is_the_users().await);
+    assert!(silent(Duration::ZERO).await, "it is away now");
+    assert!(setup.is_the_users().await);
 }
 
 /// Finding L2: a start of Mimir with two dialogs, and a Claude Code that is

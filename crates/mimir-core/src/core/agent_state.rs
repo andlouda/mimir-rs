@@ -64,6 +64,9 @@ pub(super) struct AgentMore {
     pub(super) prompted: std::collections::HashMap<PaneId, super::question_doubt::Prompted>,
     /// Whose hooks were heard in this run, of each pane here.
     pub(super) heard: std::collections::HashMap<PaneId, super::hooks_here::Heard>,
+    /// Up to when nothing can stand in a pane any more that a hook asked
+    /// ([`super::question_doubt`]).
+    pub(super) cleared: std::collections::HashMap<PaneId, Instant>,
     /// The panes whose known question is one the core itself judged, and
     /// nothing else: no hook has said that it asks, and no dialog was told.
     judged_alone: std::collections::HashSet<PaneId>,
@@ -588,6 +591,7 @@ impl State {
         self.agent_more.entered.remove(&pane);
         self.agent_more.prompted.remove(&pane);
         self.agent_more.front_at_enter.remove(&pane);
+        self.agent_more.cleared.remove(&pane);
         self.agent_more.judged_alone.remove(&pane);
         self.agent_more.last_enter.remove(&pane);
         self.agent_more.asked_at.remove(&pane);
