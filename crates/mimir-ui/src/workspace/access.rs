@@ -234,6 +234,11 @@ pub(super) struct Question {
     /// It asks about a call of an agent that Mimir's checking hook holds,
     /// and about no call of an AI client (`held_calls`): what it says of it.
     held: Option<HeldWords>,
+    /// The user closed it without an answer (only a question about a held
+    /// call can be closed). It stands behind every question that is not
+    /// hidden, answers nothing, and comes back by the row that counts the
+    /// hidden ones.
+    hidden: bool,
 }
 
 /// What the question about a held call of an agent says beside the call
@@ -671,7 +676,7 @@ impl Workspace {
                     .show(&question_notice(question.tool.name(), question.tool.pane()));
                 window.request_attention();
             }
-            self.questions.push_back(Question {
+            self.queue_question(Question {
                 id,
                 question,
                 answer,
@@ -682,6 +687,7 @@ impl Workspace {
                 reach: Rc::default(),
                 read_on: None,
                 held: None,
+                hidden: false,
             });
             self.show_front(window, cx);
         } else {
@@ -738,7 +744,7 @@ impl Workspace {
             check: None,
             once: None,
         };
-        self.questions.push_back(Question {
+        self.queue_question(Question {
             id,
             question,
             answer: Responder::Plain(answer),
@@ -749,10 +755,61 @@ impl Workspace {
             reach: Rc::default(),
             read_on: None,
             held: Some(words),
+            hidden: false,
         });
         self.show_front(window, cx);
         cx.notify();
         true
+    }
+
+    /// Takes a question into the bar: behind those that stand, in front of
+    /// those the user has hidden, which stay last.
+    fn queue_question(&mut self, question: Question) {
+        let hidden = self.questions.iter().position(|one| one.hidden);
+        let at = hidden.unwrap_or(self.questions.len());
+        self.questions.insert(at, question);
+    }
+
+    /// The user closes the question `id` without an answer (`docs/SPEC.md`,
+    /// "Die Frage lässt sich schließen"). Only a question about a held call
+    /// can be closed, and only the one that stands at the front. Nothing is
+    /// answered: it goes behind the others, and the row that counts the
+    /// hidden ones brings it back.
+    fn hide_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let closable = self
+            .questions
+            .front()
+            .is_some_and(|first| first.id == id && first.held.is_some() && !first.hidden);
+        if !closable {
+            return;
+        }
+        if let Some(mut question) = self.questions.pop_front() {
+            question.hidden = true;
+            self.questions.push_back(question);
+        }
+        self.question_words = None;
+        self.show_front(window, cx);
+        cx.notify();
+    }
+
+    /// Brings every hidden question back into the bar. Its answers rest
+    /// anew: the buttons have just come under the pointer.
+    fn show_hidden_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        for question in &mut self.questions {
+            if question.hidden {
+                question.hidden = false;
+                question.unchanged = Some(now);
+            }
+        }
+        self.show_front(window, cx);
+        self.draw_when_answers_count(window, cx);
+        cx.notify();
+    }
+
+    /// How many questions the user has hidden.
+    pub fn hidden_questions(&self) -> usize {
+        self.questions.iter().filter(|one| one.hidden).count()
     }
 
     /// Takes the question `id` out of the bar without an answer: whoever
@@ -1450,6 +1507,44 @@ impl Workspace {
         }
     }
 
+    /// The row in the place of the bar while every question that is left is
+    /// hidden: how many held calls wait, and the one control that brings
+    /// them back. Fixed words only.
+    fn hidden_row(&self, cx: &mut Context<Self>) -> Div {
+        let count = self.hidden_questions();
+        let show = div()
+            .id("ai-question-show")
+            .debug_selector(|| "ai-question-show".into())
+            .flex_none()
+            .px(theme::m(theme::PAD))
+            .border_1()
+            .border_color(rgb(theme::LINE))
+            .hover(|style| style.bg(rgb(theme::LINE)))
+            .child(t!("question.held_show").into_owned())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.show_hidden_questions(window, cx)),
+            );
+        div()
+            .debug_selector(|| "ai-question-hidden".into())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme::m(theme::PAD))
+            .px(theme::m(theme::PAD))
+            .py(theme::m(theme::PAD_SMALL))
+            .border_t_1()
+            .border_color(rgb(theme::LINE))
+            .bg(rgb(theme::SURFACE_RAISED))
+            .text_color(rgb(theme::TEXT))
+            .font_family(theme::PROSE_FONT)
+            .text_size(theme::m(theme::PROSE_SIZE))
+            .line_height(theme::m(theme::PROSE_LINE))
+            .child(t!("question.held_hidden", count = count).into_owned())
+            .child(show)
+    }
+
     /// The bar with the question and its answers.
     ///
     /// The user has to be able to read the whole question before a yes, in
@@ -1465,6 +1560,12 @@ impl Workspace {
     /// ([`Question::takes_yes`]). Until then the button for it says what is
     /// missing, in the place where the yes will stand.
     pub(super) fn question_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        // Only hidden questions are left: a row says how many, and brings
+        // them back. No key answers anything while it stands.
+        if self.questions.front().is_some_and(|first| first.hidden) {
+            self.question_drawn.set(None);
+            return Some(self.hidden_row(cx));
+        }
         self.question_drawn
             .set(self.questions.front().map(|first| first.id));
         let parts = self.question_parts()?;
@@ -1519,6 +1620,19 @@ impl Workspace {
             t!("question.refuse").into_owned(),
             Verdict::Refuse,
         );
+        // A question about a held call can be closed: it is hidden, nothing
+        // is answered, and it stays within reach (`hide_question`).
+        let close = first.held.is_some().then(|| {
+            answer(
+                "ai-question-close",
+                t!("question.held_close").into_owned(),
+                theme::TEXT,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.hide_question(id, window, cx)),
+            )
+        });
         // Why the yes is not possible yet stands where the yes will be. Its
         // words keep their room afterwards, not to be seen: no button moves
         // under the pointer when the end of the text comes into view.
@@ -1688,6 +1802,7 @@ impl Workspace {
             .items_center()
             .gap(theme::m(theme::PAD_SMALL))
             .children(time)
+            .children(close)
             .child(refuse)
             .children(always)
             .children(for_pane)
