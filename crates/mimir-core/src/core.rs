@@ -593,9 +593,10 @@ enum Envelope {
     AnswerDelivered {
         pane: PaneId,
         keys: mimir_agents::AnswerKeys,
-        /// It ends the doubt about a question nobody told of
-        /// ([`question_doubt`]).
-        ends_doubt: bool,
+        /// It is the user's own, or has their yes.
+        is_the_users: bool,
+        /// It holds an Enter.
+        enter: bool,
     },
     /// Lines of hooks on the host of this profile were lost to a limit:
     /// one of this pane, or lines nobody read (`None`).
@@ -631,9 +632,17 @@ enum Envelope {
         /// Whether the core did not know of the question yet.
         reply: oneshot::Sender<bool>,
     },
-    /// Connections of hooks of this machine were turned away unread a moment
-    /// ago: any pane here may miss a line.
-    LocalHooksLost,
+    /// The checking hook of an agent in this pane said that its last word on
+    /// this call is no question (`hook_server::answer_check`).
+    HookSettled {
+        pane: PaneId,
+        call: String,
+        reply: oneshot::Sender<()>,
+    },
+    /// A line of a hook of this machine was lost a moment ago: one of this
+    /// pane, or one nobody can say whose it was (`None`): any pane here may
+    /// miss it.
+    LocalHooksLost(Option<PaneId>),
     /// Has the core take a pane for one on this host that has this mark, for
     /// a test.
     #[cfg(test)]
@@ -802,11 +811,27 @@ impl CoreLink {
         answer.await.unwrap_or(true)
     }
 
-    /// Tells the core that connections of hooks of this machine were turned
-    /// away unread.
-    pub(crate) async fn lost_local(&self) {
+    /// Tells the core that the checking hook of the agent of a pane asks
+    /// nothing about this call. Back once the core has taken it in.
+    pub(crate) async fn hook_settled(&self, pane: PaneId, call: String) {
+        let (reply, answer) = oneshot::channel();
+        {
+            let Some(core) = self.0.upgrade() else {
+                return;
+            };
+            let told = Envelope::HookSettled { pane, call, reply };
+            if core.send(told).await.is_err() {
+                return;
+            }
+        }
+        let _ = answer.await;
+    }
+
+    /// Tells the core that a line of a hook of this machine was lost: one of
+    /// this pane, or of any.
+    pub(crate) async fn lost_local(&self, pane: Option<PaneId>) {
         if let Some(core) = self.0.upgrade() {
-            let _ = core.send(Envelope::LocalHooksLost).await;
+            let _ = core.send(Envelope::LocalHooksLost(pane)).await;
         }
     }
 
@@ -929,6 +954,9 @@ impl Core {
         let hook_socket = hook_listener
             .as_ref()
             .map(|listener| listener.path().to_owned());
+        let hook_watch = hook_socket
+            .as_deref()
+            .map(crate::hook_server::SocketWatch::of);
         // The hooks of SSH hosts reach the core by sockets beside it, and
         // are written into the same log. Their sockets on the hosts are
         // named after this device, so that two devices with the same
@@ -1260,6 +1288,7 @@ impl Core {
             hook_states: HashMap::new(),
             check_counts: HashMap::new(),
             hook_socket,
+            hook_watch,
             hook_serving,
             host_plans: HashMap::new(),
             hook_task,
@@ -1349,12 +1378,29 @@ impl Core {
         self.send_from(InputSource::Client, request)
     }
 
+    /// The same for input of a client that the user has just said yes to
+    /// (`Stamp::agreed`): it is held like a client's, and where it holds an
+    /// Enter that one has the user's word.
+    pub fn send_on_a_yes(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        self.send_stamped(Stamp::agreed(), request)
+    }
+
     fn send_from(
         &self,
         source: InputSource,
         request: Request,
     ) -> impl Future<Output = Response> + Send + 'static {
-        let stamp = Stamp::now(source_of(source, &request));
+        self.send_stamped(Stamp::now(source_of(source, &request)), request)
+    }
+
+    fn send_stamped(
+        &self,
+        stamp: Stamp,
+        request: Request,
+    ) -> impl Future<Output = Response> + Send + 'static {
         let queued = self.queue(request, stamp);
         async move {
             match queued {
@@ -1993,6 +2039,8 @@ struct State {
     check_counts: HashMap<PaneId, PaneChecks>,
     /// The socket of the hooks, if the core serves one.
     hook_socket: Option<PathBuf>,
+    /// Whether the hooks still find it there ([`question_doubt`]).
+    hook_watch: Option<crate::hook_server::SocketWatch>,
     /// What the sockets for the hooks of SSH hosts need, if the core serves
     /// hooks at all.
     hook_serving: Option<HookServing>,
@@ -2405,12 +2453,13 @@ async fn serve(
             Some(Envelope::AnswerDelivered {
                 pane,
                 keys,
-                ends_doubt,
+                is_the_users,
+                enter,
             }) => {
-                if ends_doubt {
-                    state.doubt_is_answered(pane);
+                if is_the_users && enter {
+                    state.user_entered(pane);
                 }
-                state.answer_seen(pane, keys);
+                state.answer_seen(pane, keys, is_the_users);
             }
             Some(Envelope::RemoteHookLost {
                 profile,
@@ -2453,7 +2502,11 @@ async fn serve(
             Some(Envelope::HookAsked { pane, rule, reply }) => {
                 let _ = reply.send(state.hook_asked(pane, rule));
             }
-            Some(Envelope::LocalHooksLost) => state.local_lines_lost(),
+            Some(Envelope::HookSettled { pane, call, reply }) => {
+                state.hook_settled(pane, &call);
+                let _ = reply.send(());
+            }
+            Some(Envelope::LocalHooksLost(pane)) => state.local_lines_lost(pane),
             #[cfg(test)]
             Some(Envelope::OnHost(pane, host, mark)) => {
                 state.pane_hosts.insert(pane, host);
@@ -2689,7 +2742,7 @@ impl State {
             Request::Input { pane, bytes } => {
                 // What answers a question of Claude Code ends the wait of
                 // the pane for it, once the pane has taken it.
-                let reply = self.answer_watched(pane, &bytes, reply);
+                let reply = self.answer_watched(pane, &bytes, stamp, reply);
                 (
                     pane,
                     Command::Input {
@@ -5292,6 +5345,8 @@ impl State {
                 // A session that ran already may hold half a typed line:
                 // known before anybody hears of the pane.
                 self.typed_into.existed_before(pane, !anew);
+                // Nor does anybody know which question stood in it.
+                self.came_back(pane, !anew);
                 Response::PaneReopened {
                     pane,
                     anew,
@@ -5322,13 +5377,14 @@ impl State {
             .filter(|pane| claimed.is_none_or(|claimed| claimed == *pane))
             .collect();
         here.sort_unstable();
-        let panes = here
+        let panes: Vec<(PaneId, agent::Root)> = here
             .into_iter()
             .filter_map(|pane| Some((pane, self.root_here(pane)?)))
             .collect();
         hooks::Candidates {
             host: Arc::clone(&self.host),
             claimed,
+            panes_here: claimed.is_some() && !panes.is_empty(),
             panes,
         }
     }
@@ -5755,7 +5811,7 @@ impl State {
         }
         // For the dialog that may follow: whose question it is
         // ([`State::own_question_heard`]).
-        self.check_counted(pane, verdict.decision == Decision::None);
+        self.check_heard(pane);
         let counts = self
             .check_counts
             .entry(pane)
@@ -9686,6 +9742,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 mod agent_state;
 mod boxed_panes;
 mod by_key;
+mod checked_calls;
 mod closed;
 mod entered;
 mod hands;
@@ -9693,6 +9750,7 @@ mod pane_root;
 mod past_sessions;
 mod peer_inside;
 mod question_doubt;
+pub(crate) use question_doubt::UNTOLD;
 mod runtimes;
 mod shell_place;
 mod start;

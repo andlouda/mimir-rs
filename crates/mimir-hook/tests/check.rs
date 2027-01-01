@@ -549,7 +549,7 @@ fn whichever_way_the_hook_comes_to_ask_the_mimir_of_the_pane_is_told() {
     let told_last = lines_now.last().expect("a line").to_string();
     assert!(!told_last.contains("marker-5c1e"), "{told_last}");
 
-    // A call that is let be, and one that is denied: nothing is told.
+    // A call that is let be, and one that is denied: no question is told.
     for command in ["ls -la src", "cat ~/.ssh/id_ed25519"] {
         let (_place, socket) = private_place();
         let lines = says_none_to_all(&socket);
@@ -565,6 +565,56 @@ fn whichever_way_the_hook_comes_to_ask_the_mimir_of_the_pane_is_told() {
         // A line that was sent all the same would be there by now.
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(asked(&kept_when(&lines, 1)), Vec::<Value>::new());
+    }
+}
+
+/// Finding M3 a of the review of `43d38de9..c481c9e0`: Mimir took its own
+/// "none" for the last word of this program, which may be ended after it, or
+/// ask all the same. The production change this fails for: the word not being
+/// said where nothing is asked, or said without the id of the call, where
+/// something is asked, or for a tool that is not checked.
+#[test]
+fn where_the_hook_asks_nothing_it_says_so_of_that_call() {
+    let with_id = |tool: &str, input: &Value, id: &str| {
+        let mut sent: Value = serde_json::from_slice(&event(tool, input)).unwrap();
+        sent["tool_use_id"] = json!(id);
+        serde_json::to_vec(&sent).unwrap()
+    };
+    let word = json!({"v": 1, "settled": "toolu_01AB-c", "mark": MARK});
+    for (tool, input, id, is_said) in [
+        (
+            "Bash",
+            json!({"command": "ls -la src"}),
+            "toolu_01AB-c",
+            true,
+        ),
+        (
+            "Bash",
+            json!({"command": "cat ~/.ssh/id_ed25519"}),
+            "toolu_01AB-c",
+            true,
+        ),
+        (
+            "Bash",
+            json!({"command": "rm -rf x"}),
+            "toolu_01AB-c",
+            false,
+        ),
+        ("Bash", json!({"command": "ls"}), "no id\n", false),
+        ("WebFetch", json!({"url": "x"}), "toolu_01AB-c", false),
+    ] {
+        let (_place, socket) = private_place();
+        let lines = says_none_to_all(&socket);
+        check(Some(&socket), &with_id(tool, &input, id));
+        // A line that was sent all the same would be there by now.
+        std::thread::sleep(Duration::from_millis(300));
+        let lines = lines.lock().unwrap().clone();
+        let said: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line.get("settled").is_some())
+            .collect();
+        let wanted: Vec<&Value> = is_said.then_some(&word).into_iter().collect();
+        assert_eq!(said, wanted, "{tool} {input} {id:?}");
     }
 }
 

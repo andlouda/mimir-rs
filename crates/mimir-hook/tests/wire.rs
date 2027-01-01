@@ -147,6 +147,9 @@ fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
                 "check": {"tool_name": "Bash", "tool_input": {"command": "ls"}},
             })
         );
+        // The one line after them is no call either: the hook asks nothing.
+        let word = seen.recv_timeout(BOUND).expect("the last word");
+        assert!(word.get("settled").is_some(), "{word}");
         assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
     }
     // What the older core says of the call in its own form is taken.

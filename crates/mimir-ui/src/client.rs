@@ -20,6 +20,12 @@ pub trait CoreClient: 'static {
     fn send_for_client(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
         self.send(request)
     }
+
+    /// The same for input of such a client that the user has just said yes
+    /// to. A core that makes no difference takes it as any of a client's.
+    fn send_on_a_yes(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        self.send_for_client(request)
+    }
 }
 
 impl CoreClient for mimir_core::Core {
@@ -29,5 +35,9 @@ impl CoreClient for mimir_core::Core {
 
     fn send_for_client(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
         Box::pin(mimir_core::Core::send_for_client(self, request))
+    }
+
+    fn send_on_a_yes(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        Box::pin(mimir_core::Core::send_on_a_yes(self, request))
     }
 }

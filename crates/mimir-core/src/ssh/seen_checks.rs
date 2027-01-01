@@ -15,8 +15,8 @@ use std::sync::PoisonError;
 
 use mimir_proto::HostCheckEntry;
 
-use super::SshHost;
-use crate::host::Host;
+use super::{SshHost, CHECK_HOOK_SOCKET, NOT_THERE};
+use crate::host::{Host, HostError};
 use crate::remote_hooks::{HostSettings, SeenChecks, WantedCheck};
 
 impl SshHost {
@@ -71,6 +71,47 @@ impl SshHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.check_wanted() || seen.as_ref().is_none_or(SeenChecks::any)
+    }
+
+    /// Whether a checking hook of Mimir's may stand on this host while
+    /// nothing of it can reach the core: the profile has the hooks report
+    /// nothing and a checking entry was read there all the same (one from
+    /// before, or of another device; finding L2 of the review of
+    /// `43d38de9..c481c9e0`), or the way for their lines is known to be gone.
+    /// Its questions are then never told.
+    pub(crate) fn checks_unheard(&self) -> bool {
+        if self.hooks_wanted() {
+            return self.may_check() && matches!(self.forwarding().state, Some(Err(_)));
+        }
+        let seen = self
+            .seen_checks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        seen.as_ref().is_some_and(SeenChecks::any)
+    }
+
+    /// Whether the socket of the hooks on the host is still the one that
+    /// leads here, as the host says it now; `None` where it does not say. One
+    /// that was moved away and back is another one: it has another time of
+    /// its last change. Without a socket of Mimir's nothing can have gone
+    /// ([`SshHost::checks_unheard`] is the word about that).
+    pub(crate) async fn hook_socket_stands(&self) -> Option<bool> {
+        let (carrier, remote, which) = {
+            let forwarding = self.forwarding();
+            let Some(Ok(forwarded)) = &forwarding.state else {
+                return Some(true);
+            };
+            let which = forwarded.which.clone();
+            (forwarding.carrier, forwarded.remote.clone(), which)
+        };
+        let now = self
+            .side_on(carrier?, CHECK_HOOK_SOCKET, &[remote.as_str()], None)
+            .await;
+        match now {
+            Ok(now) => Some(which.is_empty() || now.is_empty() || now == which),
+            Err(HostError::Failed(NOT_THERE)) => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// How the checking entry last read on the host stands against what a

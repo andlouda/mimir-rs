@@ -125,6 +125,9 @@ pub(crate) struct Stamp {
     /// The input is a line of the core's that it sends with Enter, and
     /// that may only be the first text of its pane ([`FirstLine`]).
     first: Option<FirstLine>,
+    /// A client asked for it, and the user said yes to this very input
+    /// ([`Stamp::agreed`]).
+    agreed: bool,
 }
 
 /// What a line that the core sends with Enter carries with it to the
@@ -148,6 +151,7 @@ impl Stamp {
             source,
             at: Instant::now(),
             first: None,
+            agreed: false,
         }
     }
 
@@ -160,7 +164,23 @@ impl Stamp {
             source: InputSource::OnBehalf,
             at: Instant::now(),
             first: Some(first),
+            agreed: false,
         }
+    }
+
+    /// The stamp of input of a client that the user has just said yes to. It
+    /// is a client's still, for every hold; it only says whose word it has.
+    pub(crate) fn agreed() -> Self {
+        Self {
+            agreed: true,
+            ..Self::now(InputSource::Client)
+        }
+    }
+
+    /// Whether the user pressed this themselves or said yes to it. What a
+    /// client put in on its own, a command that ran unasked among it, is not.
+    pub(crate) fn has_the_users_word(&self) -> bool {
+        self.agreed || self.source == InputSource::User
     }
 
     /// What it carries if it stamps such a line.
@@ -278,6 +298,7 @@ mod tests {
             source,
             at: start + Duration::from_millis(ms),
             first: None,
+            agreed: false,
         }
     }
 

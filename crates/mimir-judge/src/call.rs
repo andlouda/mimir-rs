@@ -594,6 +594,30 @@ pub fn asked_line(mark: &str, rule: &str) -> Vec<u8> {
     bytes
 }
 
+/// The member by which a line says that the checking hook asks nothing about
+/// a call ([`settled_line`]), with the id of that call.
+pub const SETTLED: &str = "settled";
+
+/// The line by which the checking hook of this machine tells the Mimir of its
+/// pane that its last word on a call is no question: whatever Claude Code
+/// asks about that call, it asks for itself. The mark of the pane and the id
+/// Claude Code gave the call, with its line break.
+pub fn settled_line(mark: &str, call: &str) -> Vec<u8> {
+    let line = json!({"v": 1, "settled": call, "mark": mark});
+    let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Whether a text is an id of a call as Claude Code gives them: 1 to 64
+/// letters, digits, `_` and `-`.
+pub fn is_call_id(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 /// What the hook prints for Claude Code: the JSON of a decision, or
 /// nothing for no decision.
 pub fn hook_output(verdict: &Verdict) -> Option<String> {

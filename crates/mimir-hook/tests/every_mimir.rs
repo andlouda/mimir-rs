@@ -465,6 +465,16 @@ fn another_mimir_counts_by_its_word_for_a_rule_and_not_by_what_it_cannot_tell() 
     assert!(took < BOUND, "{took:?}");
 }
 
+/// One check came, then the last word of the hook, and nothing else.
+fn is_asked_once(saw: &mpsc::Receiver<Vec<u8>>) {
+    for member in ["check", "settled"] {
+        let line = saw.recv_timeout(Duration::from_secs(2)).expect(member);
+        let line: Value = serde_json::from_slice(&line).expect("a line");
+        assert!(line.get(member).is_some(), "{member}: {line}");
+    }
+    assert!(saw.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
 /// The Mimir of the pane, named by the variable and found again in the
 /// place of the system, is asked once: twice would be two entries in its
 /// log and two of the checks a pane has in a second.
@@ -474,14 +484,12 @@ fn the_mimir_of_the_pane_is_asked_once() {
     let (socket, saw) = listens(runtime.path(), "mimir-rs", b"none\n", Duration::ZERO);
     let (output, _) = check(runtime.path(), Some(&socket), &event("ls"));
     assert_eq!(told(&output), None);
-    assert!(saw.recv_timeout(Duration::from_secs(2)).is_ok());
-    assert!(saw.recv_timeout(Duration::from_millis(300)).is_err());
+    is_asked_once(&saw);
     // By another spelling of the same path as well.
     let spelled = runtime.path().join("mimir-rs").join(".").join("hook.sock");
     let (output, _) = check(runtime.path(), Some(&spelled), &event("ls"));
     assert_eq!(told(&output), None);
-    assert!(saw.recv_timeout(Duration::from_secs(2)).is_ok());
-    assert!(saw.recv_timeout(Duration::from_millis(300)).is_err());
+    is_asked_once(&saw);
 }
 
 /// More directories of Mimir's name than are looked into, and a place of

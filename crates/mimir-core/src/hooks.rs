@@ -126,6 +126,8 @@ pub(crate) struct Candidates {
     /// The host the first process of a session is asked of.
     pub(crate) host: Arc<dyn Host>,
     pub(crate) claimed: Option<PaneId>,
+    /// The claimed pane is one on this machine whose program is known.
+    pub(crate) panes_here: bool,
     pub(crate) panes: Vec<(PaneId, Root)>,
 }
 
@@ -207,6 +209,15 @@ impl HookState {
             }
             Some(session) => self.session_id != *session,
         }
+    }
+
+    /// Whether an event is the kept session's, and says so where its lines
+    /// do: one without a session is not, once another line named it. For what
+    /// an event takes away ([`crate::core`], `own_question_heard`).
+    pub(crate) fn is_of_the_kept(&self, event: &AgentEvent) -> bool {
+        let names_what_others_name =
+            event.session.is_some() || (self.is_remote() && self.host_session.is_none());
+        names_what_others_name && !self.is_of_another(event)
     }
 }
 

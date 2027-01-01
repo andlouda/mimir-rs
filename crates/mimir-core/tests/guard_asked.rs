@@ -77,3 +77,40 @@ fn nothing_but_the_fixed_line_is_read_as_one() {
     let read = guard::read_asked_line(&serde_json::to_vec(&unmarked).unwrap());
     assert!(read.expect("the line is read").mark.is_none());
 }
+
+/// The other last word: nothing is asked about this call. The production
+/// change this fails for: the hook and the core no longer agreeing on the
+/// line, or the reader taking another one for it (a check, a question, an
+/// event, one without a mark, or an id in no form of Claude Code's).
+#[test]
+fn the_word_that_nothing_is_asked_is_read_in_its_one_form_alone() {
+    let line = guard::settled_line(MARK, "toolu_01AB-c");
+    let read = guard::read_settled_line(arrives(&line)).expect("the line is read");
+    assert_eq!(read.call, "toolu_01AB-c");
+    assert_eq!(read.mark.expect("a mark").as_str(), MARK);
+    assert!(guard::read_asked_line(arrives(&line)).is_none());
+    assert!(matches!(
+        guard::read_check_line(arrives(&line)),
+        CheckLine::NotACheck
+    ));
+    for line in [
+        json!({"v": 1, "settled": "", "mark": MARK}),
+        json!({"v": 1, "settled": "a b", "mark": MARK}),
+        json!({"v": 1, "settled": "a".repeat(65), "mark": MARK}),
+        json!({"v": 1, "settled": 7, "mark": MARK}),
+        json!({"v": 2, "settled": "t1", "mark": MARK}),
+        json!({"settled": "t1", "mark": MARK}),
+        json!({"v": 1, "settled": "t1"}),
+        json!({"v": 1, "settled": "t1", "mark": 7}),
+        json!({"v": 1, "settled": "t1", "mark": MARK, "asked": "rm"}),
+        json!({"v": 1, "asked": "rm", "mark": MARK}),
+        json!(["settled", "t1"]),
+    ] {
+        let line = serde_json::to_vec(&line).unwrap();
+        assert!(
+            guard::read_settled_line(&line).is_none(),
+            "{}",
+            String::from_utf8_lossy(&line)
+        );
+    }
+}

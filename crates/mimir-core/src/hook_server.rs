@@ -66,8 +66,12 @@ use crate::seal::{self, Seals};
 use crate::store::Store;
 
 mod auto;
+mod found;
 mod reading;
+mod watch;
+pub(crate) use found::{Found, Loss, Losses};
 pub(crate) use reading::STORE_PATIENCE;
+pub(crate) use watch::SocketWatch;
 
 /// Hooks served at once. A further one is answered with [`turn_away`]: a
 /// check is asked, the line of an event is lost.
@@ -220,6 +224,7 @@ struct Shared {
     link: CoreLink,
     log: Arc<AuditLog>,
     checker: Checker,
+    losses: Losses,
 }
 
 /// What judges the checks of the checking hook on one socket
@@ -500,10 +505,19 @@ pub(crate) async fn record_check(
     )
 }
 
+/// The answer to a line of the checking hook, and what of it did not reach
+/// the core.
+pub(crate) struct Answered {
+    /// `None`: the line wants no verdict, and gets the one byte of an event.
+    pub(crate) verdict: Option<Verdict>,
+    pub(crate) lost: Option<Loss>,
+}
+
 /// The answer to a line that is a check, as it was read
 /// ([`guard::read_check_line`]): the verdict, after the pane was found by
 /// `find_pane` for the mark the line names. `None` for a line that is no
-/// check.
+/// check. The caller tells the core of what was lost before it answers: the
+/// hook asks Claude Code right after that.
 pub(crate) async fn answer_check<F, P>(
     line: &[u8],
     find_pane: F,
@@ -511,43 +525,76 @@ pub(crate) async fn answer_check<F, P>(
     profile: Option<&str>,
     log: &Arc<AuditLog>,
     link: &CoreLink,
-) -> Option<Verdict>
+) -> Option<Answered>
 where
     F: FnOnce(PaneMark) -> P,
-    P: std::future::Future<Output = Option<PaneId>>,
+    P: std::future::Future<Output = Found>,
 {
+    let answered = |verdict, lost| {
+        Some(Answered {
+            verdict: Some(verdict),
+            lost,
+        })
+    };
+    // The other last word: the hook asks nothing about this call. Only the
+    // one of this machine says it; its check has an entry in the log already.
+    if let Some(settled) = guard::read_settled_line(line).filter(|_| profile.is_none()) {
+        let found = match settled.mark {
+            Some(mark) => find_pane(mark).await,
+            None => Found::Unknown,
+        };
+        if let Found::Pane(pane) = found {
+            link.hook_settled(pane, settled.call).await;
+        }
+        return Some(Answered {
+            verdict: None,
+            lost: found.loss(),
+        });
+    }
     // The last word of the hook on a call, where that is a question: the
     // core hears that Claude Code asks because of Mimir, by whichever way
     // the hook came to it, before the hook answers Claude Code (finding M1
     // of the review of `d5067bfd..52146341`). The core first, then the log.
     if let Some(asked) = guard::read_asked_line(line) {
         let verdict = Verdict::ask(asked.rule);
-        let pane = match asked.mark {
+        let found = match asked.mark {
             Some(mark) => find_pane(mark).await,
-            None => None,
+            None => Found::Unknown,
         };
+        let pane = found.pane();
         let is_news = match pane {
             Some(pane) => link.hook_asked(pane, verdict.rule).await,
             None => true,
+        };
+        // Mimir's hook asked somewhere here: as long as nobody can say where,
+        // any pane may be the one (finding M3 a).
+        let lost = match found {
+            Found::Pane(_) => None,
+            Found::Nobody | Found::Unknown => Some(Loss::OfAny),
+            Found::NotProven(pane) => Some(Loss::Of(pane)),
         };
         // A question the core knew of has its entry: that of the check.
         if is_news {
             record_check(log, "", &verdict, pane, profile).await;
         }
-        return Some(verdict);
+        return answered(verdict, lost);
     }
     match guard::read_check_line(line) {
         CheckLine::NotACheck => None,
         CheckLine::Unreadable(verdict) => {
             record_check(log, "", &verdict, None, profile).await;
-            Some(verdict)
+            answered(verdict, Some(Loss::OfAny))
         }
         CheckLine::Check { mark, call, mode } => {
-            let pane = match mark {
+            // Without a mark it is no pane's of this Mimir: the hook asks
+            // every Mimir of the user, and tells its mark to one.
+            let found = match mark {
                 Some(mark) => find_pane(mark).await,
-                None => None,
+                None => Found::Nobody,
             };
-            Some(checker.check(call, mode, pane, profile, log, link).await)
+            let pane = found.pane();
+            let verdict = checker.check(call, mode, pane, profile, log, link).await;
+            answered(verdict, found.loss())
         }
     }
 }
@@ -568,10 +615,10 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
         link,
         log: Arc::clone(&hooks.log),
         checker,
+        losses: Losses::default(),
     });
     let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
-    let mut losses = Losses::default();
     loop {
         tokio::select! {
             Some(_) = connections.join_next() => {}
@@ -582,20 +629,21 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
                     continue;
                 };
                 // Who cannot be told is not this user, and a process
-                // without a number cannot be found among the panes.
-                let Some(peer) = stream
-                    .peer_cred()
-                    .ok()
-                    .filter(|peer| peer.uid() == me && peer.pid().is_some_and(|pid| pid > 0))
-                else {
+                // without a number cannot be found among the panes. One of
+                // this user's may have been a hook all the same.
+                let Some(peer) = stream.peer_cred().ok().filter(|peer| peer.uid() == me) else {
                     continue;
                 };
+                if !peer.pid().is_some_and(|pid| pid > 0) {
+                    shared.lost_beside();
+                    continue;
+                }
                 // Which process has that number now, before it can end and
                 // the number be given to another one. One that is gone
                 // already proves nothing.
                 let Some(sender) = Arrived::of(&stream, &peer) else {
                     turn_away(&stream);
-                    losses.tell(&shared.link);
+                    shared.lost_beside();
                     continue;
                 };
                 match Arc::clone(&free).try_acquire_owned() {
@@ -604,7 +652,7 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
                     }
                     Err(_) => {
                         turn_away(&stream);
-                        losses.tell(&shared.link);
+                        shared.lost_beside();
                     }
                 }
             }
@@ -612,25 +660,23 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
     }
 }
 
-/// Tells the core of connections that were turned away: at once for the
-/// first, then at most once a second
-/// (`crate::core::question_doubt::UNTOLD`), so that a flood of them is none
-/// for the core.
-#[derive(Debug, Default)]
-struct Losses {
-    told: Option<std::time::Instant>,
-}
-
-impl Losses {
-    fn tell(&mut self, link: &CoreLink) {
-        let now = std::time::Instant::now();
-        let is_told = |told: std::time::Instant| now.duration_since(told) < Duration::from_secs(1);
-        if self.told.is_some_and(is_told) {
-            return;
+impl Shared {
+    /// Tells the core of a line that did not reach it, and is back once the
+    /// core has that in its queue: before the hook hears anything.
+    async fn lost(&self, lost: Option<Loss>) {
+        match lost {
+            None => {}
+            Some(Loss::Of(pane)) => self.link.lost_local(Some(pane)).await,
+            Some(Loss::OfAny) if self.losses.is_to_tell() => self.link.lost_local(None).await,
+            Some(Loss::OfAny) => {}
         }
-        self.told = Some(now);
-        let link = link.clone();
-        tokio::spawn(async move { link.lost_local().await });
+    }
+
+    /// The same from the loop that takes the connections, which waits for
+    /// nobody.
+    fn lost_beside(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        tokio::spawn(async move { shared.lost(Some(Loss::OfAny)).await });
     }
 }
 
@@ -669,6 +715,8 @@ async fn connection(
         .await
         .unwrap_or(Line::Nothing);
     if matches!(line, Line::Nothing) {
+        // It was accepted and said nothing: whatever it was to say is lost.
+        shared.lost(Some(Loss::OfAny)).await;
         return;
     }
     // Whose word it is. Nobody's where the outer process of a box connected
@@ -686,6 +734,7 @@ async fn connection(
                 None,
             )
             .await;
+            shared.lost(Some(Loss::OfAny)).await;
         }
         Line::Complete(line) => {
             // A check is answered with its verdict instead of the one byte.
@@ -700,9 +749,11 @@ async fn connection(
                 &shared.link,
             )
             .await;
-            if let Some(verdict) = checked {
-                let answer = verdict.answer_line();
-                let _ = timeout(WRITE_PATIENCE, stream.write_all(answer.as_bytes())).await;
+            if let Some(Answered { verdict, lost }) = checked {
+                shared.lost(lost).await;
+                let answer = verdict.map(|verdict| verdict.answer_line());
+                let answer = answer.as_deref().map_or(ACK, str::as_bytes);
+                let _ = timeout(WRITE_PATIENCE, stream.write_all(answer)).await;
                 return;
             }
             // A line of the record: its pane is proven like that of an
@@ -717,16 +768,27 @@ async fn connection(
                 &shared.link,
             )
             .await;
-            if !recorded {
-                take(&line, sender, &shared).await;
-            }
+            let lost = match recorded {
+                Recorded::No => take(&line, sender, &shared).await,
+                Recorded::Yes { lost } => lost,
+            };
+            shared.lost(lost).await;
         }
     }
     let _ = timeout(WRITE_PATIENCE, stream.write_all(ACK)).await;
 }
 
-/// Takes a line of the record of the agents (`crate::record`): `false` if
-/// the line is none, so that it is read as an event. A line that has the
+/// What became of a line that may be one of the record.
+pub(crate) enum Recorded {
+    /// It is none.
+    No,
+    Yes {
+        lost: Option<Loss>,
+    },
+}
+
+/// Takes a line of the record of the agents (`crate::record`):
+/// [`Recorded::No`] if the line is none, so that it is read as an event. A line that has the
 /// member `record` but not its form is dropped with an entry `hook_record`
 /// refused for `protocol`. Otherwise its pane is found by `find_pane` for
 /// the mark it names, the log gets an entry with the pane (or
@@ -738,17 +800,17 @@ pub(crate) async fn take_record<F, P>(
     site: RecordSite,
     log: &Arc<AuditLog>,
     link: &CoreLink,
-) -> bool
+) -> Recorded
 where
     F: FnOnce(PaneMark) -> P,
-    P: std::future::Future<Output = Option<PaneId>>,
+    P: std::future::Future<Output = Found>,
 {
     let profile = match &site {
         RecordSite::Local => None,
         RecordSite::Host(profile) => Some(profile.clone()),
     };
     match record::read_record_line(line) {
-        RecordLine::NotARecord => false,
+        RecordLine::NotARecord => Recorded::No,
         RecordLine::Unreadable => {
             record(
                 log,
@@ -758,41 +820,43 @@ where
                 profile.as_deref(),
             )
             .await;
-            true
+            let lost = Some(Loss::OfAny);
+            Recorded::Yes { lost }
         }
         RecordLine::Record {
             mark,
             record: taken,
         } => {
             let at_ms = now_ms();
-            let pane = find_pane(mark).await;
+            let found = find_pane(mark).await;
+            let pane = found.pane();
             let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
             let word = crate::record::AUDIT_WORD;
             let logged = record(log, word, pane, refusal, profile.as_deref()).await;
             if let (true, Some(pane)) = (logged, pane) {
                 link.record(site, pane, *taken, at_ms).await;
             }
-            true
+            let lost = found.loss_if_dropped(!logged);
+            Recorded::Yes { lost }
         }
     }
 }
 
 /// The pane of this machine a line with this mark from this sender is
 /// for, proven by the processes, as for an event.
-async fn proven_pane(sender: Option<ProcessId>, mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
-    let sender = sender?;
+async fn proven_pane(sender: Option<ProcessId>, mark: PaneMark, link: &CoreLink) -> Found {
+    let Some(sender) = sender else {
+        return Found::Unknown;
+    };
     let chain = tokio::task::spawn_blocking(move || lineage::ancestry(sender, seen_in_proc))
         .await
         .ok()
-        .flatten()?;
-    pane_of(&chain, mark, link).await
-}
-
-/// [`pane_and_first`] without the first process.
-async fn pane_of(chain: &[ProcessId], mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
-    pane_and_first(chain, mark, link)
-        .await
-        .map(|(pane, _)| pane)
+        .flatten();
+    match chain {
+        Some(chain) => pane_and_first(&chain, mark, link).await.0,
+        // Gone by now, or nobody can read where it comes from.
+        None => Found::Unknown,
+    }
 }
 
 /// Reads up to the first line break, and never more than a line may have:
@@ -824,8 +888,8 @@ pub(crate) async fn read_line(stream: &mut UnixStream) -> Line {
 }
 
 /// What the core makes of a line: the pane it is for, the entry in the log,
-/// and the event for the core.
-async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) {
+/// and the event for the core. Gives back what of it did not reach the core.
+async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) -> Option<Loss> {
     let Some((mark, event)) = hooks::parse_line(line) else {
         record(
             &shared.log,
@@ -835,7 +899,7 @@ async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) {
             None,
         )
         .await;
-        return;
+        return Some(Loss::OfAny);
     };
     let at_ms = now_ms();
     // The sender waits for its answer, so it is still there: its ancestry
@@ -844,16 +908,16 @@ async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) {
         .await
         .ok()
         .flatten();
-    let proven = match &chain {
+    let (found, first) = match &chain {
         Some(chain) => pane_and_first(chain, mark.clone(), &shared.link).await,
-        None => None,
+        None => (Found::Unknown, None),
     };
-    let pane = proven.map(|(pane, _)| pane);
+    let pane = found.pane();
     // Whose hooks they are: the agent of the pane, or a Claude Code that
     // this agent started itself, whose session is not the pane's
     // ([`hooks::bound`]).
-    let (above, sender_agent) = match (chain, proven) {
-        (Some(chain), Some((_, first))) => {
+    let (above, sender_agent) = match (chain, first) {
+        (Some(chain), Some(first)) => {
             let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
             let agent = event.agent;
             let looked = move || {
@@ -878,7 +942,7 @@ async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) {
         Some(_) => None,
     };
     if !record(&shared.log, word, pane, refusal, None).await {
-        return;
+        return found.loss_if_dropped(!inner);
     }
     if let (Some(pane), false) = (pane, inner) {
         // Whose hook it was: the session of another process than the
@@ -888,6 +952,7 @@ async fn take(line: &[u8], sender: Option<ProcessId>, shared: &Shared) {
             .deliver(pane, mark, event, at_ms, sender_agent)
             .await;
     }
+    found.loss()
 }
 
 /// The pane a line with this mark from a process with this ancestry is
@@ -897,8 +962,12 @@ async fn pane_and_first(
     chain: &[ProcessId],
     mark: PaneMark,
     link: &CoreLink,
-) -> Option<(PaneId, u32)> {
-    let candidates = link.candidates(mark).await?;
+) -> (Found, Option<u32>) {
+    let Some(candidates) = link.candidates(mark).await else {
+        return (Found::Unknown, None);
+    };
+    // Every pane it can be for has said where its first process is.
+    let mut all_known = true;
     let mut roots = Vec::with_capacity(candidates.panes.len());
     for (pane, root) in candidates.panes {
         let first = match root {
@@ -914,20 +983,42 @@ async fn pane_and_first(
             // candidates.
             Root::Marked { .. } => None,
         };
-        if let Some(first) = first {
-            roots.push((pane, first));
+        match first {
+            Some(first) => roots.push((pane, first)),
+            None => all_known = false,
         }
     }
+    let not_proven = || match candidates.claimed {
+        // It names a pane of this run, and is not seen to come from it.
+        Some(pane) if candidates.panes_here => Found::NotProven(pane),
+        Some(_) => Found::Nobody,
+        None if all_known => Found::Nobody,
+        None => Found::Unknown,
+    };
     let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
-    let proven = hooks::proven_among(&numbers, candidates.claimed, &roots)?;
+    let Some(proven) = hooks::proven_among(&numbers, candidates.claimed, &roots) else {
+        // Above two panes at once: one of them it is.
+        let is_above = roots.iter().any(|(_, first)| numbers.contains(first));
+        let found = if is_above {
+            Found::Unknown
+        } else {
+            not_proven()
+        };
+        return (found, None);
+    };
     // The first process of the pane was asked for after the ancestry was
     // read: it is the one above the sender only if that one still runs
     // under its number.
-    let (_, first) = roots.iter().find(|(pane, _)| *pane == proven)?;
-    chain
-        .iter()
-        .any(|process| process.number == *first && process.still_runs())
-        .then_some((proven, *first))
+    let first = roots.iter().find(|(pane, _)| *pane == proven);
+    let stands = first.filter(|(_, first)| {
+        chain
+            .iter()
+            .any(|process| process.number == *first && process.still_runs())
+    });
+    match stands {
+        Some((pane, first)) => (Found::Pane(*pane), Some(*first)),
+        None => (Found::NotProven(proven), None),
+    }
 }
 
 /// Writes the entry of a line into the log, away from the runtime, with the

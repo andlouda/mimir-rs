@@ -2363,7 +2363,16 @@ impl Workspace {
                 held.view.update(cx, |view, _| view.line_sent_off());
             }
         }
-        let response = self.client.send_for_client(request);
+        // Enter, and a text with keys in it, go this way only with the yes of
+        // the user to that very call; without one they go to the agent the
+        // core proves (`Ask::Talked`). A command may run unasked.
+        let has_a_yes = matches!(&request, Request::Input { bytes, .. } if bytes.contains(&b'\r'))
+            && matches!(change, Change::Entered { .. } | Change::TextWritten { .. });
+        let response = if has_a_yes {
+            self.client.send_on_a_yes(request)
+        } else {
+            self.client.send_for_client(request)
+        };
         cx.spawn_in(window, async move |_, _| {
             let answer = match response.await {
                 Response::Done => Ok(Carried::Changed(change)),

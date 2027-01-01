@@ -38,6 +38,8 @@ use tokio::time::timeout;
 
 #[path = "hooks_ssh_status/connections.rs"]
 mod connections;
+#[path = "hooks_ssh_status/moved.rs"]
+mod moved;
 #[path = "hooks_ssh_status/sockets.rs"]
 mod sockets;
 

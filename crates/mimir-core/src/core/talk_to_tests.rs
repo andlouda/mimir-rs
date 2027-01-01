@@ -19,12 +19,13 @@ use mimir_proto::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::audit::AuditLog;
 use crate::core::{Core, CoreLink, CoreOptions, Envelope, TmuxServer, TmuxSocket};
-use crate::data_place::DataPlace;
-use crate::guard::{self, Verdict};
-use crate::hook_server::{self, Checker, HookListener};
-use crate::host::{Answer, Capabilities, Host, HostError, LocalHost, Session, SessionSpec};
+use crate::guard::Verdict;
+use crate::hook_server::{self, HookListener};
+use crate::host::{
+    Answer, Capabilities, Host, HostError, LocalHost, PaneHooks, Session, SessionSpec,
+};
+use crate::input_latch::{InputSource, Stamp};
 use crate::pane_mark::PaneMark;
 use crate::record::RecordSite;
 use crate::remote_hooks::{plan_checked, Checking, HookSender, HostFile, HostSettings};
@@ -59,6 +60,10 @@ impl Host for WithAnAgent {
 
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
         self.machine.open(spec)
+    }
+
+    fn open_with_hooks(&self, spec: SessionSpec, hooks: &PaneHooks) -> Result<Session, HostError> {
+        self.machine.open_with_hooks(spec, hooks)
     }
 
     fn sessions(&self) -> Answer<'_, Vec<String>> {
@@ -178,6 +183,43 @@ impl Setup {
             Response::AgentInFront { front } => front,
             other => panic!("no answer about the agent: {other:?}"),
         }
+    }
+
+    /// The checking hook says that it asks nothing about this call.
+    async fn hook_settled(&self, call: &str) {
+        self.link().hook_settled(self.pane, call.to_owned()).await;
+    }
+
+    /// A call the hook let be began.
+    async fn let_be(&self, call: &str) {
+        self.verdict(Verdict::NONE).await;
+        self.hook(E::PreToolUse, Some(call)).await;
+        self.hook_settled(call).await;
+    }
+
+    /// The user presses Enter in the pane. Back once the core knows that the
+    /// pane took it.
+    async fn user_enters(&self) {
+        self.input(Stamp::now(InputSource::User), b"\r").await;
+    }
+
+    async fn input(&self, stamp: Stamp, bytes: &[u8]) {
+        let (reply, answer) = oneshot::channel();
+        let input = Request::Input {
+            pane: self.pane,
+            bytes: bytes.to_vec(),
+        };
+        let told = Envelope::Request(input, stamp, reply);
+        assert!(self.core.envelopes.send(told).await.is_ok());
+        assert_eq!(answer.await.expect("an answer"), Response::Done);
+        // The word that the pane took it comes back to the core behind it.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    /// The user's prompt: their Enter, and the event of Claude Code.
+    async fn user_prompts(&self) {
+        self.user_enters().await;
+        self.hook(E::UserPromptSubmit, None).await;
     }
 
     async fn verdict(&self, verdict: Verdict) {
@@ -361,7 +403,7 @@ async fn the_last_look_holds_a_write_back_by_itself() {
                 assert_eq!(setup.core.request(isolated).await, Response::Done);
             }
             "the hook asks" => setup.verdict(Verdict::ask("rm")).await,
-            "lines were lost" => setup.link().lost_local().await,
+            "lines were lost" => setup.link().lost_local(None).await,
             _ => {}
         }
         let write = super::Write {
@@ -370,7 +412,7 @@ async fn the_last_look_holds_a_write_back_by_itself() {
                 pane: setup.pane,
                 bytes: b"\r".to_vec(),
             },
-            stamp: super::Stamp::now(super::InputSource::Client),
+            stamp: Stamp::now(InputSource::Client),
             permit,
         };
         let (reply, answer) = tokio::sync::oneshot::channel();
@@ -406,8 +448,7 @@ async fn a_question_of_mimirs_hook_stops_the_enter_that_is_on_its_way() {
 async fn what_the_agent_asks_of_its_own_holds_nothing_up() {
     let setup = Setup::new().await;
     setup.works().await;
-    setup.verdict(Verdict::NONE).await;
-    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.let_be("t1").await;
     setup.hook(E::PermissionRequest, Some("t1")).await;
     assert_eq!(setup.front().await, claude());
     let answer = setup
@@ -495,7 +536,7 @@ async fn the_users_answer_ends_the_question_of_mimirs_hook() {
     setup.verdict(Verdict::ask("rm")).await;
     setup.hook(E::PreToolUse, Some("t2")).await;
     assert_eq!(setup.front().await, InFront::Unknown);
-    setup.hook(E::UserPromptSubmit, None).await;
+    setup.user_prompts().await;
     assert_eq!(setup.front().await, claude(), "the next prompt");
 }
 
@@ -562,9 +603,8 @@ async fn a_dialog_the_core_heard_no_verdict_for_is_the_users_where_the_hook_chec
     setup.hook(E::PostToolUse, Some("t2")).await;
     assert_eq!(setup.front().await, claude(), "it is over");
 
-    // One "none" is one dialog of the agent's own, not two.
-    setup.verdict(Verdict::NONE).await;
-    setup.hook(E::PreToolUse, Some("t3")).await;
+    // One word of the hook is one dialog of the agent's own, not two.
+    setup.let_be("t3").await;
     setup.hook(E::PermissionRequest, Some("t3")).await;
     assert_eq!(setup.front().await, claude(), "the agent's own");
     setup.hook(E::PreToolUse, Some("t4")).await;
@@ -602,8 +642,7 @@ async fn a_dialog_mimirs_hook_cannot_have_caused_stays_the_agents_own() {
     // The notice of the dialog, behind the dialog itself.
     let setup = Setup::new().await;
     setup.works().await;
-    setup.verdict(Verdict::NONE).await;
-    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.let_be("t1").await;
     setup.hook(E::PermissionRequest, Some("t1")).await;
     let notice = HookEvent {
         session_id: Some(SESSION.to_owned()),
@@ -734,9 +773,23 @@ impl Setup {
     }
 
     /// What the reporting hook on the host says of the agent.
-    async fn remote(&self, name: E, tool: Option<&str>) {
+    /// Nothing of a host names a tool (`AgentEvent::fits_host_command`); an
+    /// older command there names nothing at all.
+    async fn remote(&self, name: E) {
+        self.remote_of(None, name, None, None).await;
+    }
+
+    async fn remote_of(
+        &self,
+        session: Option<&str>,
+        name: E,
+        call: Option<&str>,
+        agent: Option<&str>,
+    ) {
         let event = HookEvent {
-            tool_name: tool.map(str::to_owned),
+            session_id: session.map(str::to_owned),
+            tool_use_id: call.map(str::to_owned),
+            agent_id: agent.map(str::to_owned),
             ..HookEvent::named(name)
         };
         let told = Envelope::RemoteHookEvent {
@@ -750,186 +803,6 @@ impl Setup {
     }
 }
 
-/// Finding M1 of the review of `w-sec2`: the scripts on a host ask before
-/// they connect where the working directory is no plain path, so the core
-/// never hears of a check. The production change this fails for: the rule for
-/// hosts wanting a verdict for the pane first, or asking the profile alone
-/// while a checking hook stands in the settings of the host or nobody read
-/// them.
-#[tokio::test]
-async fn on_a_host_every_dialog_about_a_checked_tool_is_the_users_without_a_check_before() {
-    for (check, seen) in [
-        (true, None),
-        (true, Some(false)),
-        (false, None),
-        (false, Some(true)),
-    ] {
-        let setup = Setup::new().await;
-        setup.on_host(host(check, seen)).await;
-        setup.remote(E::UserPromptSubmit, None).await;
-        assert!(!setup.is_the_users().await, "{check} {seen:?}: no dialog");
-        // A verdict "none" of the core says nothing of what the script does.
-        setup.verdict(Verdict::NONE).await;
-        setup.remote(E::PreToolUse, Some("Bash")).await;
-        setup.remote(E::PermissionRequest, Some("Bash")).await;
-        assert!(setup.asking().await, "{check} {seen:?}: the dialog");
-        assert!(setup.is_the_users().await, "{check} {seen:?}: the dialog");
-        setup.remote(E::UserPromptSubmit, None).await;
-        assert!(!setup.is_the_users().await, "{check} {seen:?}: it is over");
-    }
-    // What Mimir's hook cannot have asked: a tool it is not asked about, and
-    // a host on which no hook of Mimir's checks.
-    let setup = Setup::new().await;
-    setup.on_host(host(true, None)).await;
-    setup.remote(E::PreToolUse, Some("WebFetch")).await;
-    setup.remote(E::PermissionRequest, Some("WebFetch")).await;
-    assert!(!setup.is_the_users().await, "not checked");
-    let setup = Setup::new().await;
-    setup.on_host(host(false, Some(false))).await;
-    setup.remote(E::PreToolUse, Some("Bash")).await;
-    setup.remote(E::PermissionRequest, Some("Bash")).await;
-    assert!(!setup.is_the_users().await, "no hook of Mimir's checks");
-}
-
-/// Claude Code shows its dialog while the hook that tells of it still runs,
-/// and a script on a host does not say that it asked. The production change
-/// this fails for: a call that began there leaving the Enter to a client
-/// before its dialog can have been told; or doing so where no hook of Mimir's
-/// checks, for a tool it is not asked about, or after the call is over.
-#[tokio::test]
-async fn a_call_that_began_on_a_host_holds_the_enter_until_its_dialog_can_be_known() {
-    let setup = Setup::new().await;
-    setup.on_host(host(true, None)).await;
-    setup.remote(E::UserPromptSubmit, None).await;
-    setup.remote(E::PreToolUse, Some("WebFetch")).await;
-    assert!(!setup.is_the_users().await, "not checked");
-    setup.remote(E::PostToolUse, Some("WebFetch")).await;
-    setup.remote(E::PreToolUse, Some("Bash")).await;
-    assert!(setup.is_the_users().await, "its dialog may stand");
-    assert!(!setup.asking().await, "and nobody told of one");
-    setup.remote(E::PostToolUse, Some("Bash")).await;
-    assert!(!setup.is_the_users().await, "it is over");
-
-    let setup = Setup::new().await;
-    setup.on_host(host(false, Some(false))).await;
-    setup.remote(E::PreToolUse, Some("Bash")).await;
-    assert!(!setup.is_the_users().await, "no hook of Mimir's checks");
-}
-
-/// The same finding, after a start of Mimir: the pane came back to a session
-/// of tmux, and what stood there is known to nobody. The production change
-/// this fails for: nothing being in doubt then, or the doubt holding on after
-/// the next prompt.
-#[tokio::test]
-async fn a_pane_that_came_back_on_a_host_is_in_doubt_until_its_agent_is_heard() {
-    let setup = Setup::new().await;
-    setup.on_host(host(true, None)).await;
-    let back = Envelope::CameBack(setup.pane);
-    assert!(setup.core.envelopes.send(back).await.is_ok());
-    assert!(setup.is_the_users().await);
-    setup.remote(E::PreToolUse, Some("Bash")).await;
-    assert!(setup.is_the_users().await, "a call says nothing of it");
-    setup.remote(E::UserPromptSubmit, None).await;
-    assert!(!setup.is_the_users().await);
-
-    // Where no hook of Mimir's checks there is nothing to doubt.
-    let setup = Setup::new().await;
-    setup.on_host(host(false, Some(false))).await;
-    let back = Envelope::CameBack(setup.pane);
-    assert!(setup.core.envelopes.send(back).await.is_ok());
-    assert!(!setup.is_the_users().await);
-}
-
-/// Finding M2 of the review of `w-sec2`, on a host: the core hears that lines
-/// were lost. The production change this fails for: a lost line leaving the
-/// Enter to a client; the doubt ending right after the loss, while more may
-/// be lost untold; or never ending.
-#[tokio::test]
-async fn lost_lines_of_a_host_put_its_panes_in_doubt() {
-    for of_a_pane in [true, false] {
-        let setup = Setup::new().await;
-        setup.on_host(host(false, Some(false))).await;
-        setup.remote(E::UserPromptSubmit, None).await;
-        assert!(!setup.is_the_users().await);
-        let pane = of_a_pane.then_some(setup.pane);
-        setup.link().lost_remote("another", pane, 1).await;
-        assert!(!setup.is_the_users().await, "of another host");
-        setup.link().lost_remote(HOST, pane, 1).await;
-        assert!(setup.is_the_users().await);
-        setup.remote(E::UserPromptSubmit, None).await;
-        assert!(setup.is_the_users().await, "right after the loss");
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
-        assert!(setup.is_the_users().await, "time alone ends nothing");
-        setup.remote(E::Stop, None).await;
-        assert!(!setup.is_the_users().await, "the turn is over");
-    }
-}
-
-/// Finding M2 on this machine, over the real socket: a program holds every
-/// place, and all three ways by which the core hears of a question are shut.
-/// The production change this fails for: a connection that is turned away
-/// without a word to the core.
-#[tokio::test]
-async fn a_full_hook_socket_here_leaves_no_enter_to_a_client() {
-    let setup = Setup::with(true).await;
-    assert_eq!(setup.front().await, claude());
-    let socket = setup._place.path().join("private/hook.sock");
-    let mut held = Vec::new();
-    for _ in 0..=hook_server::MAX_CONNECTIONS {
-        held.push(std::os::unix::net::UnixStream::connect(&socket).expect("a connection"));
-    }
-    for _ in 0..500 {
-        if setup.front().await != claude() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    setup.enter_is_the_users("the socket is full").await;
-    drop(held);
-
-    // This agent reports nothing, so no event ends it: the Enter that the
-    // pane took, which had the user's yes, does.
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
-    setup.enter_is_the_users("time alone ends nothing").await;
-    let enter = Request::Input {
-        pane: setup.pane,
-        bytes: b"\r".to_vec(),
-    };
-    assert_eq!(setup.core.request(enter).await, Response::Done);
-    for _ in 0..500 {
-        if setup.front().await == claude() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the doubt never ended");
-}
-
-/// The way from the line of the hook to the mark, and the log: one entry for
-/// a question that is news to the core, none beside the entry of the check
-/// (finding L8 of the review of `w-sec2`). The production change this fails
-/// for: the line reaching no pane, or two entries for one question.
-#[tokio::test]
-async fn the_line_of_the_hook_sets_the_mark_and_is_logged_once() {
-    let setup = Setup::new().await;
-    let place = setup._place.path().join("audit");
-    let log = Arc::new(AuditLog::open(&place).expect("a log"));
-    let checker = Checker::of(&DataPlace::of_embedded(None));
-    let entries = || {
-        let text = std::fs::read_to_string(place.join("audit.log")).unwrap_or_default();
-        text.lines()
-            .filter(|line| line.contains("too_long"))
-            .count()
-    };
-    let line = guard::asked_line("0123456789abcdef0123456789abcdef", "too_long");
-    let line = line.strip_suffix(b"\n").expect("a line");
-    for round in 0..2 {
-        let pane = setup.pane;
-        let found = |_| async move { Some(pane) };
-        let answer =
-            hook_server::answer_check(line, found, &checker, None, &log, &setup.link()).await;
-        assert_eq!(answer, Some(Verdict::ask("too_long")));
-        setup.enter_is_the_users("the line came").await;
-        assert_eq!(entries(), 1, "round {round}");
-    }
-}
+#[cfg(test)]
+#[path = "question_doubt_tests.rs"]
+mod question_doubt;

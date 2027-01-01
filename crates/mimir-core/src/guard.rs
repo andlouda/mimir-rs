@@ -56,10 +56,10 @@ pub use own_rules::{
 };
 
 pub use mimir_judge::call::{
-    asked_line, auto_leaves_out, hook_output, is_directory, judged_fields, reason, verdict,
-    verdict_only_bar, Call, Decision, Verdict, ASKED, DIRECTORY, HOME, HOOKS_FOLLOW_AUTO_MODE,
-    MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE,
-    PLACED_VERSION, RULES, TOOLS,
+    asked_line, auto_leaves_out, hook_output, is_call_id, is_directory, judged_fields, reason,
+    settled_line, verdict, verdict_only_bar, Call, Decision, Verdict, ASKED, DIRECTORY, HOME,
+    HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER,
+    PERMISSION_MODE, PLACED_VERSION, RULES, SETTLED, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -441,6 +441,44 @@ pub fn read_asked_line(line: &[u8]) -> Option<AskedLine> {
         None => None,
     };
     fields.is_empty().then_some(AskedLine { mark, rule })
+}
+
+/// What the checking hook of this machine says once its last word on a call
+/// is no question ([`settled_line`]).
+#[derive(Debug)]
+pub struct SettledLine {
+    /// `None` for a mark that is none: no pane is found for the line.
+    pub mark: Option<PaneMark>,
+    /// The id of the call, in the one form ([`is_call_id`]).
+    pub call: String,
+}
+
+/// Reads a line (without its line break) as the word of the checking hook
+/// that it asks nothing about a call (`docs/SPEC.md`, "Der Agent fragt gerade
+/// selbst etwas"). As strict as [`read_asked_line`].
+///
+/// A program that runs in the pane can send one, and has the core take a
+/// question of the hook for the agent's own if it knows the id of the call: no
+/// more than by ending the hook itself. The mark of the question, which the
+/// verdict of the core or the other last word sets, is not touched by it.
+pub fn read_settled_line(line: &[u8]) -> Option<SettledLine> {
+    if line.len() > MAX_ASKED_LINE {
+        return None;
+    }
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
+        return None;
+    };
+    let Some(Value::String(call)) = fields.remove(SETTLED) else {
+        return None;
+    };
+    if !is_call_id(&call) || fields.remove("v").and_then(|v| v.as_u64()) != Some(1) {
+        return None;
+    }
+    let Some(Value::String(mark)) = fields.remove("mark") else {
+        return None;
+    };
+    let mark = PaneMark::parse(&mark);
+    fields.is_empty().then_some(SettledLine { mark, call })
 }
 
 /// Whether a line too long to be read begins the way a check does.

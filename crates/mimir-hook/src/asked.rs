@@ -1,5 +1,5 @@
-//! The last word of the checking hook, told to the Mimir of its pane where
-//! it is a question (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas",
+//! The last word of the checking hook, told to the Mimir of its pane
+//! (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas",
 //! "Woher der Kern von der Frage weiß"; finding M1 of the review of
 //! `d5067bfd..52146341`).
 //!
@@ -17,6 +17,11 @@
 //!
 //! - Always where the last word is a question, also where the Mimir of the
 //!   pane said so itself: that one cannot tell here whether its mark stands.
+//! - And where it is none, with the id of the call
+//!   ([`mimir_judge::call::settled_line`]): only then does that Mimir take a
+//!   dialog about the call for the agent's own. What it said itself is no word
+//!   about that: this program may be ended after it, or ask all the same
+//!   (finding M3 a of the review of `43d38de9..c481c9e0`).
 //! - Never a wait that matters: the connection is made without blocking
 //!   ([`super::check::reach_at_once`]), and the answer is waited for a short
 //!   while only ([`PATIENCE`]). What comes back is not read for a verdict.
@@ -36,10 +41,12 @@ use mimir_judge::call::{self, Decision, Verdict};
 /// at the latest.
 const PATIENCE: Duration = Duration::from_millis(300);
 
-/// Tells the Mimir of the pane that Claude Code is about to ask its user
-/// because of this program. Nothing for every other verdict.
-pub(super) fn tell(verdict: &Verdict) {
-    if verdict.decision != Decision::Ask {
+/// Tells the Mimir of the pane whether Claude Code is about to ask its user
+/// because of this program. `call`: the id of the call, if it has one and is
+/// about a checked tool; without it there is no word that it asks nothing.
+pub(super) fn tell(verdict: &Verdict, call: Option<&str>) {
+    let asks = verdict.decision == Decision::Ask;
+    if !asks && call.is_none() {
         return;
     }
     let Some(mark) = std::env::var(super::MARK_VARIABLE)
@@ -51,7 +58,10 @@ pub(super) fn tell(verdict: &Verdict) {
     let Some(named) = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from) else {
         return;
     };
-    let line = call::asked_line(&mark, verdict.rule);
+    let line = match call {
+        Some(call) if !asks => call::settled_line(&mark, call),
+        _ => call::asked_line(&mark, verdict.rule),
+    };
     // On a thread of its own: whoever answers byte by byte holds that thread
     // and not the word for Claude Code. It goes with the program.
     let (done, over) = std::sync::mpsc::channel();

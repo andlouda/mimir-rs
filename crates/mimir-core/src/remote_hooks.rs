@@ -68,7 +68,7 @@ use crate::access_server::remove_socket;
 use crate::audit::AuditLog;
 use crate::claude_hooks::{self, shell_word, EditError, Seen, RECOMMENDED_TIMEOUT};
 use crate::core::CoreLink;
-use crate::hook_server::{self, Line};
+use crate::hook_server::{self, Answered, Found, Line, Loss, Recorded};
 use mimir_agents::claude::HookEventName;
 
 use crate::hooks;
@@ -1884,6 +1884,33 @@ impl Shared {
         }
     }
 
+    /// Tells the core of a line that did not reach it for another reason than
+    /// a limit (`hook_server::Found`), and is back once the core has that in
+    /// its queue. As seldom as of the others.
+    async fn unheard(&self, lost: Option<Loss>) {
+        let pane = match lost {
+            None => return,
+            Some(Loss::Of(pane)) => Some(pane),
+            Some(Loss::OfAny) => None,
+        };
+        let tell = self
+            .rates
+            .lock()
+            .ok()
+            .and_then(|mut rates| rates.lost(pane, Instant::now()));
+        if let Some(lines) = tell {
+            self.link.lost_remote(&self.profile, pane, lines).await;
+        }
+    }
+
+    /// The pane of this host with exactly this mark. A mark no pane has is
+    /// nobody's: an agent in a session no pane shows sends such lines with
+    /// every call.
+    async fn find(&self, mark: PaneMark) -> Found {
+        let pane = self.link.remote_pane(&self.profile, mark).await;
+        pane.map_or(Found::Nobody, Found::Pane)
+    }
+
     /// The pane of this host a mark names: as the core said it not long
     /// ago, or asked of the core now ([`limits::Marks::look`]: a mark of
     /// a real pane always, another within the room for lookups). `Err` if
@@ -2008,7 +2035,10 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
     .await
     .unwrap_or(Line::Nothing);
     match line {
-        Line::Nothing => return,
+        Line::Nothing => {
+            shared.unheard(Some(Loss::OfAny)).await;
+            return;
+        }
         Line::Invalid => {
             hook_server::record(
                 &shared.log,
@@ -2018,6 +2048,7 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
                 Some(shared.profile.as_str()),
             )
             .await;
+            shared.unheard(Some(Loss::OfAny)).await;
         }
         Line::Complete(line) => {
             // The limits, by pane and by kind ([`limits`]). A line beyond
@@ -2062,8 +2093,8 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             // A check is answered with its verdict instead of the one
             // byte; its pane is the pane of this host with exactly the
             // mark it names, as for an event.
-            let (link, profile) = (shared.link.clone(), shared.profile.clone());
-            let find_pane = |mark: PaneMark| async move { link.remote_pane(&profile, mark).await };
+            let of_this_host = Arc::clone(&shared);
+            let find_pane = |mark: PaneMark| async move { of_this_host.find(mark).await };
             let checked = hook_server::answer_check(
                 &line,
                 find_pane,
@@ -2073,8 +2104,10 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
                 &shared.link,
             )
             .await;
-            if let Some(verdict) = checked {
-                let answer = verdict.host_answer_line();
+            if let Some(Answered { verdict, lost }) = checked {
+                shared.unheard(lost).await;
+                let answer = verdict.map(|verdict| verdict.host_answer_line());
+                let answer = answer.unwrap_or_default();
                 let _ = timeout(
                     hook_server::WRITE_PATIENCE,
                     stream.write_all(answer.as_bytes()),
@@ -2084,8 +2117,8 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             }
             // A line of the record: for the pane of this host with exactly
             // the mark it names, as for an event.
-            let (link, profile) = (shared.link.clone(), shared.profile.clone());
-            let find_pane = |mark: PaneMark| async move { link.remote_pane(&profile, mark).await };
+            let of_this_host = Arc::clone(&shared);
+            let find_pane = |mark: PaneMark| async move { of_this_host.find(mark).await };
             let recorded = hook_server::take_record(
                 &line,
                 find_pane,
@@ -2094,9 +2127,11 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
                 &shared.link,
             )
             .await;
-            if !recorded {
-                take(&line, &shared).await;
-            }
+            let lost = match recorded {
+                Recorded::No => take(&line, &shared).await,
+                Recorded::Yes { lost } => lost,
+            };
+            shared.unheard(lost).await;
         }
     }
     let _ = timeout(
@@ -2107,8 +2142,9 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
 }
 
 /// What the core makes of a line of a host: the pane of that host with
-/// exactly that mark, the entry in the log, and the event for the core.
-async fn take(line: &[u8], shared: &Shared) {
+/// exactly that mark, the entry in the log, and the event for the core. Gives
+/// back what of it did not reach the core.
+async fn take(line: &[u8], shared: &Shared) -> Option<Loss> {
     let read = hooks::parse_line(line);
     // Counted before the core decides whether it takes the line: whether
     // the host sends ids is a fact about its entries, not about this
@@ -2126,15 +2162,16 @@ async fn take(line: &[u8], shared: &Shared) {
             Some(shared.profile.as_str()),
         )
         .await;
-        return;
+        return Some(Loss::OfAny);
     };
     let at_ms = hook_server::now_ms();
-    let pane = shared.link.remote_pane(&shared.profile, mark.clone()).await;
+    let found = shared.find(mark.clone()).await;
+    let pane = found.pane();
     let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
     let word = hooks::audit_word(&event);
     let profile = Some(shared.profile.as_str());
     if !hook_server::record(&shared.log, word, pane, refusal, profile).await {
-        return;
+        return found.loss_if_dropped(true);
     }
     if let Some(pane) = pane {
         shared
@@ -2142,6 +2179,7 @@ async fn take(line: &[u8], shared: &Shared) {
             .deliver_remote(&shared.profile, pane, mark, event, at_ms)
             .await;
     }
+    found.loss()
 }
 
 #[cfg(test)]

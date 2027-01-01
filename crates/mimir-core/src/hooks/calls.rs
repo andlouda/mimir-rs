@@ -8,7 +8,8 @@
 //!
 //! - by the end of those calls (told with their id, or by the end of their
 //!   subagent),
-//! - by the end of the turn, a prompt of the user or a new session,
+//! - by the end of the turn, a prompt or a new session, where it is not the
+//!   question of a subagent that is known by its id,
 //! - by the answer of the user: a key that the pane has taken and that ends
 //!   the question whatever it shows, as the adapter of the agent says
 //!   ([`AnswerKeys`], [`Calls::answered`]),
@@ -94,6 +95,12 @@ impl Calls {
         self.open.len().saturating_add(counted)
     }
 
+    /// Whether the count says all that is open: not once a prompt came while
+    /// something was under way.
+    pub(crate) fn are_all_known(&self) -> bool {
+        !self.reset_open
+    }
+
     /// Takes an event: which calls are open after it and which questions.
     /// `counting` for events that carry no ids (an SSH host).
     /// `subagents_run` says whether subagents of the agent still run, for
@@ -102,11 +109,13 @@ impl Calls {
         match event.kind {
             // A new session: nothing from before is open.
             K::SessionBegan | K::SessionWentOn => self.clear(),
-            // A prompt of the user: no question from before is open. What
-            // ran in the background runs on, uncounted.
+            // A prompt: no question of the agent itself is open. What ran in
+            // the background runs on, uncounted; and the dialog of a subagent
+            // stands on, for Claude Code sends this event for itself as well,
+            // whenever another subagent is done (seen on 1 January 2027).
             K::Prompt => {
                 let open = self.counted > 0 || !self.open.is_empty() || subagents_run;
-                self.clear();
+                self.prompted();
                 self.reset_open = open;
             }
             K::CallBegan => match &event.call {
@@ -169,6 +178,24 @@ impl Calls {
         self.counted = 0;
         self.asks.clear();
         self.reset_open = false;
+    }
+
+    /// What a prompt leaves: the calls of subagents that are known by their
+    /// ids, and the questions that only such a call can ask.
+    fn prompted(&mut self) {
+        self.counted = 0;
+        self.open.retain(|open| open.agent.is_some());
+        let open = &self.open;
+        self.asks.retain_mut(|ask| match &mut ask.by {
+            By::Calls(calls) => {
+                let count = calls.len();
+                calls.retain(|call| open.iter().any(|open| open.id == *call));
+                // One that may have been the agent's own is over.
+                calls.len() == count
+            }
+            By::Bare(agent) => agent.is_some(),
+            By::Counted => false,
+        });
     }
 
     fn opened(&mut self, id: &str, agent: Option<&str>) {

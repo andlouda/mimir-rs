@@ -57,6 +57,7 @@ use crate::agent::{first_of, Root, REMOTE_PATIENCE};
 use crate::agent_front;
 use crate::host::Host;
 use crate::input_latch::{InputSource, Stamp};
+use crate::ssh::SshHost;
 use crate::talk_permit::TalkPermit;
 
 /// How long the agent has to read the text before the Enter is given up.
@@ -154,19 +155,25 @@ impl State {
     /// was told is isolated, nor while a question of Mimir's own hook stands
     /// there or may stand there ([`super::question_doubt`]): only the user
     /// answers that one.
-    pub(super) fn agent_in_front(&self, pane: PaneId, reply: oneshot::Sender<Response>) {
+    pub(super) fn agent_in_front(&mut self, pane: PaneId, reply: oneshot::Sender<Response>) {
         if !self.panes.contains_key(&pane) {
             let _ = reply.send(unknown(pane));
             return;
         }
+        self.look_at_the_hook_socket();
         let is_kept = self.typed_into.is_isolated(pane) || self.own_question_stands(pane);
         let asked = self.agent_root(pane).filter(|_| !is_kept);
-        let is_on_a_host = self.pane_hosts.contains_key(&pane);
-        let in_doubt = self.question_in_doubt(pane);
+        let on_a_host = self.pane_hosts.get(&pane).map(Arc::clone);
+        let mut in_doubt = self.question_in_doubt(pane);
+        let back = self.back.clone();
         tokio::spawn(async move {
             let response = match asked {
-                Some((host, root)) if is_on_a_host => {
-                    agent_front::on_host::answer(host.as_ref(), root).await
+                Some((host, root)) if on_a_host.is_some() => {
+                    let hooks = heard_from(on_a_host.as_deref(), &back);
+                    let front = agent_front::on_host::answer(host.as_ref(), root);
+                    let (front, is_heard) = tokio::join!(front, hooks);
+                    in_doubt |= !is_heard;
+                    front
                 }
                 Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
                 None => Response::AgentInFront {
@@ -222,7 +229,7 @@ impl State {
 
     /// The last look, with nothing waited for behind it: what the core was
     /// told up to this write counts, an isolation and a verdict of the hook
-    /// among it.
+    /// among it; and the socket of the hooks is looked at once more.
     pub(super) fn write_of_a_talk(&mut self, write: Write, reply: oneshot::Sender<Response>) {
         let Write {
             pane,
@@ -230,6 +237,7 @@ impl State {
             stamp,
             permit,
         } = write;
+        self.look_at_the_hook_socket();
         let may =
             permit.holds() && !self.typed_into.is_isolated(pane) && !self.enter_is_the_users(pane);
         if !may {
@@ -238,6 +246,31 @@ impl State {
         }
         self.handle(request, stamp, reply);
     }
+}
+
+/// Whether the hooks of a host still find the socket that leads here, asked
+/// of the host now: where they do not, its scripts ask by their own rules and
+/// nobody tells. Then the core hears of it as of a lost line, before anything
+/// is answered. `false` as well where the host does not say.
+async fn heard_from(host: Option<&SshHost>, back: &mpsc::WeakSender<Envelope>) -> bool {
+    let Some(host) = host.filter(|host| host.may_check()) else {
+        return true;
+    };
+    let stands = timeout(REMOTE_PATIENCE, host.hook_socket_stands()).await;
+    let Ok(Some(stands)) = stands else {
+        return false;
+    };
+    if !stands {
+        if let Some(back) = back.upgrade() {
+            let lost = Envelope::RemoteHookLost {
+                profile: host.profile_id().to_owned(),
+                pane: None,
+                lines: 1,
+            };
+            let _ = back.send(lost).await;
+        }
+    }
+    stands
 }
 
 /// How many bytes wait unread in the terminal; `None` where nobody can say.

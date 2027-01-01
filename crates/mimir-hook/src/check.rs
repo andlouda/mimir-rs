@@ -74,8 +74,8 @@
 //! - It gets no more of the agent's environment than Mimir's two variables
 //!   (`mimir_core::guard::CHECK_SHELL`).
 //! - It ends with 0 and writes nothing to standard error, within three
-//!   seconds whatever happens, and a third of one more where it tells the
-//!   Mimir of the pane that it asks ([`super::asked`]).
+//!   seconds whatever happens, and a third of one more in which it tells the
+//!   Mimir of the pane its last word ([`super::asked`]).
 //!
 //! # Only bar
 //!
@@ -156,6 +156,9 @@ const CANNOT_TELL: [&str; 10] = [
 /// The verdict of this program itself, once it has one: it stands also if
 /// what comes after it takes too long or fails.
 static OWN: OnceLock<Verdict> = OnceLock::new();
+/// The id Claude Code gave the call, once it is known to be one of a checked
+/// tool.
+static CALL_ID: OnceLock<String> = OnceLock::new();
 /// The pane is in auto mode, and [`OWN`] is a question that leaves out.
 static LEFT_OUT: OnceLock<()> = OnceLock::new();
 /// What one pass over the call found before the judge began: a denial for
@@ -268,8 +271,8 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     if let Some(so_far) = SO_FAR.lock().ok().and_then(|so_far| *so_far) {
         verdict = verdict.or_stricter(so_far);
     }
-    // A question: the Mimir of the pane hears of it first (`super::asked`).
-    super::asked::tell(&verdict);
+    // The last word: the Mimir of the pane hears it first (`super::asked`).
+    super::asked::tell(&verdict, CALL_ID.get().map(String::as_str));
     // Exactly one line, also for no decision: the shell around the hook
     // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
     let line = call::hook_output(&verdict).unwrap_or_else(|| "none".to_owned());
@@ -301,6 +304,11 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
     if !call::TOOLS.contains(&tool) {
         // A tool that is not checked: Claude Code's own rules.
         return Verdict::NONE;
+    }
+    if let Some(id) = event.get("tool_use_id").and_then(Value::as_str) {
+        if call::is_call_id(id) {
+            let _ = CALL_ID.set(id.to_owned());
+        }
     }
     let Some(call) = event
         .get("tool_input")

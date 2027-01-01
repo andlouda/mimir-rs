@@ -12,6 +12,7 @@ use super::{Envelope, State};
 use crate::agent;
 use crate::hook_server::now_ms;
 use crate::hooks;
+use crate::input_latch::Stamp;
 
 /// For how long what a round over all panes found serves the questions
 /// about one pane: five seconds, a little more than two rounds of the
@@ -37,19 +38,18 @@ pub(super) struct AgentMore {
     /// The panes whose agent the checking hook has judged a call of, or
     /// said that it asked about one: Mimir's hook checks there.
     pub(super) checked: std::collections::HashSet<PaneId>,
-    /// For how many calls of a pane that may still be open the core counted
-    /// "no decision": a dialog about one of those is the agent's own
-    /// ([`State::dialog_unheard_of`]).
-    let_be: std::collections::HashMap<PaneId, u32>,
+    /// The calls of checked tools that are open in a pane, and what the hook
+    /// of this machine said last of each ([`super::checked_calls`]).
+    pub(super) calls: std::collections::HashMap<PaneId, super::checked_calls::CheckedCalls>,
     /// The panes whose agent has told of a dialog itself in this turn: the
     /// notice of one that comes after it is no second dialog.
     dialogs_told: std::collections::HashSet<PaneId>,
     /// The panes in which a question may stand that the core heard nothing
     /// of ([`super::question_doubt`]).
     pub(super) doubt: std::collections::HashMap<PaneId, super::question_doubt::Doubt>,
-    /// When a call of a checked tool began last in a pane on a host
-    /// ([`super::question_doubt`]).
-    pub(super) begun: std::collections::HashMap<PaneId, std::time::Instant>,
+    /// When a pane last took an Enter that the user pressed or said yes to,
+    /// until a prompt answers it ([`super::question_doubt`]).
+    pub(super) entered: std::collections::HashMap<PaneId, std::time::Instant>,
 }
 
 /// The rule of a question the core heard of from nobody: a dialog about a
@@ -84,6 +84,8 @@ impl State {
                 .is_none_or(|kept| hooks::bound::at_round(kept, one.seen, began));
             if !stays {
                 self.hook_states.remove(&pane);
+                // Nor is a call of the process that was there before open.
+                self.agent_more.calls.remove(&pane);
             }
         }
         for one in found.iter_mut() {
@@ -152,11 +154,13 @@ impl State {
     ///
     /// The hook does not say which call it judged, so the mark is bound to
     /// none, and it errs to the longer side. Never while a question is open,
-    /// nor by an event of an agent that this one started. Over with the next
-    /// prompt, a new session and an agent that sits idle; with the end of the
-    /// turn, unless calls of subagents go on; and with the end of a call only
-    /// if the question was seen and no other call is open that may still ask
-    /// it. A verdict on another call never ends it.
+    /// and only by an event of the kept session, one that names it where its
+    /// lines do ([`hooks::HookState::is_of_the_kept`]). Over with the next
+    /// prompt of the user's ([`State::takes_a_prompt_of_the_users`]) and a new
+    /// session; with the end of the turn and an agent that sits idle, unless
+    /// calls go on or may; and with the end of a call only if the question
+    /// was seen and no other call is open that may still ask it. A verdict on
+    /// another call never ends it.
     pub(super) fn own_question_heard(&mut self, pane: PaneId, event: &AgentEvent) {
         // First whether this very event is a question the core was told of
         // by nobody: it stands from here on. Also where the event is of
@@ -164,15 +168,22 @@ impl State {
         // was started again in the pane is another one for minutes (finding
         // M1 of the review of `w-sec2`). This look only makes it stricter.
         self.dialog_unheard_of(pane, event);
-        self.call_on_a_host_heard(pane, event);
+        self.call_began(pane, event);
         let is_of_another = self
             .hook_states
             .get(&pane)
-            .is_some_and(|kept| kept.is_of_another(event));
+            .is_some_and(|kept| !kept.is_of_the_kept(event));
         if is_of_another {
             return;
         }
-        self.doubt_heard(pane, event);
+        // Claude Code sends this event for itself as well, while the dialog
+        // of a subagent stands: whenever another subagent is done.
+        let users_prompt =
+            event.kind == AgentEventKind::Prompt && self.takes_a_prompt_of_the_users(pane);
+        self.calls_heard(pane, event, users_prompt);
+        if users_prompt {
+            self.end_doubt(pane);
+        }
         if !self.own_question_stands(pane) {
             return;
         }
@@ -185,19 +196,19 @@ impl State {
         }
         let seen = self.agent_more.own_seen.contains(&pane);
         let is_over = kept.is_none_or(|kept| {
-            let none_open = kept.calls_that_may_ask() == 0;
+            let none_open = kept.calls_that_may_ask() == 0 && kept.calls.are_all_known();
             !kept.asks_the_user()
                 && match event.kind {
-                    AgentEventKind::Prompt
-                    | AgentEventKind::SessionBegan
-                    | AgentEventKind::SessionWentOn
-                    | AgentEventKind::SessionEnded
-                    | AgentEventKind::Idle => true,
-                    AgentEventKind::TurnEnded => none_open,
+                    AgentEventKind::Prompt => users_prompt,
+                    AgentEventKind::SessionBegan | AgentEventKind::SessionEnded => true,
+                    AgentEventKind::TurnEnded | AgentEventKind::Idle => none_open,
                     AgentEventKind::CallEnded
                     | AgentEventKind::CallFailed
                     | AgentEventKind::SubagentEnded => seen && none_open,
-                    AgentEventKind::CallBegan
+                    // A session made shorter goes on where it was, its
+                    // subagents and their dialogs among it.
+                    AgentEventKind::SessionWentOn
+                    | AgentEventKind::CallBegan
                     | AgentEventKind::AsksPermission
                     | AgentEventKind::AsksInput
                     | AgentEventKind::OtherNotice
@@ -210,14 +221,23 @@ impl State {
         }
     }
 
-    /// The checking hook judged a call of the agent of this pane, and the
-    /// core counted the verdict; `let_be`: it was "no decision".
-    pub(super) fn check_counted(&mut self, pane: PaneId, let_be: bool) {
+    /// The checking hook judged a call of the agent of this pane. What the
+    /// core said to that is not what Claude Code gets: a question may still
+    /// come of it, until the hook says its last word
+    /// ([`State::hook_settled`]).
+    pub(super) fn check_heard(&mut self, pane: PaneId) {
         self.agent_more.checked.insert(pane);
-        if let_be {
-            let calls = self.agent_more.let_be.entry(pane).or_default();
-            *calls = calls.saturating_add(1);
+    }
+
+    /// The checking hook of this machine says that its last word on this call
+    /// of the agent of a pane is no question: a dialog about it is the
+    /// agent's own.
+    pub(super) fn hook_settled(&mut self, pane: PaneId, call: &str) {
+        if !self.panes.contains_key(&pane) || self.pane_hosts.contains_key(&pane) {
+            return;
         }
+        self.agent_more.checked.insert(pane);
+        self.agent_more.calls.entry(pane).or_default().settled(call);
     }
 
     /// The checking hook says that its last word on a call is a question,
@@ -249,10 +269,11 @@ impl State {
     /// `d5067bfd..52146341`).
     ///
     /// Where Mimir's hook checks, a dialog about a checked tool is the
-    /// agent's own only if the core counted "no decision" for a call that
-    /// may still be open. Otherwise the hook asked and the core did not hear
-    /// of it (it died, was ended, or never reached the core), and only the
-    /// user answers. On an SSH host the scripts of the hook do not say their
+    /// agent's own only if the hook said last, of every open call it may be
+    /// about, that it asks nothing ([`State::hook_settled`]). Otherwise the
+    /// hook may have asked and the core did not hear of it (it died, was
+    /// ended, or never reached the core), and only the user answers. On an
+    /// SSH host the scripts of the hook do not say their
     /// last word, and their own rules may ask where the core said nothing,
     /// also before they ask the core for the first time: there every such
     /// dialog is Mimir's, whether or not a check was heard of, unless the
@@ -269,13 +290,17 @@ impl State {
                 if !event.by_notice || !self.agent_more.dialogs_told.contains(&pane) =>
             {
                 self.agent_more.dialogs_told.insert(pane);
-                // Used up, whichever call the dialog is about.
-                let let_be = self.agent_more.let_be.remove(&pane).unwrap_or(0);
+                let whose = (!event.by_notice).then_some(event.subagent.as_deref());
                 let is_checked_tool = is_checked_tool(event);
                 let was_checked = self.agent_more.checked.contains(&pane);
                 let may_be_mimirs = match self.pane_hosts.get(&pane) {
                     Some(host) => was_checked || host.may_check(),
-                    None => was_checked && let_be == 0,
+                    None => {
+                        let calls = self.agent_more.calls.get_mut(&pane);
+                        let is_own = is_checked_tool
+                            && calls.is_some_and(|calls| calls.dialog_is_the_agents_own(whose));
+                        was_checked && !is_own
+                    }
                 };
                 let is_unheard =
                     is_checked_tool && may_be_mimirs && !self.own_question_stands(pane);
@@ -288,24 +313,19 @@ impl State {
                     counts.asking = Some(UNHEARD.to_owned());
                 }
             }
-            // A call that was let be is over.
-            AgentEventKind::CallEnded | AgentEventKind::CallFailed => {
-                if let Some(calls) = self.agent_more.let_be.get_mut(&pane) {
-                    *calls = calls.saturating_sub(1);
-                }
-            }
-            // No call of before is open any more.
+            // What a notice says from here on may be a dialog of its own.
             AgentEventKind::Prompt
             | AgentEventKind::SessionBegan
             | AgentEventKind::SessionWentOn
             | AgentEventKind::SessionEnded
             | AgentEventKind::Idle
             | AgentEventKind::TurnEnded => {
-                self.agent_more.let_be.remove(&pane);
                 self.agent_more.dialogs_told.remove(&pane);
             }
             AgentEventKind::AsksPermission
             | AgentEventKind::CallBegan
+            | AgentEventKind::CallEnded
+            | AgentEventKind::CallFailed
             | AgentEventKind::AsksInput
             | AgentEventKind::OtherNotice
             | AgentEventKind::SubagentBegan
@@ -388,10 +408,10 @@ impl State {
         self.agent_more.isolated.remove(&pane);
         self.agent_more.own_seen.remove(&pane);
         self.agent_more.checked.remove(&pane);
-        self.agent_more.let_be.remove(&pane);
+        self.agent_more.calls.remove(&pane);
         self.agent_more.dialogs_told.remove(&pane);
         self.agent_more.doubt.remove(&pane);
-        self.agent_more.begun.remove(&pane);
+        self.agent_more.entered.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question
@@ -400,20 +420,29 @@ impl State {
     /// of the answer ([`Envelope::AnswerDelivered`]; review finding AS-5:
     /// a pane whose queue has no room or whose connection hangs has
     /// answered nothing). Gives back where the pane is to send its answer.
+    /// The same for an Enter that has the user's word, where a question of
+    /// Mimir's hook may stand ([`super::question_doubt`]).
     pub(super) fn answer_watched(
         &self,
         pane: PaneId,
         bytes: &[u8],
+        stamp: Stamp,
         reply: oneshot::Sender<Response>,
     ) -> oneshot::Sender<Response> {
+        // While a question is the user's alone, what a client puts in on its
+        // own answers nothing: it went to another program of that terminal.
+        let is_the_users = stamp.has_the_users_word();
+        let is_kept = self.enter_is_the_users(pane);
         let keys = self
             .hook_states
             .get(&pane)
+            .filter(|_| is_the_users || !is_kept)
             .filter(|kept| kept.calls.asking().is_some())
             .map(|kept| kept.keys_of(bytes))
             .unwrap_or_default();
-        let ends_doubt = self.enter_ends_doubt(pane, bytes);
-        if !keys.any() && !ends_doubt {
+        let enter = bytes.contains(&b'\r');
+        let may_end_a_doubt = is_the_users && enter && is_kept;
+        if !keys.any() && !may_end_a_doubt {
             return reply;
         }
         let (taken, answer) = oneshot::channel();
@@ -433,7 +462,8 @@ impl State {
                     let told = Envelope::AnswerDelivered {
                         pane,
                         keys,
-                        ends_doubt,
+                        is_the_users,
+                        enter,
                     };
                     let _ = back.send(told).await;
                 }
@@ -443,8 +473,16 @@ impl State {
     }
 
     /// A pane has taken input that answers a question of Claude Code: the
-    /// wait of that pane for it is over ([`hooks::calls`]).
-    pub(super) fn answer_seen(&mut self, pane: PaneId, keys: mimir_agents::AnswerKeys) {
+    /// wait of that pane for it is over ([`hooks::calls`]). A question of
+    /// Mimir's hook only with the user's word: what a client puts in on its
+    /// own may go to another program of the same terminal (a command in
+    /// another window of tmux).
+    pub(super) fn answer_seen(
+        &mut self,
+        pane: PaneId,
+        keys: mimir_agents::AnswerKeys,
+        is_the_users: bool,
+    ) {
         let Some(kept) = self.hook_states.get_mut(&pane) else {
             return;
         };
@@ -452,7 +490,7 @@ impl State {
         // The one call that is open was the one that asked: it runs now, and
         // may run for long. With a second one open nobody can tell.
         let was_it = answered && !kept.asks_the_user() && kept.calls_that_may_ask() <= 1;
-        if was_it && self.agent_more.own_seen.contains(&pane) {
+        if is_the_users && was_it && self.agent_more.own_seen.contains(&pane) {
             self.own_question_is_over(pane);
         }
     }
