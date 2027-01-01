@@ -1,0 +1,154 @@
+W-ASK NOTES (Mythos writer, 1 Jan 2027, second pass). Branch w-ask from main 0f95595d, worktree
+.claude/worktrees/agent-ae5851ef249a2c199. NOTHING WAS COMPILED, RUN OR FORMATTED. Expect
+compile errors; rustfmt was not run.
+
+COMMITS (oldest first)
+27a4b009 SPEC + BLOCKED: "Mimir fragt im eigenen Fenster: halten statt fragen".
+3303c230 judge call/held.rs; mimir-hook hold.rs, check.rs, answerer::may_lift, check/mimirs.rs.
+c90968ba proto, core/held_calls.rs, hook_server/hold.rs, guard/holding.rs, access/held.rs, mcp,
+         audit HELD_EVENTS, entries (claude_hooks, remote_hooks), guide.md.
+f7be972a UI: workspace/held_calls.rs, question bar, executor, ai_page, triggers, locales.
+49ba5de8 check.py / check.pl hold in a pane.
+20b04a69 asking_check_command*; script tests run the asking entry.
+22119762 tests/guard_hook/held.rs.
+bb13d3d0 SPEC + BLOCKED brought back to the owner's word (allow, all but the fixed core, closable).
+5fbf4c23 yes -> allow (hook and both scripts); kept_for_the_user in the judge; Checker::judge_held.
+(next)   UI close control, texts of page "Hooks", gate tests, expectations moved, these notes.
+
+HOW IT WORKS
+- Holding is a property of the ENTRY. New entries use guard::hold_check_shell() = CHECK_SHELL with
+  three places replaced (deadline 315 s, MIMIR_HOLD=1 in the env -i of the checker, deny instead
+  of ask when the checker fails in a pane). CHECK_SHELL is byte for byte unchanged. Entry timeout
+  330. $0 names unchanged. An entry behind the asking shell is "of before": Mimir's, not "on".
+- The checker holds only with MIMIR_HOLD=1 AND in a pane (socket variable set, mark valid).
+  Otherwise it asks as before (decision 5, kept).
+- Hook: an "ask" goes as hold line (check line + "hold":{rule,id}) to the socket of the pane; waits
+  300+4 s; retries 20 s while nobody listens. Yes -> "allow" for this run; else deny with reason.
+- Core: hook_server::hold::serve re-judges, finds the pane as for every hook line, logs hook_held,
+  books the question (4 per pane, 16 in all), frees the socket slot, waits for answer / time /
+  hook gone / vault lock (looked at each second), logs the end.
+- Answers: Request::AnswerHeld from the window (user) or the Gate tool held_call (client).
+  core::held_calls::Source::admits is the one place for who may.
+
+THE THREE POINTS BROUGHT BACK
+(1) ALLOW. After a yes the hook prints permissionDecision "allow" (mimir_judge::call::held_allow;
+    scripts print the same JSON). Only there: never for a verdict, never on a word of the socket
+    to a check, nothing remembered (each call is its own run of the hook, with its own id).
+    AGAINST CLAUDE CODE'S OWN PERMISSION MODE, for the reviewer: a hook "allow" skips Claude Code's
+    own permission prompt for that call in every mode, so a held call that was answered yes runs
+    without a terminal question also where default mode would have asked by itself. By Claude
+    Code's documentation a rule of permissions.deny still blocks after an allow (also the deny
+    rules Mimir's setup writes) and "deny before ask before allow" holds across several hooks, so
+    a denying hook of another Mimir or of the user still wins. None of this was tried against a
+    real Claude Code. If an "ask" rule in the user's settings is also skipped by a hook allow is
+    not known to me.
+(2) ALL BUT THE FIXED CORE. mimir_judge::call::kept_for_the_user(call, own, verdict) is the one
+    place. Kept for the user: verdict not an Ask; rules recursive_root, delete, hidden_glob,
+    own_directory, variables, dot_globs, hook_files, mimir_variables; every "not judged" rule;
+    a Bash call whose auto_limits hold Refused, RemoveWide, RemoveInCompound, OwnNames, Unfinished,
+    Unread or a Danger with a kept rule; and everything where the user's patterns are in doubt
+    (guard::held_on). Everything else a client may answer (rm below cwd, remote, sudo, disk,
+    shutdown, force push, pipe to shell, own patterns).
+    TWO THINGS THAT ARE NOT LITERALLY THE OWNER'S WORD, both in BLOCKED:
+    a) hook_files and mimir_variables are kept (what the fixed core stands on). Added by me.
+    b) "/ or ~" is built from the judge's existing class RemoveWide: any rm not proven to stay
+       below the cwd of the call (so rm /tmp/x and rm ../x are kept too), and deleting without rm.
+       The judge has no class "only / or ~"; a narrower one would be new judge code.
+    NOT VERIFIED: what auto_limits says for `ssh host 'rm -rf /'`, `sudo rm -rf /`, `curl|sh`.
+    The test the_fixed_core_is_kept_for_the_user_and_nothing_else will say; `ssh host 'rm -rf /'`
+    is not in it and may be answerable by a client (it deletes on the other machine).
+(4) CLOSABLE. A question about a held call has "Ausblenden" (ai-question-close). It sets
+    Question::hidden, moves it behind the others, answers nothing. While only hidden ones are
+    left the bar is a row "N angehaltene Aufrufe warten" with "Anzeigen" (ai-question-show), and
+    question_drawn is None so the two key chords answer nothing. New questions are queued in
+    front of hidden ones. GAP: no key for hide/show; tests/without_mouse.rs will want the two new
+    click targets listed or bound.
+
+KEPT AS DECIDED: (3) a client whose own pane is not proven does not answer; (5) outside a pane the
+hook asks in the terminal; (6) 300 s fixed.
+
+THE WEAKER GUARD, EXACTLY
+Before: nothing the socket said lifted a question (Q1). Now a "yes" over the socket of the pane
+lifts it, and since (1) it becomes an allow. What the hook checks before a yes counts
+(mimir-hook: main.rs is_private_socket, check.rs reach_at_once, answerer.rs):
+ 1. Path ownership: the socket path is absolute; its directory belongs to this uid and has no
+    bits for group/other (metadata, follows links); the socket itself is a socket owned by this
+    uid (symlink_metadata). [is_private_socket]
+ 2. Place: the directory of the socket is named like a Mimir directory and its parent is,
+    canonicalised, one of the places (/run/user/<uid>, or /tmp/mimir-rs-<uid> only if that is a
+    real directory of this uid with exactly its mode); the file is called hook.sock.
+    [lies_where_mimirs_do]
+ 3. Peer credentials: SO_PEERCRED of the very connection the answer came over: uid == mine and a
+    pid > 0. [listener_of]
+ 4. Lineage: that pid is among the parents of the hook (read from /proc/<pid>/stat), and no other
+    listener found in the places is further up; OR no listener of the places is among the
+    parents at all (tmux, whose server is not under Mimir). [can_lift]
+NOT checked, and why:
+ - That the peer runs Mimir's program. Impossible for a same-uid process: Mimir is not dumpable,
+   so /proc/<pid>/exe cannot be opened by the hook, and a forged listener can make itself
+   undumpable as well (finding K1).
+ - Inode/ctime of the socket. The core's SocketWatch compares them for its own socket and raises
+   doubt in the Enter rule; the hook has nothing to compare against that an agent could not
+   have written.
+WHAT REMAINS OPEN:
+ - A same-user program that creates <place>/mimir-rs-x/hook.sock, listens, and starts an agent
+   beneath itself with MIMIR_HOOK_SOCKET pointing there (or starts it in tmux) answers that
+   agent's held calls with yes -> allow. Before, that put a question into the terminal.
+ - The same after unlinking the real socket and binding its own (path checks all pass).
+ - In the tmux branch of 4 any listener in the place counts when none is a parent.
+ - pid reuse between SO_PEERCRED and the read of /proc.
+ - On SSH hosts there is no such check at all: the mark and the socket variable, as before.
+ Denials are never lifted. The wall against all of it is the box (a boxed pane cannot create a
+ directory in the place of the sockets) or another user. Nothing else was weakened.
+
+OTHER GUARDS
+- Enter rule untouched. With a holding entry the local hook sends no "asked" line from a pane;
+  "settled" still goes after a yes and after a deny.
+- Socket slot limit kept; a held connection gives its slot back before it waits.
+- CHECK_SHELL, its tests, former shells unchanged (former_check_prefixes still 4).
+- Vault locked / pane isolated or closed: no question put, open ones end, answers refused.
+- No question and no yes without its entry in the hook log.
+
+TESTS WRITTEN (all unrun)
+judge tests/held.rs; hook tests/hold.rs, answerer inline; core: core/held_calls_tests.rs,
+hook_server/hold_tests.rs, tests/hold_line.rs, tests/held_call.rs (gate: list filter, isolated
+pane, switch off/on, vault, half form, own pane passed on, core refusals -> Barred/Invalid),
+tests/check_shell.rs (+3), tests/guard_hook/held.rs, audit_words_tests.
+EXPECTATIONS MOVED, reason "today's entry holds": remote_hooks.rs inline tests; tests/claude_hooks.rs
+(timeout 15 -> HOLD_HOOK_TIMEOUT, rows for the asking entry); tool lists: support/swept_gate.rs
+(ANSWERED_BY_THE_GATE 5 -> 6, YesWindow got held_calls/answer_held), support/tool_sweep.rs,
+tests/access.rs, tests/mcp.rs, mimir-proto tests/control_wire.rs, mimir-ui
+tests/workspace_users_place.rs. Script tests call asking_check_command* (guard_hook*.rs,
+guard_scripts*.rs, host_commands_arrive.rs).
+
+STILL MISSING
+- No test through a real Core (State::hold_call / answer_held / end_held_of / events).
+- No UI test; nothing was looked at. without_mouse list (see 4). ai_page level_tools now lists
+  held_call at level 1 and level 4; a test that wants each name once will object.
+- Likely still red until adapted: mimir-ui tests hooks_page / bar_lists_window / settings_presets
+  / hook_watch where they run the local command and expect "ask"; tests/instance.rs:274;
+  wire-format tests for Request::HeldCalls/AnswerHeld, Response::HeldCalls/HeldAnswered,
+  Event::CallHeld/HeldCallOver; any test counting Tool::NAMES (52 -> 53) or HOOK words.
+- e2e/ssh-hooks.sh and ci/e2e.sh not adapted.
+- Page "Hooks": whether it says "alter Eintrag: neu einrichten" for an asking entry on this
+  machine was not checked.
+- SPEC: older bullets of "Hooks prüfen" still describe ask; the new section says it goes first.
+- PROBE: Claude Code holding a hook 330 s, what it shows, Esc, and the allow (see 1).
+- Checker::judge_held repeats the reading block of judge_as (could be one helper).
+
+DOUBTS FOR WHOEVER COMPILES
+- hook_server/hold.rs serve(): generics, &mut Option<S>, Send-ness in both connection() fns.
+- core/held_calls.rs: type of self.events (tokio mpsc assumed), seal::for_process().state().
+- guard/holding.rs places(): each needle exactly once in CHECK_SHELL, else hold_check_shell() is
+  None and entries silently stay the asking ones (test says so).
+- judge held.rs: Ground/Place/HardLimit paths and field visibility; Danger::word().
+- access.rs: Self::held_needs_the_switch(), held::HALF in valid(), arm in perform.
+- mcp.rs: exhaustive matches; workspace/access.rs: ClientInfo path, Question literals, hidden_row
+  builder calls (justify_between, id on div), theme constants.
+- workspace/held_calls.rs: spawn_in / update / update_in closure shapes.
+- check.py: held_ reads global e, local import time. check.pl: closure over $HL/$EV/%WH.
+- Locale keys added by hand to both files.
+
+RULE BREACHES, mine: one Bash call ran `python3 -` with an empty heredoc (no-op); one grep with
+backticks inside double quotes made the shell try to run `allow` ("command not found"). Nothing
+else was started. One `mv` renamed a file I had just written.

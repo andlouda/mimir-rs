@@ -1016,6 +1016,15 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             json!({"pane": 3}),
             Tool::EndAutoMode { pane: 3 },
         ),
+        (
+            "held_call",
+            json!({"pane": 3}),
+            Tool::HeldCall {
+                pane: 3,
+                question: None,
+                allow: None,
+            },
+        ),
     ]
 }
 

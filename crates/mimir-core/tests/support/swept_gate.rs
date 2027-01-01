@@ -36,12 +36,13 @@ pub const PANES: [u64; 3] = [1, 2, 3];
 
 /// The tools the gate answers itself: the window is never asked to carry
 /// them out (`Executor::carry_out`).
-pub const ANSWERED_BY_THE_GATE: [&str; 5] = [
+pub const ANSWERED_BY_THE_GATE: [&str; 6] = [
     "list_panes",
     "wait_for",
     "current_access",
     "list_pane_rights",
     "end_auto_mode",
+    "held_call",
 ];
 
 /// The home of the user the panes run as.
@@ -103,6 +104,14 @@ pub struct YesWindow {
     /// The core never answers a text for an agent: the agent has not read
     /// it yet, or the host does not answer.
     pub talk_stays: AtomicBool,
+    /// The calls of agents the core says it holds.
+    pub held: Mutex<Vec<mimir_proto::HeldCall>>,
+    /// Every answer of a client to a held call the gate handed on: the
+    /// question, the pane the tool named, yes or no, and the pane the
+    /// client runs in as the gate said it.
+    pub held_answers: Mutex<Vec<(u64, u64, bool, Option<u64>)>>,
+    /// What the core says of such an answer; `None`: that it stands.
+    pub held_outcome: Mutex<Option<mimir_proto::HeldOutcome>>,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -294,6 +303,24 @@ impl Executor for YesWindow {
     fn pane_of_process(&self, _number: u32) -> Reply<'_, Option<u64>> {
         let runs_in = *self.runs_in.lock().unwrap();
         Box::pin(async move { runs_in })
+    }
+
+    fn held_calls(&self) -> Reply<'_, Vec<mimir_proto::HeldCall>> {
+        let held = self.held.lock().unwrap().clone();
+        Box::pin(async move { held })
+    }
+
+    fn answer_held(
+        &self,
+        question: u64,
+        pane: u64,
+        yes: bool,
+        client_pane: Option<u64>,
+    ) -> Reply<'_, mimir_proto::HeldOutcome> {
+        let answered = (question, pane, yes, client_pane);
+        self.held_answers.lock().unwrap().push(answered);
+        let outcome = *self.held_outcome.lock().unwrap();
+        Box::pin(async move { outcome.unwrap_or(mimir_proto::HeldOutcome::Answered) })
     }
 
     fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {

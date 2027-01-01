@@ -248,6 +248,13 @@ pub fn calls_of(name: &str, names: &Names) -> Vec<Tool> {
         }],
         "list_pane_rights" => vec![Tool::ListPaneRights {}],
         "end_auto_mode" => vec![Tool::EndAutoMode { pane }],
+        // The list of the held calls of a pane; answering one goes only
+        // while the user's one switch is on (`tests/held_call.rs`).
+        "held_call" => vec![Tool::HeldCall {
+            pane,
+            question: None,
+            allow: None,
+        }],
         "list_agent_sessions" => vec![Tool::ListAgentSessions { profile: profile() }],
         "resume_agent_session" => vec![Tool::ResumeAgentSession {
             profile: profile(),

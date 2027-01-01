@@ -149,6 +149,11 @@ fn sample(name: &str) -> Tool {
         },
         "list_pane_rights" => Tool::ListPaneRights {},
         "end_auto_mode" => Tool::EndAutoMode { pane: 1 },
+        "held_call" => Tool::HeldCall {
+            pane: 1,
+            question: None,
+            allow: None,
+        },
         "list_agent_sessions" => Tool::ListAgentSessions { profile },
         "resume_agent_session" => Tool::ResumeAgentSession {
             profile,
