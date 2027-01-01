@@ -305,6 +305,45 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn held_calls(&self) -> Reply<'_, Vec<mimir_proto::HeldCall>> {
+        Box::pin(async move {
+            let Some(core) = self.core.as_ref() else {
+                return Vec::new();
+            };
+            match core.request(Request::HeldCalls {}).await {
+                Response::HeldCalls { calls } => calls,
+                _ => Vec::new(),
+            }
+        })
+    }
+
+    fn answer_held(
+        &self,
+        question: u64,
+        pane: u64,
+        yes: bool,
+        client_pane: Option<u64>,
+    ) -> Reply<'_, mimir_proto::HeldOutcome> {
+        Box::pin(async move {
+            // An AI client answers here, and never the user: the user's own
+            // answer goes from the bar of the window (`workspace::held_calls`).
+            let asked = Request::AnswerHeld {
+                question,
+                yes,
+                by_client: true,
+                named_pane: Some(PaneId(pane)),
+                client_pane: client_pane.map(PaneId),
+            };
+            let Some(core) = self.core.as_ref() else {
+                return mimir_proto::HeldOutcome::Gone;
+            };
+            match core.request(asked).await {
+                Response::HeldAnswered { outcome } => outcome,
+                _ => mimir_proto::HeldOutcome::Gone,
+            }
+        })
+    }
+
     fn cursor_line(&self, pane: u64) -> Reply<'_, Option<String>> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();

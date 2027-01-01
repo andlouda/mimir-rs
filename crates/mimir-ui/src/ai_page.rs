@@ -920,6 +920,18 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         },
         // Asked again in a pane: a no is welcome from a client too.
         Tool::EndAutoMode { pane: 0 },
+        // The held calls of a pane, listed: reading it. Answering one is of
+        // the highest level and stands there.
+        Tool::HeldCall {
+            pane: 0,
+            question: None,
+            allow: None,
+        },
+        Tool::HeldCall {
+            pane: 0,
+            question: Some(1),
+            allow: Some(false),
+        },
         // A pane let go ends nothing: navigating, like minimising.
         Tool::DetachPane { pane: 0 },
         Tool::OpenReference {
@@ -1127,6 +1139,7 @@ fn tool_words(name: &str) -> String {
         "set_width" => t!("ai.tool_set_width").into_owned(),
         "move_pane" => t!("ai.tool_move_pane").into_owned(),
         "end_auto_mode" => t!("ai.tool_end_auto_mode").into_owned(),
+        "held_call" => t!("ai.tool_held_call").into_owned(),
         _ => String::new(),
     }
 }

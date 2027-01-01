@@ -86,6 +86,7 @@ mod connection_test;
 mod copy_notice;
 mod corner;
 mod forwards;
+mod held_calls;
 mod held_input;
 mod host_clipboard;
 mod host_hooks;
@@ -3436,6 +3437,10 @@ impl Workspace {
             Event::IsolatedEntriesUnread { files } => self.isolated_entries_unread(files, cx),
             Event::IsolatedRecordIncomplete { why } => self.isolated_record_incomplete(why, cx),
             Event::ClientTurnedAway { placed } => self.client_turned_away(placed, cx),
+            // Mimir's checking hook holds a call of an agent: the question
+            // stands in the bar until it is answered or over (`held_calls`).
+            Event::CallHeld { call } => self.call_held(call, window, cx),
+            Event::HeldCallOver { question } => self.held_call_over(question, window, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des

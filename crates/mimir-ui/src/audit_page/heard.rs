@@ -21,6 +21,17 @@ pub(super) fn hook_key(word: &str) -> Option<&'static str> {
         "hook_record" => "audit.tool_hook_record",
         "record_dropped" => "audit.tool_record_dropped",
         "hook_invalid" => "audit.tool_hook_invalid",
+        // A call the checking hook held (`mimir_core::audit::HELD_EVENTS`).
+        "hook_held" => "audit.tool_hook_held",
+        "hook_held_yes_user" => "audit.tool_hook_held_yes_user",
+        "hook_held_yes_client" => "audit.tool_hook_held_yes_client",
+        "hook_held_no_user" => "audit.tool_hook_held_no_user",
+        "hook_held_no_client" => "audit.tool_hook_held_no_client",
+        "hook_held_no_time" => "audit.tool_hook_held_no_time",
+        "hook_held_no_gone" => "audit.tool_hook_held_no_gone",
+        "hook_held_no_vault" => "audit.tool_hook_held_no_vault",
+        "hook_held_no_pane" => "audit.tool_hook_held_no_pane",
+        "hook_held_refused" => "audit.tool_hook_held_refused",
         mimir_core::audit::HOOK_CHECK => "audit.tool_hook_check",
         _ => return None,
     })
