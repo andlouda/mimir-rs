@@ -307,9 +307,9 @@ pub(crate) struct InTerminal {
     /// Its call was seen among the open calls of the pane: once it is open
     /// no more, the question was answered in the terminal.
     pub(super) seen_open: bool,
-    /// When the question came, the core could not say that a key it
-    /// presses would answer this question: the window says that the
-    /// terminal has to be answered by hand.
+    /// The core cannot say just now that a key it presses would answer this
+    /// question: the window says that the terminal has to be answered by hand.
+    /// Looked at anew with everything that is heard of the pane.
     pub(super) by_hand: bool,
 }
 
@@ -623,19 +623,59 @@ impl State {
         let pane = put.pane;
         let waiting = self.held.put(put, now)?;
         // Whether a key of the core's would answer this question, as far as
-        // that can be said now: the window says so with the question.
-        if let Some(call) = terminal {
-            let by_hand = !self.key_could_go(pane, &call);
-            let here = self.held.in_terminal_mut(pane);
-            for (_, there) in here.filter(|(_, there)| there.call == call) {
-                there.by_hand = by_hand;
+        // that can be said now: the window says so with the question. And with
+        // those that stand in this terminal already: with this one beside them
+        // it may be another matter.
+        let mut changed = match terminal {
+            Some(_) => self.keys_that_could_go(pane),
+            None => Vec::new(),
+        };
+        changed.retain(|question| *question != waiting.question);
+        changed.push(waiting.question);
+        self.tell_held_again(&changed);
+        Ok(waiting)
+    }
+
+    /// Looks anew at which questions of a pane a key of the core's would
+    /// answer. The numbers of those for which that is another matter now.
+    fn keys_that_could_go(&mut self, pane: PaneId) -> Vec<u64> {
+        let asked: Vec<(u64, String, bool)> = self
+            .held
+            .in_terminal_mut(pane)
+            .map(|(question, there)| (question, there.call.clone(), there.by_hand))
+            .collect();
+        let now: Vec<(u64, bool)> = asked
+            .into_iter()
+            .map(|(question, call, before)| (question, !self.key_could_go(pane, &call), before))
+            .filter(|(_, by_hand, before)| by_hand != before)
+            .map(|(question, by_hand, _)| (question, by_hand))
+            .collect();
+        for (question, there) in self.held.in_terminal_mut(pane) {
+            if let Some((_, by_hand)) = now.iter().find(|(changed, _)| *changed == question) {
+                there.by_hand = *by_hand;
             }
         }
-        if let Some(call) = self.held.get(waiting.question) {
-            let call = call.told(waiting.question, now);
-            self.tell_held(Event::CallHeld { call });
+        now.into_iter().map(|(question, _)| question).collect()
+    }
+
+    /// Something was heard of a pane: the window hears of each of its questions
+    /// that the core could answer in the terminal before and cannot now, or the
+    /// other way round.
+    pub(super) fn keys_looked_at(&mut self, pane: PaneId) {
+        let changed = self.keys_that_could_go(pane);
+        self.tell_held_again(&changed);
+    }
+
+    /// Tells the window of these questions as they are now: a new one, or one it
+    /// has already.
+    fn tell_held_again(&mut self, questions: &[u64]) {
+        let now = Instant::now();
+        for question in questions {
+            if let Some(call) = self.held.get(*question) {
+                let call = call.told(*question, now);
+                self.tell_held(Event::CallHeld { call });
+            }
         }
-        Ok(waiting)
     }
 
     /// `Envelope::HeldOver`: a held call ended without an answer.

@@ -438,3 +438,29 @@ fn a_long_call_leaves_the_panes_half_of_the_window(cx: &mut TestAppContext) {
     }
     assert_eq!(setup.core.answers(), [(1, true)], "the key reads on");
 }
+
+/// A second dialog stands in the terminal, and the core cannot press the key
+/// any more. The production change this fails for: the question going on to say
+/// that it will; a second question for the same call; or a yes to the words of
+/// before counting for the new ones.
+#[gpui::test]
+fn what_an_answer_does_in_the_terminal_is_said_as_it_is_now(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let mut call = held(1, "rm -rf build");
+    call.terminal = true;
+    setup.hold(call.clone());
+    setup.hold(held(2, "rm -rf target"));
+    setup.pass(ANSWER_REST);
+    let before = setup.question();
+    call.by_hand = true;
+    setup.hold(call);
+    let now = setup.question();
+    assert!(now.contains("rm -rf build") && now != before, "{now}");
+    setup.yes_key();
+    assert!(setup.core.answers().is_empty(), "those words were not read");
+    setup.pass(ANSWER_REST);
+    setup.yes_key();
+    setup.pass(ANSWER_REST);
+    setup.yes_key();
+    assert_eq!(setup.core.answers(), [(1, true), (2, true)]);
+}

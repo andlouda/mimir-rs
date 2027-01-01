@@ -238,12 +238,14 @@ async fn the_window_says_what_an_answer_does_and_loses_what_was_answered_by_hand
     let told = setup.questions().await;
     assert_eq!(told.len(), 2);
     assert!(told[1].terminal && told[1].by_hand, "{told:?}");
+    assert!(told[0].by_hand, "nor that of the first now: {told:?}");
 
     // The first is answered in the terminal by hand: its call goes on and
     // ends, and its question leaves the window.
     setup.hook(E::PostToolUse, Some("t1")).await;
     let told = setup.questions().await;
     assert_eq!(told.len(), 1, "{told:?}");
+    assert!(!told[0].by_hand, "it is alone again: {told:?}");
     assert_eq!(
         first.answer.try_recv(),
         Ok(Ended::Without(Unanswered::ByHand))

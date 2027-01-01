@@ -131,7 +131,7 @@ async fn the_list_says_what_the_judge_says_and_what_an_answer_does_in_the_termin
     assert_eq!(lines.len(), 3, "{text}");
     assert!(lines[0].contains("rule recursive_root") && lines[0].contains("only the user"));
     assert!(!lines[0].contains("terminal"), "{text}");
-    assert!(lines[1].contains("rule rm") && lines[1].contains("you may answer"));
+    assert!(lines[1].contains("rule rm") && lines[1].contains("in another pane may answer"));
     assert!(lines[1].contains("presses the key"), "{text}");
     assert!(lines[2].contains("presses no key"), "{text}");
 }

@@ -808,6 +808,34 @@ impl Workspace {
         true
     }
 
+    /// The core says something else of a held call whose question stands here:
+    /// whether it can press the key in the terminal. `false` where none stands.
+    /// A question whose words changed in front of the user rests anew, and is
+    /// read to its end anew.
+    pub(super) fn held_words_changed(
+        &mut self,
+        id: u64,
+        words: &HeldWords,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(question) = self.questions.iter_mut().find(|one| one.id == id) else {
+            return false;
+        };
+        let Some(held) = question.held.as_mut() else {
+            return false;
+        };
+        if (held.terminal, held.by_hand) != (words.terminal, words.by_hand) {
+            (held.terminal, held.by_hand) = (words.terminal, words.by_hand);
+            question.reach = Rc::default();
+            question.read_on = None;
+            question.unchanged = None;
+            self.show_front(window, cx);
+            cx.notify();
+        }
+        true
+    }
+
     /// Takes a question into the bar: behind those that stand, in front of
     /// those the user has hidden, which stay last.
     fn queue_question(&mut self, question: Question) {

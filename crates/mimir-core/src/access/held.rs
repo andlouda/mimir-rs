@@ -85,7 +85,7 @@ fn listed(pane: u64, calls: &[HeldCall]) -> String {
         let who = if call.only_user {
             "only the user may say yes"
         } else {
-            "you may answer it for the other agent"
+            "a client in another pane may answer it"
         };
         let left = call.left_ms / 1000;
         let mut cut = String::from(if call.cut { " (cut)" } else { "" });

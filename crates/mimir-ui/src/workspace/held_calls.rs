@@ -74,6 +74,11 @@ impl Workspace {
             terminal,
             by_hand,
         };
+        // One the window has already: only what an answer does in the terminal
+        // is said anew.
+        if self.held_words_changed(id, &words, window, cx) {
+            return;
+        }
         let (answer, answered) = oneshot::channel();
         let what = what.into_string();
         if !self.put_held_question(id, pane, what, words, patience, answer, window, cx) {

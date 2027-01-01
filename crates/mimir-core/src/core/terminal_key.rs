@@ -361,5 +361,6 @@ impl State {
             self.terminal.keep_only(pane, &open, Instant::now());
         }
         self.press_terminal_key(pane);
+        self.keys_looked_at(pane);
     }
 }

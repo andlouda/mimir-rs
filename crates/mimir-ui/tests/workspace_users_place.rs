@@ -226,10 +226,10 @@ fn expected(name: &str) -> Answered {
         "remove_folder" | "rename_folder" | "move_folder" | "fold_group" | "end_host_session"
         | "read_pane" | "list_host_sessions" | "read_agent" | "create_folder"
         | "move_to_folder" | "read_record" => Answered::Carried,
-        // The gate answers these five itself, and makes the address of a
+        // The gate answers these six itself, and makes the address of a
         // reference.
         "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "end_auto_mode"
-        | "open_reference" => Answered::NotHere,
+        | "held_call" | "open_reference" => Answered::NotHere,
         "list_agent_sessions" | "resume_agent_session" => Answered::HeldBack,
         other => panic!("the walk does not say what {other} is answered with"),
     }
