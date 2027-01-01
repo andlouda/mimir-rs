@@ -17,8 +17,65 @@ my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME
 my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh slogin);
 my $Z = 0;
 sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
+my $HL;
+my $EV;
+my %WH = map { $_ => 1 } qw(refused time denied vault_locked no_pane busy not_logged gone check_failed);
+sub deny_ {
+    out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => q{deny}, permissionDecisionReason => sprintf(q{Mimir blocks this call: it needs a yes in the window of Mimir, and there was none (%s). Do not look for another way to do it; tell the user.}, $_[0])}}));
+}
+sub held_ {
+    my ($r) = @_;
+    my $m = $ENV{MIMIR_PANE_MARK} // q{};
+    return unless ($ENV{MIMIR_HOLD} // q{}) eq q{1} and exists $ENV{MIMIR_HOOK_SOCKET} and $m =~ /\A[0-9a-f]{32}\z/;
+    $SIG{ALRM} = sub { deny_(q{time}) };
+    alarm(308);
+    deny_(q{check_failed}) unless $HL;
+    my %h = (rule => $r);
+    my $u = ref($EV) eq q{HASH} ? $EV->{tool_use_id} : undef;
+    $h{id} = $u if defined $u and not ref $u and $u =~ /\A[A-Za-z0-9_-]{1,64}\z/;
+    my $z = eval { JSON::PP->new->ascii->canonical->encode({v => $HL->[0], mark => $m, check => $HL->[1], hold => \%h}) . qq{\n} };
+    deny_(q{check_failed}) unless defined $z;
+    deny_(q{too_long}) if length($z) > 65537;
+    my $q = $ENV{MIMIR_HOOK_SOCKET};
+    my $E = time + 304;
+    my $U = time + 20;
+    while (1) {
+        my $s = IO::Socket::UNIX->new(Peer => $q, Timeout => 2);
+        if ($s) {
+            my $y = q{};
+            eval {
+                print {$s} $z;
+                $s->flush;
+                while (index($y, qq{\n}) < 0 and length($y) <= 64) {
+                    my $left = $E - time;
+                    deny_(q{time}) if $left <= 0;
+                    my $v = q{};
+                    vec($v, fileno($s), 1) = 1;
+                    my $n = select($v, undef, undef, $left);
+                    deny_(q{time}) unless $n > 0;
+                    my $x = q{};
+                    my $got = sysread($s, $x, 64);
+                    last unless $got;
+                    $y .= $x;
+                }
+                1;
+            };
+            close $s;
+            out_(q{none}) if $y eq qq{yes\n};
+            if (length $y) {
+                deny_($1) if $y =~ /\Ano ([a-z_]{1,32})\n\z/ and $WH{$1};
+                deny_(q{mimir_unreadable});
+            }
+            $U = time + 20;
+            $U = $E if $U > $E;
+        }
+        deny_(q{mimir_unreachable}) if time >= $U;
+        sleep 1;
+    }
+}
 sub say_ {
     my ($d, $r) = @_;
+    held_($r) if $d eq q{ask};
     out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d eq q{ask} ? $d : ($RM{$r} // q{may})}, $r)}}));
 }
 sub fail_ {
@@ -1602,6 +1659,8 @@ eval {
         $c{$k} = $v if defined $v and not ref $v;
     }
     $c = \%c;
+    $HL = [1, {tool_name => $t, tool_input => $c}];
+    $EV = $e;
     say_(q{ask}, q{unreadable}) if $t eq q{Bash} and not exists $c{command};
     my $tl = 0;
     for my $v (values %c) {
@@ -1673,6 +1732,7 @@ eval {
         my %g = (%n, permission_mode => (grep { $_ eq $g } qw(default plan acceptEdits auto dontAsk bypassPermissions)) ? $g : q{other});
         unshift @q, [3, \%g];
     }
+    $HL = $q[0] if @q;
     my ($x, $w);
     for my $q (@q) {
         my $z = JSON::PP->new->ascii->canonical->encode({v => $q->[0], mark => $m, check => $q->[1]}) . qq{\n};

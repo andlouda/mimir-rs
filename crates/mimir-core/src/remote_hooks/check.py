@@ -25,7 +25,56 @@ def out(x):
     os._exit(0)
 def none():
     out("none")
+HL_ = None
+HOLD_ = os.environ.get("MIMIR_HOLD") == "1"
+WH_ = ("refused", "time", "denied", "vault_locked", "no_pane", "busy", "not_logged", "gone", "check_failed")
+def deny_(y):
+    out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Mimir blocks this call: it needs a yes in the window of Mimir, and there was none (%s). Do not look for another way to do it; tell the user." % y}}))
+def held_(r):
+    m = os.environ.get("MIMIR_PANE_MARK", "")
+    if not (HOLD_ and "MIMIR_HOOK_SOCKET" in os.environ and re.match(r"[0-9a-f]{32}\Z", m)):
+        return
+    import time
+    signal.signal(signal.SIGALRM, lambda n, f: deny_("time"))
+    sys.excepthook = lambda x, y, z: deny_("check_failed")
+    signal.alarm(308)
+    HL_ is None and deny_("check_failed")
+    h = {"rule": r}
+    u = e.get("tool_use_id") if type(e) is dict else None
+    if type(u) is str and re.match(r"[A-Za-z0-9_-]{1,64}\Z", u):
+        h["id"] = u
+    z = (json.dumps({"v": HL_[0], "mark": m, "check": HL_[1], "hold": h}) + "\n").encode()
+    len(z) <= 65537 or deny_("too_long")
+    q = os.environ.get("MIMIR_HOOK_SOCKET", "")
+    E = time.time() + 304
+    U = time.time() + 20
+    while True:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(2.5)
+        if s.connect_ex(q) == 0:
+            a = b""
+            try:
+                s.sendall(z)
+                while b"\n" not in a and len(a) <= 64:
+                    s.settimeout(max(E - time.time(), 0.001))
+                    x = s.recv(64)
+                    if not x:
+                        break
+                    a += x
+            except socket.timeout:
+                deny_("time")
+            except OSError:
+                a = b""
+            a == b"yes\n" and none()
+            if a:
+                w = a.decode("ascii", "replace").rstrip("\n").split(" ")
+                deny_(w[1] if a.endswith(b"\n") and len(w) == 2 and w[0] == "no" and w[1] in WH_ else "mimir_unreadable")
+            U = min(time.time() + 20, E)
+        s.close()
+        time.time() < U or deny_("mimir_unreachable")
+        time.sleep(1)
 def say(d, r):
+    d == "ask" and held_(r)
     out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d if d == "ask" else RM.get(r, "may")] % r}}))
 def fail(r):
     if o == "deny":
@@ -1392,6 +1441,7 @@ t in F or none()
 i = e.get("tool_input")
 type(i) is dict or say("ask", "check_failed")
 c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
+HL_ = (1, {"tool_name": t, "tool_input": c})
 t == "Bash" and "command" not in c and say("ask", "unreadable")
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
 TL = any(len(v.encode("utf-8")) > 16384 for v in c.values())
@@ -1451,6 +1501,7 @@ q = [(2, n)] if len(n) > 2 else []
 g = e.get("permission_mode")
 if type(g) is str and re.match("[A-Za-z]", g):
     q.insert(0, (3, dict(n, permission_mode=g if g in ("default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions") else "other")))
+HL_ = q[0] if q else HL_
 a = None
 for v, b in q:
     z = (json.dumps({"v": v, "mark": M, "check": b}) + "\n").encode()
