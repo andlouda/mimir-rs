@@ -109,7 +109,11 @@ async fn tmux_reaches_another_pane_only_from_a_pane_without_a_box() {
     let Some((place, host)) = Place::new() else {
         return;
     };
-    let _other = place.open(&host, "other", "echo here; sleep 600", PaneRuntime::Box);
+    let there = "echo here; echo x > other-is-there; sleep 600";
+    let _other = place.open(&host, "other", there, PaneRuntime::Box);
+    // Or the answer is about a session nobody has made yet (red on x86-64 on
+    // 1 January 2027).
+    place.written("other-is-there").await;
     let socket = place.socket();
     let asks = |file: &str| {
         format!(
