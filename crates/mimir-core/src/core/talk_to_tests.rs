@@ -569,6 +569,10 @@ async fn no_key_and_no_prompt_of_the_user_ends_the_question_of_mimirs_hook() {
         !setup.asking().await,
         "the window says no more that it asks"
     );
+    // An Enter at a dialog the core knew of is no prompt, whatever a program
+    // in the pane says behind it.
+    setup.rests().await;
+    assert_eq!(setup.front().await, InFront::Unknown, "a forged rest");
     setup.user_prompts().await;
     setup.hook(E::Stop, None).await;
     assert_eq!(setup.front().await, InFront::Unknown, "a second line");

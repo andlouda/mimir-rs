@@ -52,7 +52,6 @@ use mimir_proto::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, timeout, Instant};
 
-use super::question_doubt::runs_checks;
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent::{first_of, Root, REMOTE_PATIENCE};
 use crate::agent_front;
@@ -167,7 +166,9 @@ impl State {
         let is_kept = self.typed_into.is_isolated(pane) || self.own_question_stands(pane);
         let asked = self.agent_root(pane).filter(|_| !is_kept);
         let on_a_host = self.pane_hosts.get(&pane).map(Arc::clone);
-        let mut in_doubt = self.question_in_doubt(pane);
+        // Whom what may stand there holds up: who sits in front is said later.
+        let held = AgentProgram::ALL.map(|program| (program, self.holds_back(pane, program)));
+        let mut all_held = false;
         let back = self.back.clone();
         tokio::spawn(async move {
             let response = match asked {
@@ -175,7 +176,7 @@ impl State {
                     let hooks = heard_from(on_a_host.as_deref(), &back);
                     let front = agent_front::on_host::answer(host.as_ref(), root);
                     let (front, is_heard) = tokio::join!(front, hooks);
-                    in_doubt |= !is_heard;
+                    all_held = !is_heard;
                     front
                 }
                 Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
@@ -184,11 +185,11 @@ impl State {
                 },
             };
             let response = match response {
-                // Of an agent that runs the hook alone: no other program has
-                // a dialog of it.
+                // Of an agent alone: no other program has a dialog of the
+                // hook.
                 Response::AgentInFront {
                     front: InFront::Agent(agent),
-                } if in_doubt && runs_checks(agent.program) => Response::AgentInFront {
+                } if all_held || held.contains(&(agent.program, true)) => Response::AgentInFront {
                     front: InFront::Unknown,
                 },
                 other => other,
@@ -242,8 +243,7 @@ impl State {
             program,
         } = write;
         self.look_at_the_hook_socket();
-        let is_the_users = self.own_question_stands(pane)
-            || (runs_checks(program) && self.question_in_doubt(pane));
+        let is_the_users = self.own_question_stands(pane) || self.holds_back(pane, program);
         let may = permit.holds() && !self.typed_into.is_isolated(pane) && !is_the_users;
         if !may {
             let _ = reply.send(error(ErrorCode::Unavailable, HELD_BACK));

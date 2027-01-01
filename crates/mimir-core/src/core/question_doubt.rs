@@ -42,8 +42,9 @@
 //! Enter with the user's word ends the doubt by itself.
 //!
 //! All of it only ever has Mimir ask once more, and says nothing about who
-//! is in front: a shell at its prompt has no dialog, and neither has an agent
-//! that runs no hook of Mimir's ([`runs_checks`]).
+//! is in front: a shell at its prompt has no dialog. An agent that runs no hook
+//! of Mimir's has none either, and is held only until the user's next Enter
+//! ([`State::holds_back`]).
 //!
 //! [`SshHost::checks_unheard`]: crate::ssh::SshHost::checks_unheard
 
@@ -116,14 +117,37 @@ impl State {
         }
         // The hooks of this machine ask by their own rules where they find no
         // socket, and nobody hears of it.
-        if host.is_none() && self.hook_socket.is_none() {
-            return true;
+        (host.is_none() && self.hook_socket.is_none()) || self.doubted_since(pane).is_some()
+    }
+
+    /// Since when this pane is in doubt, if it is.
+    fn doubted_since(&self, pane: PaneId) -> Option<Instant> {
+        let host = self.pane_hosts.get(&pane);
+        let doubt = self.agent_more.doubt.get(&pane)?;
+        let holds = match doubt.why {
+            Why::Lost | Why::Unproven => true,
+            Why::CameBack => host.is_none_or(|host| host.hooks_wanted() && host.may_check()),
+        };
+        holds.then_some(doubt.since)
+    }
+
+    /// Whether what may stand in this pane holds an Enter for this program.
+    ///
+    /// One that runs no hook of Mimir's ([`runs_checks`]) has no dialog of it,
+    /// and nobody will ever tell that it is at rest. It is held all the same
+    /// until the user pressed Enter in the pane: another agent may have sat
+    /// there, and the user has looked since. The doubt itself stands on.
+    pub(super) fn holds_back(&self, pane: PaneId, program: AgentProgram) -> bool {
+        if runs_checks(program) {
+            return self.question_in_doubt(pane);
         }
-        match more.doubt.get(&pane).map(|doubt| doubt.why) {
-            None => false,
-            Some(Why::Lost | Why::Unproven) => true,
-            Some(Why::CameBack) => host.is_none_or(|host| host.hooks_wanted() && host.may_check()),
-        }
+        let may_ask = self.pane_hosts.get(&pane).map_or_else(
+            || self.agent_more.checked.contains(&pane) && self.has_open_call(pane),
+            |host| host.checks_unheard() || (host.may_check() && self.has_open_call(pane)),
+        );
+        let entered = self.agent_more.last_enter.get(&pane);
+        let unseen = |since| entered.is_none_or(|entered| *entered <= since);
+        may_ask || self.doubted_since(pane).is_some_and(unseen)
     }
 
     /// An event of an agent in a pane, whoever's it is: a call of a checked
@@ -225,7 +249,9 @@ impl State {
 
     /// The pane took an Enter that the user pressed or said yes to.
     pub(super) fn user_entered(&mut self, pane: PaneId) {
-        self.agent_more.entered.insert(pane, Instant::now());
+        let now = Instant::now();
+        self.agent_more.entered.insert(pane, now);
+        self.agent_more.last_enter.insert(pane, now);
     }
 
     /// The same where no hook of this machine will ever tell of a prompt.

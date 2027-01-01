@@ -69,6 +69,24 @@ impl Setup {
         self.event(event).await;
     }
 
+    /// Whether the last look lets something in for this program.
+    async fn takes_a_write_for(&self, program: AgentProgram) -> bool {
+        let write = super::super::Write {
+            pane: self.pane,
+            request: Request::Input {
+                pane: self.pane,
+                bytes: b"x".to_vec(),
+            },
+            stamp: Stamp::now(InputSource::Client),
+            permit: TalkPermit::new(),
+            program,
+        };
+        let (reply, answer) = oneshot::channel();
+        let told = Envelope::TalkWrite(write, reply);
+        assert!(self.core.envelopes.send(told).await.is_ok());
+        answer.await.expect("an answer") == Response::Done
+    }
+
     /// As after a start of Mimir: no hook was heard of this pane.
     async fn forget_what_was_heard(&self) {
         let forgets = Envelope::ForgetHeard(self.pane);
@@ -265,34 +283,57 @@ async fn a_run_without_the_socket_of_the_hooks_leaves_every_enter_to_the_user() 
     assert_eq!(setup.front().await, InFront::Unknown, "and nobody will");
 }
 
-/// The production change this fails for: an agent that runs no hook of
-/// Mimir's being held back by a doubt about one that does, or a write for
-/// Claude Code not being held back.
+/// A doubt is about the hook of Claude Code. The production change this fails
+/// for: another agent that is proven in front being held for ever, for no hook
+/// will tell that it is at rest; or not at all, before the user looked; or the
+/// Enter that lets it go ending the doubt about Claude Code, which may sit in
+/// another window of the same session.
 #[tokio::test]
-async fn a_doubt_is_about_an_agent_that_runs_the_hook() {
-    let setup = Setup::new().await;
-    setup.came_back().await;
-    for (program, is_held) in [
-        (AgentProgram::ClaudeCode, true),
-        (AgentProgram::OpenCode, false),
-        (AgentProgram::Codex, false),
-    ] {
-        assert_eq!(super::super::runs_checks(program), is_held);
-        let write = super::super::Write {
-            pane: setup.pane,
-            request: Request::Input {
-                pane: setup.pane,
-                bytes: b"x".to_vec(),
-            },
-            stamp: Stamp::now(InputSource::Client),
-            permit: TalkPermit::new(),
-            program,
-        };
-        let (reply, answer) = oneshot::channel();
-        let told = Envelope::TalkWrite(write, reply);
-        assert!(setup.core.envelopes.send(told).await.is_ok());
-        let answer = answer.await.expect("an answer");
-        assert_eq!(answer != Response::Done, is_held, "{program:?}");
+async fn a_doubt_holds_another_agent_until_the_user_entered() {
+    let others = [AgentProgram::OpenCode, AgentProgram::Codex];
+    for on_a_host in [false, true] {
+        let setup = Setup::new().await;
+        if on_a_host {
+            setup.on_host(host(true, None)).await;
+        }
+        setup.came_back().await;
+        for program in AgentProgram::ALL {
+            assert!(!setup.takes_a_write_for(program).await, "{program:?}");
+        }
+        setup.user_enters().await;
+        assert!(!setup.takes_a_write_for(AgentProgram::ClaudeCode).await);
+        for program in others {
+            assert!(setup.takes_a_write_for(program).await, "{program:?}");
+        }
+        // What came since is another matter.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        setup.came_back().await;
+        for program in others {
+            assert!(!setup.takes_a_write_for(program).await, "{program:?}");
+        }
+    }
+    // Nor does a hook of this machine that is heard by nobody hold one.
+    let setup = Setup::with(false).await;
+    assert!(!setup.takes_a_write_for(AgentProgram::ClaudeCode).await);
+    assert!(setup.takes_a_write_for(AgentProgram::Codex).await);
+    // And a question the core knows of holds everybody.
+    setup.verdict(Verdict::ask("rm")).await;
+    assert!(!setup.takes_a_write_for(AgentProgram::Codex).await);
+    // So does an open call, here and on a host.
+    for on_a_host in [false, true] {
+        let setup = Setup::new().await;
+        setup.works().await;
+        setup.verdict(Verdict::NONE).await;
+        if on_a_host {
+            setup.on_host(host(true, None)).await;
+            setup
+                .remote_of(THERE, E::PreToolUse, Some("t1"), None)
+                .await;
+        } else {
+            setup.hook(E::PreToolUse, Some("t1")).await;
+        }
+        setup.user_enters().await;
+        assert!(!setup.takes_a_write_for(AgentProgram::Codex).await);
     }
 }
 

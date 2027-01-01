@@ -54,6 +54,8 @@ pub(super) struct AgentMore {
     /// When a pane last took an Enter that the user pressed or said yes to,
     /// until a prompt answers it ([`super::question_doubt`]).
     pub(super) entered: std::collections::HashMap<PaneId, Instant>,
+    /// The same, and no prompt takes it away.
+    pub(super) last_enter: std::collections::HashMap<PaneId, Instant>,
     /// When the last Enter was pressed of which a prompt came.
     pub(super) prompted: std::collections::HashMap<PaneId, Instant>,
 }
@@ -458,6 +460,7 @@ impl State {
         self.agent_more.doubt.remove(&pane);
         self.agent_more.entered.remove(&pane);
         self.agent_more.prompted.remove(&pane);
+        self.agent_more.last_enter.remove(&pane);
         self.agent_more.asked_at.remove(&pane);
     }
 
