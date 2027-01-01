@@ -114,15 +114,24 @@ fn without_a_vault_a_no_waits_a_moment_and_is_kept_beside_the_entry() {
     };
     let changes: [&dyn Fn(&Two) -> UserChange; 2] = [&level, &rule];
     for change in changes {
-        let two = Two::new(false);
-        let change = change(&two);
-        let held = File::open(two.directory.path()).unwrap();
-        held.lock().unwrap();
-        let began = Instant::now();
-        let begun = two.one.begin(change.clone());
-        assert!(began.elapsed() < Duration::from_secs(1), "{change:?}");
-        two.one.finish(begun);
-        held.unlock().unwrap();
+        let begun_while_held = || {
+            let two = Two::new(false);
+            let change = change(&two);
+            let held = File::open(two.directory.path()).unwrap();
+            held.lock().unwrap();
+            let began = Instant::now();
+            let begun = two.one.begin(change.clone());
+            let took = began.elapsed();
+            two.one.finish(begun);
+            held.unlock().unwrap();
+            (took, two, change)
+        };
+        // The shortest of a few: what it waits for the turn is in each of them,
+        // what a busy disk takes for its two writes is not (red on x86-64 on
+        // 1 January 2027).
+        let mut tries = (0..5).map(|_| begun_while_held());
+        let short = tries.find(|(took, ..)| *took < Duration::from_secs(1));
+        let (_, two, change) = short.expect("it waits for more than a moment");
         assert!(two.directory.path().join(BESIDE_KIND).exists());
         match change {
             UserChange::BarRuleAdded { list, rule } => {
