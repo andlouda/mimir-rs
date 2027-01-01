@@ -1110,3 +1110,30 @@ Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rech
 **Kosten der Zeile, mit der der Hook sein letztes Wort sagt.** Je 60 Aufrufe in einem Pane, abwechselnd, Testbau, Hook vorher gegen nachher: `rm -rf x` (fragt) Median 13,8 gegen 17,0 ms, 90 % unter 22 und 28 ms. `ls` (keine Zeile) 11,7 gegen 13,5 ms, 90 % unter 28 und 26 ms, also etwa die Streuung der Messung.
 
 **Entscheidung.** Auf Hosts mit prüfenden Hooks hält der Beginn eines geprüften Aufrufs das Enter eines Clients (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas").
+
+## Welches Ereignis belegt, dass kein Dialog steht? (1. Januar 2027)
+
+**Frage.** Mimir weiß manchmal nicht, ob in einem Pane eine Frage seines Hooks steht. Womit endet das? Die Prüfung von `43d38de9..c481c9e0` nannte `Stop` und die Meldung `idle_prompt` als unsicher und schlug den nächsten Prompt vor.
+
+**Aufbau.** Claude Code 2.1.358 ohne Konto in einem eigenen Home und einem eigenen tmux, gegen die nachgemachte Schnittstelle aus dem Abschnitt davor; sie startet jetzt auch Unteragenten im Hintergrund ("AGENT …", `target/m2/pipe-l13/hand/fakeapi.py`). Ein Hook auf jedem Ereignis schreibt mit, was Claude Code sagt (`hooklog.py`, `cc.sh`). `messageIdleNotifThresholdMs` steht auf 5 Sekunden.
+
+**Beobachtet.**
+
+| Lage | Was Claude Code schickt |
+| --- | --- |
+| Der Dialog eines Unteragenten steht, der Zug des Agenten endet | `Stop`, während der Dialog steht |
+| Derselbe Dialog steht, ein **zweiter** Unteragent wird fertig | `SubagentStop`, dann **`UserPromptSubmit`** (sein Inhalt ist `<task-notification>…`) und `Stop`, ohne dass jemand etwas getippt hat |
+| Derselbe Dialog steht zwei Minuten | kein `idle_prompt`; einmal `permission_prompt` nach 6 s |
+| Der Dialog des Agenten selbst wird mit Esc beendet | nichts, bis zum nächsten Prompt |
+| "No" im Dialog eines Unteragenten | `SubagentStop`, `UserPromptSubmit`, `Stop` |
+| Unteragenten mit Strg+X Strg+K beendet | kein `SubagentStop`; `UserPromptSubmit`, `Stop` |
+| `/clear`, während ein Unteragent läuft | `SessionEnd`, `SessionStart`; der Unteragent läuft weiter, sein Dialog kommt unter der **neuen** Sitzung |
+| jedes `PermissionRequest` | keine `tool_use_id`; die des Unteragenten steht als `agent_id` dabei |
+
+**Folge, im gebauten Programm gesehen.** Zwei Unteragenten im Hintergrund, der eine ruft `rm -rf y1`, Mimirs Hook fragt, der andere wird nach 18 s fertig; ein KI-Client schickt alle paar Sekunden Enter. Mit `c481c9e0` **löschte das Enter des Clients `y1`**, ohne dass Mimir jemanden fragte und ohne verlorene Zeile: Der Vermerk über die Frage endete mit dem `UserPromptSubmit`, das Claude Code sich selbst schickt. Mit der neuen Regel wartete jedes der Enter auf den Nutzer, hier und auf dem Test-Host; `y1` blieb.
+
+**Ein Hook des Nutzers, der 12 s braucht, auf dem Test-Host.** Verzeichnis mit Zeilenvorschub im Namen, der prüfende Hook fragt also, ohne Mimir zu erreichen: Zwischen `PreToolUse` und `PermissionRequest` lagen 12,1 s. 107 Enter eines Clients in 24 s, keines ging durch.
+
+**Kosten des letzten Worts, auch wo der Hook nichts fragt.** Je 60 Aufrufe in einem Pane, abwechselnd, Testbau, Hook vorher gegen nachher, Rechner in Ruhe: `ls` (fragt nicht, sagt es jetzt) Median 11,9 gegen 15,6 ms, 90 % unter 20 und 54 ms; `rm -rf x` (fragt, sagte es schon) 17,2 gegen 17,2 ms. Also rund 4 ms je geprüftem Aufruf; die 90 % streuen auf diesem Rechner von Lauf zu Lauf stärker als das.
+
+**Entscheidung.** Die Unsicherheit endet nur mit einem `UserPromptSubmit`, das auf ein Enter des Nutzers (oder eines mit seinem Ja) folgt (`docs/SPEC.md`, "Der Agent fragt gerade selbst etwas").

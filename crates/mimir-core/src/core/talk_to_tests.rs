@@ -389,8 +389,9 @@ async fn the_last_look_holds_a_write_back_by_itself() {
         "isolated",
         "the hook asks",
         "lines were lost",
+        "the socket is away",
     ] {
-        let setup = Setup::new().await;
+        let setup = Setup::with(true).await;
         setup.works().await;
         let permit = TalkPermit::new();
         match what {
@@ -404,6 +405,10 @@ async fn the_last_look_holds_a_write_back_by_itself() {
             }
             "the hook asks" => setup.verdict(Verdict::ask("rm")).await,
             "lines were lost" => setup.link().lost_local(None).await,
+            "the socket is away" => {
+                let socket = setup._place.path().join("private/hook.sock");
+                std::fs::remove_file(socket).expect("the socket is taken away");
+            }
             _ => {}
         }
         let write = super::Write {

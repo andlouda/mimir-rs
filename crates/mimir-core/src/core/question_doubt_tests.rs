@@ -273,6 +273,9 @@ async fn a_call_that_began_on_a_host_holds_the_enter_until_it_is_over() {
         .await;
     assert!(setup.is_the_users().await, "its dialog may stand");
     assert!(!setup.asking().await, "and nobody told of one");
+    // No script of a host says that it asks nothing; whoever does is not it.
+    setup.hook_settled("t1").await;
+    assert!(setup.is_the_users().await, "a word nobody there can say");
     let other = Some("9c1d7e2f-5a43-4f0e-9d2a-6c1e8f3b2a11");
     for (session, name, call) in [
         (THERE, E::PostToolUse, Some("t0")),
@@ -335,6 +338,15 @@ async fn without_ids_a_call_holds_until_the_prompt_of_the_user() {
     assert!(setup.is_the_users().await);
     setup.user_prompts_there(None).await;
     assert!(!setup.is_the_users().await);
+
+    // Nor do the counts end the mark of a question, once a prompt came while
+    // something ran: they say too little from then on.
+    setup.remote(E::SubagentStart).await;
+    setup.verdict(Verdict::ask("rm")).await;
+    setup.remote(E::PreToolUse).await;
+    setup.remote(E::UserPromptSubmit).await;
+    setup.remote(E::Stop).await;
+    assert!(setup.asking().await);
 }
 
 /// The same finding, after a start of Mimir: the pane came back to a session
@@ -615,16 +627,30 @@ async fn a_hook_socket_that_was_moved_away_leaves_no_enter_to_a_client() {
     setup.works().await;
     assert_eq!(setup.front().await, claude());
     let aside = setup.socket().with_extension("aside");
+    rename(setup.socket(), &aside).expect("moved");
+    assert_eq!(setup.front().await, InFront::Unknown, "before the proof");
+    rename(&aside, setup.socket()).expect("moved back");
+    a_second().await;
+    setup.user_prompts().await;
+    assert_eq!(setup.front().await, InFront::Unknown, "it was away since");
+    a_second().await;
+    setup.user_prompts().await;
+    assert_eq!(setup.front().await, claude());
     let answer = setup
         .talk_while(async { rename(setup.socket(), &aside).expect("moved") })
         .await;
-    setup.has_no_enter(&answer, "moved away");
-    setup.enter_is_the_users("it is away").await;
+    let is_refused = matches!(answer, Response::Error { .. });
+    assert!(is_refused, "moved away meanwhile: {answer:?}");
+    assert_eq!(setup.front().await, InFront::Unknown, "it is away");
     rename(&aside, setup.socket()).expect("moved back");
     a_second().await;
-    setup.enter_is_the_users("it was away").await;
+    assert_eq!(setup.front().await, InFront::Unknown, "it was away");
     setup.hook(E::Stop, None).await;
-    setup.enter_is_the_users("nothing but a prompt").await;
+    assert_eq!(
+        setup.front().await,
+        InFront::Unknown,
+        "only a prompt ends it"
+    );
     a_second().await;
     setup.user_prompts().await;
     assert_eq!(setup.front().await, claude());

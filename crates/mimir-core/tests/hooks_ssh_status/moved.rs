@@ -69,8 +69,9 @@ async fn where_the_socket_on_the_host_was_moved_no_agent_is_named() {
     assert!(is_socket(&socket));
     let aside = socket.with_extension("aside");
     std::fs::rename(&socket, &aside).unwrap();
-    assert_eq!(mimir.front(pane).await, InFront::Unknown, "moved away");
     std::fs::rename(&aside, &socket).unwrap();
     assert_eq!(mimir.front(pane).await, InFront::Unknown, "it was away");
+    std::fs::rename(&socket, &aside).unwrap();
+    assert_eq!(mimir.front(pane).await, InFront::Unknown, "it is away");
     mimir.stop().await;
 }
