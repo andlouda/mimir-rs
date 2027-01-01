@@ -509,6 +509,44 @@ pub fn check_command_with(
 
 /// [`check_command_with`] without a bar list.
 pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) -> Option<String> {
+    check_command_behind(&todays_check_prefix(), checker, agents, directory)
+}
+
+/// The command of the checking hook on a host as a setup wrote it until 1
+/// January 2027, behind the shell that asks ([`check_prefix`]): the same
+/// checker with the same words, and Claude Code asks in the terminal. It is
+/// what an entry of before says, and what every entry does outside of a
+/// pane of Mimir; a setup writes [`check_command`].
+pub fn asking_check_command(
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+) -> Option<String> {
+    check_command_behind(&check_prefix(), checker, agents, directory)
+}
+
+/// [`asking_check_command`] with a bar list behind it, as
+/// [`check_command_with`] has it.
+pub fn asking_check_command_with(
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+    bar: Option<&[Vec<String>]>,
+) -> Option<String> {
+    let command = asking_check_command(checker, agents, directory)?;
+    Some(match bar {
+        Some(bar) => format!("{command} {}", shell_word(&mimir_judge::bar::to_word(bar)?)),
+        None => command,
+    })
+}
+
+/// The command of the checking hook behind this shell prefix.
+fn check_command_behind(
+    prefix: &str,
+    checker: &HookSender,
+    agents: HostAgents,
+    directory: &str,
+) -> Option<String> {
     if !plain_program_path(&checker.path) {
         return None;
     }
@@ -525,8 +563,7 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
         }
     };
     Some(format!(
-        "{}{run} {} {}",
-        todays_check_prefix(),
+        "{prefix}{run} {} {}",
         agents.word(),
         shell_word(directory)
     ))

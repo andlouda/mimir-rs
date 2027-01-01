@@ -117,8 +117,14 @@ fn run_hook_in(
     socket: Option<&Path>,
     input: &[u8],
 ) -> (Output, Duration) {
-    let command =
-        remote_hooks::check_command(checker, agents, directory).expect("a command for the checker");
+    // The entry that asks: what these tests are about is what the checker
+    // judges and says to Claude Code, by the shell with the short deadline.
+    // It is the entry of before 1 January 2027, and what every entry does
+    // outside of a pane of Mimir. The entry a setup writes today holds its
+    // questions in a pane (`docs/SPEC.md`, "Mimir fragt im eigenen Fenster:
+    // halten statt fragen"); `guard_hook/held.rs` is about that one.
+    let command = remote_hooks::asking_check_command(checker, agents, directory)
+        .expect("a command for the checker");
     run_command("/bin/sh", &command, &[], socket, input)
 }
 

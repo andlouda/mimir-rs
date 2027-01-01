@@ -236,8 +236,15 @@ fn every_command_for_a_host_reaches_its_socket_under_every_shell() {
                 let reporting = remote_hooks::hook_command(program, "Stop", None).unwrap();
                 let recording =
                     remote_hooks::record_command(program, RecordLevel::Actions).unwrap();
-                let checking =
-                    remote_hooks::check_command(program, HostAgents::Personal, &directory).unwrap();
+                // The entry that asks: the listener of this test answers no
+                // check, and an entry that holds would wait minutes for a
+                // yes to the question that follows (`guard_hook/held.rs`).
+                let checking = remote_hooks::asking_check_command(
+                    program,
+                    HostAgents::Personal,
+                    &directory,
+                )
+                .unwrap();
                 for (what, word, command, input, expected) in [
                     (
                         "reporting",
