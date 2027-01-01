@@ -659,6 +659,21 @@ enum Envelope {
         question: u64,
         why: held_calls::Unanswered,
     },
+    /// The checking hook of a pane holds nothing and has Claude Code ask
+    /// about this call in the terminal; the core judged the call
+    /// ([`client_enter`]).
+    NoteAsked {
+        pane: PaneId,
+        call: String,
+        only_user: bool,
+    },
+    /// The entries of a client's yes for these calls are in the log
+    /// ([`client_enter`]): whether the yes counts.
+    EnterYes {
+        pane: PaneId,
+        calls: Vec<String>,
+        reply: oneshot::Sender<mimir_proto::HeldOutcome>,
+    },
     /// Has the core take a pane for one on this host that has this mark, for
     /// a test.
     #[cfg(test)]
@@ -974,6 +989,11 @@ impl Core {
         let hook_socket = hook_listener
             .as_ref()
             .map(|listener| listener.path().to_owned());
+        // Where a client's yes to a question in a terminal is written
+        // before its Enter goes (`client_enter`).
+        let asked = client_enter::AskedCalls::with_log(
+            hook_listener.as_ref().map(HookListener::log),
+        );
         let hook_watch = hook_socket
             .as_deref()
             .map(crate::hook_server::SocketWatch::of);
@@ -1307,6 +1327,7 @@ impl Core {
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
             held: held_calls::HeldCalls::default(),
+            asked,
             check_counts: HashMap::new(),
             hook_socket,
             hook_watch,
@@ -2057,6 +2078,10 @@ struct State {
     /// The calls of agents that the checking hook holds until somebody who
     /// may answer says yes or no ([`held_calls`]). In memory, for this run.
     held: held_calls::HeldCalls,
+    /// The calls the hooks have Claude Code ask about in a terminal, as the
+    /// core judged them, for the one Enter of an AI client that may answer
+    /// such a question ([`client_enter`]). In memory, for this run.
+    asked: client_enter::AskedCalls,
     /// What the checking hook decided for the agent of each pane in this
     /// run: counts and the rule of the last decision, never a call. It goes
     /// with the pane; only the window is told (`Request::ListChecks`).
@@ -2539,6 +2564,14 @@ async fn serve(
                 let _ = reply.send(state.hold_call(*put));
             }
             Some(Envelope::HeldOver { question, why }) => state.held_over(question, why),
+            Some(Envelope::NoteAsked {
+                pane,
+                call,
+                only_user,
+            }) => state.asked.note(pane, call, only_user),
+            Some(Envelope::EnterYes { pane, calls, reply }) => {
+                let _ = reply.send(state.enter_yes(pane, &calls));
+            }
             #[cfg(test)]
             Some(Envelope::OnHost(pane, host, mark)) => {
                 state.pane_hosts.insert(pane, host);
@@ -4615,6 +4648,23 @@ impl State {
                 let _ = reply.send(Response::HeldCalls { calls });
                 return;
             }
+            Request::AdmitEnter {
+                pane,
+                client_pane,
+                bind,
+            } => {
+                // Only the window says which client asks, after its gate
+                // let the call through.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "an Enter for a question of the hook is admitted through Mimir alone",
+                    ));
+                    return;
+                }
+                self.admit_enter(pane, client_pane, bind, reply);
+                return;
+            }
             Request::AnswerHeld {
                 question,
                 yes,
@@ -4933,6 +4983,7 @@ impl State {
         // Nobody answers for a pane that is gone: what its agent had held
         // ends, and the hook is told no.
         self.end_held_of(pane);
+        self.asked.forget(pane);
         self.check_counts.remove(&pane);
         self.processes.remove(&pane);
         self.pane_hosts.remove(&pane);
@@ -9845,6 +9896,7 @@ mod agent_state;
 mod boxed_panes;
 mod by_key;
 mod checked_calls;
+pub(crate) mod client_enter;
 pub(crate) mod held_calls;
 mod closed;
 mod entered;

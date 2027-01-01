@@ -708,3 +708,13 @@ mod question_doubt;
 #[cfg(test)]
 #[path = "question_heard_tests.rs"]
 mod question_heard;
+
+// The one exception to that rule (`super::client_enter`).
+#[cfg(test)]
+#[path = "client_enter_tests.rs"]
+mod client_enter;
+
+// Held calls of an isolated pane, which need a real core and its panes.
+#[cfg(test)]
+#[path = "held_isolated_tests.rs"]
+mod held_isolated;

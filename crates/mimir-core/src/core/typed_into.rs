@@ -100,6 +100,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::PaneOfProcess { .. }
         | Request::HeldCalls { .. }
         | Request::AnswerHeld { .. }
+        | Request::AdmitEnter { .. }
         | Request::ListSessions { .. }
         | Request::ListSessionsWithoutPane { .. }
         | Request::DescribeSessionsWithoutPane { .. }

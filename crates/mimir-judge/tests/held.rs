@@ -94,6 +94,31 @@ fn the_fields_nobody_sees_are_named_and_never_said() {
     assert!(!String::from_utf8_lossy(&line).contains("SECRET"));
 }
 
+/// The production change this fails for: the two words of the hook being
+/// said where they do not hold, as anything but `true`, or a line without
+/// them not being the line of before.
+#[test]
+fn the_words_of_the_hook_stand_in_the_line_only_where_they_hold() {
+    use mimir_judge::call::{HoldWords, ASKS, KEPT};
+    let call = bash("rm -rf build");
+    let plain = call.hold_line(MARK, None, "rm", Some("t1"), &[]);
+    let none = HoldWords::default();
+    assert_eq!(
+        call.hold_line_with(MARK, None, "rm", Some("t1"), &[], none),
+        plain
+    );
+    for (kept, asks) in [(true, false), (false, true), (true, true)] {
+        let words = HoldWords { kept, asks };
+        let line = call
+            .hold_line_with(MARK, None, "rm", Some("t1"), &[], words)
+            .expect("a line");
+        let read: Value = serde_json::from_slice(&line).unwrap();
+        let hold = read[HOLD].as_object().unwrap();
+        assert_eq!(hold.get(KEPT), kept.then_some(&json!(true)));
+        assert_eq!(hold.get(ASKS), asks.then_some(&json!(true)));
+    }
+}
+
 /// The production change this fails for: a call too large for a line being
 /// sent cut, or not at all being "a line".
 #[test]

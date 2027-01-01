@@ -357,6 +357,14 @@ impl HeldCalls {
             .collect()
     }
 
+    /// Keeps every call of a pane for the user: no AI client says yes to one
+    /// any more.
+    pub(crate) fn keep_for_the_user(&mut self, pane: PaneId) {
+        for call in self.open.values_mut().filter(|call| call.pane == pane) {
+            call.only_user = true;
+        }
+    }
+
     /// The numbers of every call, the oldest first.
     pub(crate) fn all(&self) -> Vec<u64> {
         self.open.keys().copied().collect()
@@ -471,15 +479,20 @@ impl State {
     }
 
     /// Whether a pane can have a question put for it: it is there, and it is
-    /// not isolated.
-    ///
-    // OWNER'S DECISION PENDING (finding M1 of the review of `w-ask`,
-    // `docs/BLOCKED.md`): a call of an isolated pane is denied at once here,
-    // where before holding the user could say yes in the terminal. Whether
-    // such a question shall stand in the window for the user alone is
-    // asked; left as it is until he says.
+    /// An isolated pane has its questions as every other (the owner's
+    /// decision of 1 January 2027, finding M1 of the review of `w-ask`: "Du
+    /// wirst gefragt, KI nie"): they are the user's alone
+    /// ([`State::hold_call`], [`State::keep_held_for_the_user`]), and no AI
+    /// client answers one ([`State::answer_held`]) or is told of one (the
+    /// gate, `crate::access::held`).
     fn held_pane_stands(&self, pane: PaneId) -> bool {
-        self.panes.contains_key(&pane) && !self.typed_into.is_isolated(pane)
+        self.panes.contains_key(&pane)
+    }
+
+    /// The pane was isolated: what is held for it stays, and is the user's
+    /// alone from here on, also once the isolation is lifted again.
+    pub(super) fn keep_held_for_the_user(&mut self, pane: PaneId) {
+        self.held.keep_for_the_user(pane);
     }
 
     /// Tells the window something about the held calls. The queue of the
@@ -496,10 +509,12 @@ impl State {
 
     /// `Envelope::HoldCall`: takes a call into the book and tells the
     /// window.
-    pub(super) fn hold_call(&mut self, put: Put) -> Result<Waiting, &'static str> {
+    pub(super) fn hold_call(&mut self, mut put: Put) -> Result<Waiting, &'static str> {
         if !self.held_pane_stands(put.pane) {
             return Err("no_pane");
         }
+        // The question of an isolated pane is the user's alone.
+        put.only_user |= self.typed_into.is_isolated(put.pane);
         if Self::held_vault_waits() {
             return Err("vault_locked");
         }
@@ -519,7 +534,7 @@ impl State {
         }
     }
 
-    /// Ends every held call of a pane: it was isolated or closed.
+    /// Ends every held call of a pane: it was closed.
     pub(super) fn end_held_of(&mut self, pane: PaneId) {
         for question in self.held.of_pane(pane) {
             self.held_over(question, Unanswered::Pane);
@@ -549,6 +564,11 @@ impl State {
         // What went wrong since the question was put ends it for everybody.
         if !self.held_pane_stands(pane) {
             self.held_over(question, Unanswered::Pane);
+            return (HeldOutcome::PaneClosed, None);
+        }
+        // No AI client answers for an isolated pane, with a yes or a no: the
+        // question stays for the user.
+        if source != Source::User && self.typed_into.is_isolated(pane) {
             return (HeldOutcome::PaneClosed, None);
         }
         if Self::held_vault_waits() {

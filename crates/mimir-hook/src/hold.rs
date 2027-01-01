@@ -38,8 +38,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mimir_judge::call::{
-    Held, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS, HOLD_UNREACHED_SECONDS, HOLD_VALUE,
-    HOLD_VARIABLE,
+    kept_for_the_user, Call, Held, HoldWords, Verdict, HOLD_MARGIN_SECONDS, HOLD_PATIENCE_SECONDS,
+    HOLD_UNREACHED_SECONDS, HOLD_VALUE, HOLD_VARIABLE,
 };
 
 /// The most bytes of an answer that are read.
@@ -56,6 +56,90 @@ pub(super) struct Times {
     /// For a Mimir that does not take the connection, or ended one without
     /// an answer.
     pub(super) unreached: Duration,
+}
+
+impl Times {
+    /// The times of a held call, or these where a test names others.
+    pub(super) fn or(patience: Option<Duration>, unreached: Option<Duration>) -> Self {
+        let usual = Self::default();
+        Self {
+            patience: patience.unwrap_or(usual.patience),
+            unreached: unreached.unwrap_or(usual.unreached),
+        }
+    }
+}
+
+/// A question the hook would have Claude Code ask, in a pane of Mimir.
+pub(super) struct Asked<'a> {
+    pub(super) mark: &'a str,
+    /// The socket of the Mimir of the pane.
+    pub(super) named: &'a Path,
+    /// The call as it is judged, the mode of its agent, and the names of
+    /// its fields nobody sees; `None` where the call was never read whole.
+    pub(super) wanted: Option<(&'a Call, Option<&'static str>, &'a [String])>,
+    pub(super) verdict: &'a Verdict,
+    /// What Claude Code calls the call.
+    pub(super) id: Option<&'a str>,
+}
+
+impl Asked<'_> {
+    /// The line for the Mimir of the pane; `asks`: the hook holds nothing
+    /// and asks in the terminal. With the hook's own word on whether the
+    /// question is kept for the user: it alone knows the path of its own
+    /// program (finding M4 of the review of `w-ask`).
+    fn line(&self, asks: bool) -> Result<Vec<u8>, &'static str> {
+        let (call, mode, more) = self.wanted.ok_or("check_failed")?;
+        let words = HoldWords {
+            kept: kept_for_the_user(call, &[], self.verdict),
+            asks,
+        };
+        call.hold_line_with(self.mark, mode, self.verdict.rule, self.id, more, words)
+            .ok_or("too_long")
+    }
+
+    /// Has the question held by the Mimir that is proven to be above this
+    /// program (`proven`, [`super::answerer::proven_above`]) and waits for
+    /// its answer. Where nobody is proven nothing is held: the Mimir of the
+    /// pane is told which call Claude Code is about to ask about
+    /// ([`note`]), and `None` says that the question goes to Claude Code as
+    /// it did before there was holding. A call that was never read whole,
+    /// or is too large for a line, cannot be put to anybody: held, that is
+    /// a no.
+    pub(super) fn held_or_noted(&self, proven: Option<u32>, times: &Times) -> Option<Held> {
+        let Some(proven) = proven else {
+            if let Ok(line) = self.line(true) {
+                note(self.named, &line);
+            }
+            return None;
+        };
+        Some(match self.line(false) {
+            Ok(line) => put(self.named, &line, proven, times),
+            Err(why) => Held::No(why),
+        })
+    }
+}
+
+/// How long the Mimir of the pane may take to note a call that is not held.
+const NOTE_PATIENCE: Duration = Duration::from_millis(500);
+
+/// Tells the Mimir of the pane of a call this program does not hold and has
+/// Claude Code ask about (`docs/SPEC.md`, "Wer am Socket antwortet", point
+/// 4): one line, and whatever comes back is read and means nothing. A Mimir
+/// that is not there, or does not know such a line, knows nothing of the
+/// call, and then only its user answers the question.
+fn note(named: &Path, line: &[u8]) {
+    let Some(mut stream) = super::check::reach_at_once(named) else {
+        return;
+    };
+    if stream.set_write_timeout(Some(NOTE_PATIENCE)).is_err()
+        || stream.set_read_timeout(Some(NOTE_PATIENCE)).is_err()
+        || stream.write_all(line).is_err()
+    {
+        return;
+    }
+    // Until the core has taken it: the question comes after this.
+    let mut answer = [0_u8; MAX_ANSWER];
+    let _ = stream.read(&mut answer);
 }
 
 impl Default for Times {

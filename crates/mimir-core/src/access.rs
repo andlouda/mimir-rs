@@ -1754,6 +1754,22 @@ pub trait Executor: Send + Sync + 'static {
         Box::pin(async { mimir_proto::HeldOutcome::Gone })
     }
 
+    /// Asks the core whether an Enter of an AI client may answer the
+    /// question Mimir's checking hook has Claude Code ask in the terminal of
+    /// `pane` (`mimir_proto::Request::AdmitEnter`), with the pane that
+    /// client runs in itself where the system proved one; with `bind` the
+    /// core writes its entries and lets one Enter through. Only the gate
+    /// calls it, after its own checks (`held`). `HeldOutcome::Answered` is
+    /// the one answer that lets anything go; the default never gives it.
+    fn admit_enter(
+        &self,
+        _pane: u64,
+        _client_pane: Option<u64>,
+        _bind: bool,
+    ) -> Reply<'_, mimir_proto::HeldOutcome> {
+        Box::pin(async { mimir_proto::HeldOutcome::Gone })
+    }
+
     /// Whether the program in the pane has switched to the alternate
     /// screen, as full-screen programs do (an editor, an agent's own
     /// screen), as the terminal of the pane saw it. `None` if nobody can
@@ -4565,8 +4581,15 @@ impl Gate {
         };
 
         // Text or a key of level 3 goes in unasked only where the pane is
-        // proven to wait for it.
-        let unasked = self.unasked(&tool).await;
+        // proven to wait for it. Or, for an Enter alone: where the core
+        // would take it as the answer of this client to a question of
+        // Mimir's hook in that terminal (`held`, the one exception to "only
+        // the user answers that"); nothing is written or let through yet.
+        let unasked = if self.enter_answers_the_hook(connection, &tool, false).await {
+            Some(Unasked::Talking)
+        } else {
+            self.unasked(&tool).await
+        };
         if types_into_pane(&tool) && unasked.is_none() {
             // A pane isolated or closed while that was asked is refused
             // like one that is not there, before a question could tell the
@@ -5321,6 +5344,14 @@ impl Gate {
         // `still_as_asked` does after a question, right before the window
         // is told (finding L1 of the audit of 24 December 2026).
         if let Some(way) = unasked {
+            // An Enter that answers a question of Mimir's hook: here the
+            // core writes its entries and lets one Enter through (`held`).
+            // Whether it did shows in the proof that follows, which names
+            // no agent while that question is the user's alone.
+            if way == Unasked::Talking {
+                self.enter_answers_the_hook(record.connection, &tool, true)
+                    .await;
+            }
             if self.unasked(&tool).await != Some(way) {
                 return Err(fixed(RefusalCode::Invalid, way.gone()));
             }

@@ -256,6 +256,35 @@ pub fn held_reason(why: &str) -> String {
     )
 }
 
+/// The member of [`HOLD`] by which the hook says that the question is kept
+/// for the user by what the hook alone knows ([`HoldWords::kept`]). Only
+/// ever `true`.
+pub const KEPT: &str = "kept";
+/// The member of [`HOLD`] by which the hook says that it holds nothing and
+/// has Claude Code ask in the terminal ([`HoldWords::asks`]). Only ever
+/// `true`.
+pub const ASKS: &str = "asks";
+/// What the core answers a line that says [`ASKS`]: it is neither a yes nor
+/// a no, and the hook does nothing with it.
+pub const NOTED: &str = "noted\n";
+
+/// What the hook says of a question beside the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HoldWords {
+    /// The hook's own look says the question is kept for the user
+    /// ([`kept_for_the_user`] on the call as the hook has it): it alone
+    /// knows the path of its own program, and an `rm` of that file outside
+    /// of a `bin` directory is for the core an `rm` below the working
+    /// directory (finding M4 of the review of `w-ask`). The word can only
+    /// make a question stricter: the core keeps what either of them keeps.
+    pub kept: bool,
+    /// The hook does not hold this call (nothing proves who listens at its
+    /// socket) and has Claude Code ask in the terminal. The core judges the
+    /// call and notes its id, so that it knows which question stands there
+    /// (`docs/SPEC.md`, "Wer am Socket antwortet", point 4).
+    pub asks: bool,
+}
+
 /// The member of [`HOLD`] that names the fields of the call that are neither
 /// judged nor shown ([`unshown_fields`]).
 pub const MORE: &str = "more";
@@ -335,6 +364,20 @@ impl Call {
         id: Option<&str>,
         more: &[String],
     ) -> Option<Vec<u8>> {
+        self.hold_line_with(mark, mode, rule, id, more, HoldWords::default())
+    }
+
+    /// [`Call::hold_line`] with what the hook says of the question beside
+    /// it ([`HoldWords`]).
+    pub fn hold_line_with(
+        &self,
+        mark: &str,
+        mode: Option<&'static str>,
+        rule: &str,
+        id: Option<&str>,
+        more: &[String],
+        words: HoldWords,
+    ) -> Option<Vec<u8>> {
         let base = match mode {
             Some(mode) => self.moded_check_line(Some(mark), mode),
             None => self.check_line(Some(mark)),
@@ -362,6 +405,14 @@ impl Call {
             names.sort_unstable();
             names.dedup();
             hold.insert(MORE.to_owned(), Value::from(names));
+        }
+        // Said only where they hold: a line without them is the line of
+        // before.
+        if words.kept {
+            hold.insert(KEPT.to_owned(), Value::Bool(true));
+        }
+        if words.asks {
+            hold.insert(ASKS.to_owned(), Value::Bool(true));
         }
         line.insert(HOLD.to_owned(), Value::Object(hold));
         let mut bytes = serde_json::to_vec(&Value::Object(line)).ok()?;

@@ -321,7 +321,13 @@ pub const HOOK_EVENTS: [&str; 15] = [
 /// alone and name the pane and, for a hook on an SSH host, the profile:
 /// never anything of the call. Which client answered stands in the entry of
 /// its tool in the log of the control interface.
-pub const HELD_EVENTS: [&str; 10] = [
+///
+/// The last of them is about a call that was not held: its hook had Claude
+/// Code ask in the terminal, and an AI client answered that question with an
+/// Enter the core let through (`crate::core::client_enter`; one entry for
+/// each call, written before the Enter).
+pub const HELD_EVENTS: [&str; 11] = [
+    "hook_asked_yes_client",
     "hook_held",
     "hook_held_yes_user",
     "hook_held_yes_client",

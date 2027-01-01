@@ -125,6 +125,14 @@ pub struct HoldLine {
     /// A call with one is kept for the user: nobody else says yes to what
     /// the window cannot show.
     pub more: Vec<String>,
+    /// The hook says the question is kept for the user
+    /// ([`mimir_judge::call::HoldWords::kept`]). It only ever makes a
+    /// question stricter: the core keeps what its own look keeps as well.
+    pub kept: bool,
+    /// The hook holds nothing and has Claude Code ask in the terminal
+    /// ([`mimir_judge::call::HoldWords::asks`]): the core notes the call and
+    /// puts no question into the window.
+    pub asks: bool,
 }
 
 /// What a line on the socket of the hooks is, for a call that is held.
@@ -186,6 +194,18 @@ pub fn read_hold_line(line: &[u8]) -> HoldRead {
         }
         Some(_) => return HoldRead::Unreadable,
     };
+    // Two words of the hook, each there as `true` or not at all.
+    let mut word = |name: &str| match hold.remove(name) {
+        None => Some(false),
+        Some(Value::Bool(true)) => Some(true),
+        Some(_) => None,
+    };
+    let (Some(kept), Some(asks)) = (
+        word(mimir_judge::call::KEPT),
+        word(mimir_judge::call::ASKS),
+    ) else {
+        return HoldRead::Unreadable;
+    };
     if !hold.is_empty() {
         return HoldRead::Unreadable;
     }
@@ -201,6 +221,8 @@ pub fn read_hold_line(line: &[u8]) -> HoldRead {
             rule,
             id,
             more,
+            kept,
+            asks,
         })),
         CheckLine::NotACheck | CheckLine::Unreadable(_) => HoldRead::Unreadable,
     }

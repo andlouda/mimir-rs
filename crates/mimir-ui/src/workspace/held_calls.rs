@@ -8,7 +8,7 @@
 //! stands. Nothing here decides anything.
 //!
 //! - **An answer is a click or one of the two key chords of the bar.** A
-//!   question that leaves the bar in any other way (its pane is isolated, the
+//!   question that leaves the bar in any other way (its pane is closed, the
 //!   core says it is over, its time is up here) sends nothing to the core:
 //!   no answer is no yes, and the core ends the question by itself.
 //! - **The window takes a question away by its own clock too,** a moment

@@ -321,6 +321,7 @@ impl Request {
             | Request::PaneOfProcess { .. }
             | Request::HeldCalls {}
             | Request::AnswerHeld { .. }
+            | Request::AdmitEnter { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -2320,6 +2321,26 @@ pub enum Request {
         /// machine proved it; nothing where nobody could.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_pane: Option<PaneId>,
+    },
+    /// An AI client that the gate let through wants to answer, with one
+    /// Enter, the question Mimir's checking hook has Claude Code ask in the
+    /// terminal of `pane` (`docs/SPEC.md`, "Wer am Socket antwortet", point
+    /// 4). The core says whether it knows every call that question may be
+    /// about and none is kept for the user; with `bind` it writes its
+    /// entries first and then lets exactly one Enter through. Nobody sends
+    /// it from outside. Answer: `Response::HeldAnswered`
+    /// (`HeldOutcome::Answered` for "it goes", everything else for "the
+    /// user is asked as before").
+    AdmitEnter {
+        pane: PaneId,
+        /// The pane that client runs in itself, as the system of this
+        /// machine proved it; nothing where nobody could.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_pane: Option<PaneId>,
+        /// Write the entries and let one Enter through; without it only
+        /// whether that would be done.
+        #[serde(default)]
+        bind: bool,
     },
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.

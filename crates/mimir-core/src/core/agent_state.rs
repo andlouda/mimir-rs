@@ -425,9 +425,10 @@ impl State {
         if isolated {
             self.agent_more.isolated.insert(pane);
             self.forget_agent_more(pane);
-            // No question stands for a pane that is closed to every client:
-            // what its agent had held ends with a no (`held_calls`).
-            self.end_held_of(pane);
+            // What its agent had held stays, for the user alone: no AI
+            // client answers for an isolated pane (`held_calls`; the owner's
+            // decision of 1 January 2027).
+            self.keep_held_for_the_user(pane);
         } else {
             self.agent_more.isolated.remove(&pane);
         }

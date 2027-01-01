@@ -146,6 +146,18 @@ impl CheckedCalls {
         self.more = self.more.filter(|since| *since >= before);
     }
 
+    /// The ids of the calls a question of the hook may stand for or come
+    /// ([`CheckedCalls::may_ask`]), for the one exception of
+    /// `super::client_enter`. `None` where they cannot all be named: one of
+    /// them has no id, or more began than are kept.
+    pub(super) fn unsettled_ids(&self) -> Option<Vec<&str>> {
+        if self.more.is_some() {
+            return None;
+        }
+        let open = self.calls.iter().filter(|call| !call.settled);
+        open.map(|call| call.id.as_deref()).collect()
+    }
+
     /// Whether a question of the hook may stand for one of them, or come.
     pub(super) fn may_ask(&self) -> bool {
         self.more.is_some() || self.calls.iter().any(|call| !call.settled)

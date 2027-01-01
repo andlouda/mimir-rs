@@ -363,22 +363,16 @@ fn held(verdict: &Verdict, seams: &Seams) -> Option<Held> {
         .get()
         .copied()
         .filter(|_| unseen.is_none() && not_asked.is_none());
-    let proven = super::answerer::proven_above(&named, listener, &places, &others)?;
-    let Some((call, mode, more)) = WANTED.get() else {
-        return Some(Held::No("check_failed"));
+    let proven = super::answerer::proven_above(&named, listener, &places, &others);
+    let asked = super::hold::Asked {
+        mark: &mark,
+        named: &named,
+        wanted: WANTED.get().map(|(call, mode, more)| (call, *mode, more.as_slice())),
+        verdict,
+        id: CALL_ID.get().map(String::as_str),
     };
-    let id = CALL_ID.get().map(String::as_str);
-    let Some(line) = call.hold_line(&mark, *mode, verdict.rule, id, more) else {
-        return Some(Held::No("too_long"));
-    };
-    let mut times = super::hold::Times::default();
-    if let Some(patience) = seams.hold_patience {
-        times.patience = patience;
-    }
-    if let Some(unreached) = seams.hold_unreached {
-        times.unreached = unreached;
-    }
-    Some(super::hold::put(&named, &line, proven, &times))
+    let times = super::hold::Times::or(seams.hold_patience, seams.hold_unreached);
+    asked.held_or_noted(proven, &times)
 }
 
 /// The work of one run.

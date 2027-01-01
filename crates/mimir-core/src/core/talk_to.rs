@@ -163,11 +163,18 @@ impl State {
             return;
         }
         self.look_at_the_hook_socket();
-        let is_kept = self.typed_into.is_isolated(pane) || self.own_question_stands(pane);
+        // The one exception (`super::client_enter`): the core holds a yes in
+        // its log for exactly the calls that question is about. Then the
+        // agent is named, and of what follows only one Enter is written
+        // ([`State::write_of_a_talk`]).
+        let by_yes = self.client_yes_stands(pane);
+        let asks = self.own_question_stands(pane) && !by_yes;
+        let is_kept = self.typed_into.is_isolated(pane) || asks;
         let asked = self.agent_root(pane).filter(|_| !is_kept);
         let on_a_host = self.pane_hosts.get(&pane).map(Arc::clone);
         // Whom what may stand there holds up: who sits in front is said later.
-        let held = AgentProgram::ALL.map(|program| (program, self.holds_back(pane, program)));
+        let held = AgentProgram::ALL
+            .map(|program| (program, !by_yes && self.holds_back(pane, program)));
         let mut all_held = false;
         let back = self.back.clone();
         tokio::spawn(async move {
@@ -244,7 +251,12 @@ impl State {
         } = write;
         self.look_at_the_hook_socket();
         let is_the_users = self.own_question_stands(pane) || self.holds_back(pane, program);
-        let may = permit.holds() && !self.typed_into.is_isolated(pane) && !is_the_users;
+        let open = permit.holds() && !self.typed_into.is_isolated(pane);
+        // The one exception (`super::client_enter`): an Enter alone, for a
+        // question whose calls have a client's yes in the log. That yes is
+        // used up here; text and keys stay the user's.
+        let by_yes = is_the_users && open && self.takes_the_client_enter(pane, &request);
+        let may = open && (!is_the_users || by_yes);
         if !may {
             let _ = reply.send(error(ErrorCode::Unavailable, HELD_BACK));
             return;

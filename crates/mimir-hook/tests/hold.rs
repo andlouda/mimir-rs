@@ -474,8 +474,10 @@ fn a_mimir_that_comes_back_is_asked_again() {
 /// Expectation changed on 1 January 2027 (finding H1 of the review of
 /// `w-ask`): this was "deny, unproven" after the question had been put to
 /// that listener. A listener that is not proven is not asked to hold
-/// anything now: the hook asks in the terminal as before there was holding,
-/// and the listener never sees the question.
+/// anything now: the hook asks in the terminal as before there was holding.
+/// It tells that listener which call it asks about (a line that says
+/// `asks`, for the Enter rule of a real Mimir), and whatever comes back,
+/// a "yes" too, means nothing.
 #[test]
 fn a_yes_counts_only_from_the_place_of_mimirs_sockets() {
     let place = tempfile::tempdir().unwrap();
@@ -491,7 +493,37 @@ fn a_yes_counts_only_from_the_place_of_mimirs_sockets() {
         };
         let (said, _, _) = decided(&run);
         assert_eq!(said, "ask", "{}", socket.display());
-        assert!(held.lock().unwrap().is_empty(), "{}", socket.display());
+        // Told of the call, with its id, and asked to hold nothing.
+        let told = held.lock().unwrap();
+        assert_eq!(told.len(), 1, "{}", socket.display());
+        assert_eq!(told[0]["hold"]["asks"], true);
+        assert_eq!(told[0]["hold"]["id"], "toolu_01ABC");
+        assert_eq!(told[0]["check"]["tool_input"]["command"], "rm -rf build");
+    }
+}
+
+/// The production change this fails for: the hook not saying that a call is
+/// kept for the user where only it can know (an `rm` of its own program,
+/// which lies in no `bin` directory here: finding M4 of the review of
+/// `w-ask`), or saying so of every call.
+#[test]
+fn the_hook_says_itself_that_a_call_on_its_own_program_is_kept() {
+    let place = tempfile::tempdir().unwrap();
+    let (socket, held) = mimir(place.path(), "mimir-rs", "ask rm\n", Held::Says("no refused\n"));
+    let own = format!("rm {}", env!("CARGO_BIN_EXE_mimir-hook"));
+    for (command, kept) in [(own.as_str(), true), ("rm -rf build", false)] {
+        let run = Run {
+            runtime: place.path(),
+            socket: Some(&socket),
+            holds: true,
+            command,
+        };
+        let (said, _, _) = decided(&run);
+        assert_eq!(said, "deny", "{command}");
+        let held = held.lock().unwrap();
+        let last = held.last().expect("the call was held");
+        assert_eq!(last["hold"].get("kept").is_some(), kept, "{command}: {last}");
+        assert!(last["hold"].get("asks").is_none(), "{command}: {last}");
     }
 }
 

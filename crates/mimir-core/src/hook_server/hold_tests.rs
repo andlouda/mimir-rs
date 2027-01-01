@@ -34,6 +34,8 @@ struct Core {
     standing: Mutex<Option<oneshot::Sender<Ended>>>,
     /// Where whoever answered hears whether the entry is in the log.
     written: Mutex<Option<oneshot::Receiver<bool>>>,
+    /// The calls the hook asks about in the terminal, as the core was told.
+    notes: Mutex<Vec<(PaneId, String, bool)>>,
 }
 
 impl Holds for Core {
@@ -64,6 +66,12 @@ impl Holds for Core {
     fn over(&self, question: u64, why: Unanswered) -> Reply<'_, ()> {
         Box::pin(async move {
             self.overs.lock().unwrap().push((question, why));
+        })
+    }
+
+    fn note(&self, pane: PaneId, call: String, only_user: bool) -> Reply<'_, ()> {
+        Box::pin(async move {
+            self.notes.lock().unwrap().push((pane, call, only_user));
         })
     }
 }
@@ -504,6 +512,111 @@ async fn a_call_the_window_cannot_show_whole_is_kept_for_the_user() {
     assert_ne!(bad, text);
     let served = serve_line(&core, &checker, bad.as_bytes(), pane(), LONG).await;
     assert_eq!(served.said, "no check_failed\n");
+}
+
+/// The line of a hook with these words beside the call, without its line
+/// break.
+fn line_with(command: &str, id: Option<&str>, words: mimir_judge::call::HoldWords) -> Vec<u8> {
+    let mut line = bash(command)
+        .hold_line_with(MARK, Some("default"), "rm", id, &[], words)
+        .expect("a line");
+    line.pop();
+    line
+}
+
+/// The production change this fails for: the hook's own word "kept" not
+/// keeping a question for the user that the core would give a client
+/// (finding M4 of the review of `w-ask`: only the hook knows the path of
+/// its program), or a word that is anything but `true` being read.
+#[tokio::test]
+async fn the_hooks_word_keeps_a_question_for_the_user_and_never_frees_one() {
+    use mimir_judge::call::HoldWords;
+    let core = Core {
+        ends: Some(Ended::No(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let kept = HoldWords {
+        kept: true,
+        asks: false,
+    };
+    // For the core an `rm` below the working directory: a client's.
+    let plain = line_with("rm -rf build", Some("toolu_01ABC"), HoldWords::default());
+    serve_line(&core, &checker, &plain, pane(), LONG).await;
+    assert!(!core.puts.lock().unwrap()[0].2);
+    let line = line_with("rm -rf build", Some("toolu_01ABC"), kept);
+    serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert!(core.puts.lock().unwrap()[1].2, "the hook keeps it");
+    // What the core keeps, no word of the hook frees: there is no such word.
+    let text = String::from_utf8(line).unwrap();
+    for bad in ["\"kept\":false", "\"kept\":1", "\"kept\":\"true\""] {
+        let bad = text.replacen("\"kept\":true", bad, 1);
+        assert_ne!(bad, text);
+        let served = serve_line(&core, &checker, bad.as_bytes(), pane(), LONG).await;
+        assert_eq!(served.said, "no check_failed\n", "{bad}");
+    }
+    assert_eq!(core.puts.lock().unwrap().len(), 2);
+}
+
+/// The production change this fails for: a call the hook does not hold
+/// (`asks`) being put into the window or answered with a yes or a no; the
+/// core not being told of it as it judged it; or one being noted that has
+/// no id, that the core denies, or while a vault waits.
+#[tokio::test]
+async fn a_call_the_hook_asks_about_in_the_terminal_is_noted_and_not_held() {
+    use mimir_judge::call::HoldWords;
+    let core = Core {
+        ends: Some(Ended::Yes(Who::User)),
+        ..Core::default()
+    };
+    let checker = Checker::new(None);
+    let asks = HoldWords {
+        kept: false,
+        asks: true,
+    };
+    let line = line_with("rm -rf build", Some("toolu_01ABC"), asks);
+    let served = serve_line(&core, &checker, &line, pane(), LONG).await;
+    assert!(served.held, "the line is taken");
+    assert_eq!(served.said, "noted\n");
+    assert!(core.puts.lock().unwrap().is_empty(), "nothing is held");
+    assert!(served.logged.is_empty(), "{:?}", served.logged);
+    let noted = core.notes.lock().unwrap().clone();
+    assert_eq!(noted, [(PaneId(3), "toolu_01ABC".to_owned(), false)]);
+
+    // Kept by the hook's word, by the core's own look, or by fields nobody
+    // sees: noted as the user's alone.
+    let both = HoldWords {
+        kept: true,
+        asks: true,
+    };
+    let by_hook = line_with("rm -rf build", Some("t2"), both);
+    serve_line(&core, &checker, &by_hook, pane(), LONG).await;
+    let by_core = line_with("rm -rf ~", Some("t3"), asks);
+    serve_line(&core, &checker, &by_core, pane(), LONG).await;
+    let more = vec!["run_in_background".to_owned()];
+    let mut unseen = bash("rm -rf build")
+        .hold_line_with(MARK, Some("default"), "rm", Some("t4"), &more, asks)
+        .expect("a line");
+    unseen.pop();
+    serve_line(&core, &checker, &unseen, pane(), LONG).await;
+    let noted = core.notes.lock().unwrap().clone();
+    assert_eq!(noted.len(), 4);
+    for (_, call, only_user) in &noted[1..] {
+        assert!(only_user, "{call}");
+    }
+
+    // No id, a call the core denies, a pane nobody proved, a vault that
+    // waits: nothing is noted, and nothing is held either.
+    let without_id = line_with("rm -rf build", None, asks);
+    serve_line(&core, &checker, &without_id, pane(), LONG).await;
+    let denied = line_with("cat ~/.ssh/id_ed25519", Some("t5"), asks);
+    serve_line(&core, &checker, &denied, pane(), LONG).await;
+    let unproven = Found::NotProven(PaneId(3));
+    serve_line(&core, &checker, &line, unproven, LONG).await;
+    let locked = Checker::with_seals(None, Seals::new(MemorySeals::locked()));
+    serve_line(&core, &locked, &line, pane(), LONG).await;
+    assert_eq!(core.notes.lock().unwrap().len(), 4);
+    assert!(core.puts.lock().unwrap().is_empty());
 }
 
 /// The production change this fails for: the end of the hook's connection

@@ -344,6 +344,29 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn admit_enter(
+        &self,
+        pane: u64,
+        client_pane: Option<u64>,
+        bind: bool,
+    ) -> Reply<'_, mimir_proto::HeldOutcome> {
+        Box::pin(async move {
+            let asked = Request::AdmitEnter {
+                pane: PaneId(pane),
+                client_pane: client_pane.map(PaneId),
+                bind,
+            };
+            let Some(core) = self.core.as_ref() else {
+                return mimir_proto::HeldOutcome::Gone;
+            };
+            // Anything but the core's own "it goes" lets nothing through.
+            match core.request(asked).await {
+                Response::HeldAnswered { outcome } => outcome,
+                _ => mimir_proto::HeldOutcome::Gone,
+            }
+        })
+    }
+
     fn cursor_line(&self, pane: u64) -> Reply<'_, Option<String>> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();

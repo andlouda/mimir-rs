@@ -32,6 +32,7 @@ pub(super) fn hook_key(word: &str) -> Option<&'static str> {
         "hook_held_no_vault" => "audit.tool_hook_held_no_vault",
         "hook_held_no_pane" => "audit.tool_hook_held_no_pane",
         "hook_held_refused" => "audit.tool_hook_held_refused",
+        "hook_asked_yes_client" => "audit.tool_hook_asked_yes_client",
         mimir_core::audit::HOOK_CHECK => "audit.tool_hook_check",
         _ => return None,
     })

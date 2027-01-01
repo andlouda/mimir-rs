@@ -715,7 +715,7 @@ impl Workspace {
     /// two key chords, and never the keyboard of a pane. `what` is the
     /// command or path, which an agent wrote; it stands in a frame of its
     /// own. `answer` hears yes or no; where the question leaves the window
-    /// without an answer (its pane is isolated, the core says it is over) it
+    /// without an answer (its pane is closed, the core says it is over) it
     /// is dropped, which is no answer.
     ///
     /// `false` if the question was not put: its pane is not one a question
@@ -732,7 +732,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.panes.contains_key(&pane) || self.isolated.contains(&pane) {
+        // An isolated pane has its question here as every other: the user
+        // answers it, and no AI client is told of it or answers it (the
+        // owner's decision of 1 January 2027; the core and the gate keep the
+        // clients out).
+        if !self.panes.contains_key(&pane) {
             return false;
         }
         if !window.is_window_active() {
@@ -1403,7 +1407,12 @@ impl Workspace {
         )
         .into_owned();
         text.push(' ');
-        text.push_str(&if held.only_user {
+        // Isolated since the question came: the core keeps it for the user
+        // from that moment, and the window says so at once.
+        let isolated = tool
+            .pane()
+            .is_some_and(|pane| self.isolated.contains(&PaneId(pane)));
+        text.push_str(&if held.only_user || isolated {
             t!("question.held_only_user")
         } else {
             t!("question.held_clients_too")

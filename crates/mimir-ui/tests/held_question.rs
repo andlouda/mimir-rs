@@ -231,6 +231,30 @@ fn the_time_left_of_a_held_call_does_not_wait_for_its_turn(cx: &mut TestAppConte
     assert!(left > Duration::from_secs(30), "{left:?}");
 }
 
+/// The production change this fails for: the held call of an isolated pane
+/// not being put to the user in the window, or its answer not going to the
+/// core (the owner's decision of 1 January 2027, finding M1 of the review of
+/// `w-ask`: "Du wirst gefragt, KI nie").
+#[gpui::test]
+fn the_question_of_an_isolated_pane_stands_in_the_window(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.isolate_pane(PaneId(1), cx);
+    });
+    setup.cx.run_until_parked();
+    let isolated = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.isolated_panes());
+    assert_eq!(isolated, [PaneId(1)]);
+    let mut call = held(1, "rm -rf build");
+    call.only_user = true;
+    setup.hold(call);
+    assert!(setup.question().contains("rm -rf build"));
+    setup.pass(ANSWER_REST);
+    setup.yes_key();
+    assert_eq!(setup.core.answers(), [(1, true)]);
+}
+
 /// The production change this fails for: the question not saying where the
 /// call runs, or not naming the fields of the call that nobody sees and a
 /// yes covers all the same (finding M3 of the review of `w-ask`).

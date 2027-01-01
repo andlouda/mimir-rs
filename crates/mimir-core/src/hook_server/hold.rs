@@ -62,6 +62,9 @@ pub(crate) trait Holds: Sync {
     fn hold(&self, put: Put) -> Reply<'_, Result<Waiting, &'static str>>;
     /// Tells the core that the question is over without an answer.
     fn over(&self, question: u64, why: Unanswered) -> Reply<'_, ()>;
+    /// Tells the core of a call the hook has Claude Code ask about in the
+    /// terminal, as the core judged it (`crate::core::client_enter`).
+    fn note(&self, pane: PaneId, call: String, only_user: bool) -> Reply<'_, ()>;
 }
 
 impl Holds for CoreLink {
@@ -71,6 +74,10 @@ impl Holds for CoreLink {
 
     fn over(&self, question: u64, why: Unanswered) -> Reply<'_, ()> {
         Box::pin(self.held_over(question, why))
+    }
+
+    fn note(&self, pane: PaneId, call: String, only_user: bool) -> Reply<'_, ()> {
+        Box::pin(self.note_asked(pane, call, only_user))
     }
 }
 
@@ -140,6 +147,23 @@ where
     if usual.decision == Decision::Deny {
         record_check(log, hold.call.tool, &usual, Some(pane), profile).await;
         say(stream, Held::No("denied")).await;
+        return true;
+    }
+    // What either of them keeps is kept: the hook's word only adds to the
+    // core's own (`mimir_judge::call::HoldWords::kept`).
+    let kept = kept || hold.kept;
+    // The hook holds nothing and has Claude Code ask in the terminal: the
+    // core notes which call that question is about, and whether it is the
+    // user's alone. No question goes into the window, and the answer is
+    // neither a yes nor a no. A call without an id is noted by nobody: what
+    // stands there is unknown then, and only the user answers it.
+    if hold.asks {
+        if let Some(id) = hold.id.filter(|_| !checker.vault_waits()) {
+            let only_user = kept || !hold.more.is_empty();
+            core.note(pane, id, only_user).await;
+        }
+        let noted = mimir_judge::call::NOTED.as_bytes();
+        let _ = timeout(WRITE_PATIENCE, stream.write_all(noted)).await;
         return true;
     }
     if checker.vault_waits() {
